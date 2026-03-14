@@ -1,7 +1,7 @@
 import { json } from "@remix-run/cloudflare";
 import { Form, useLoaderData } from "@remix-run/react";
 import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
-import { getAllStores } from "~/lib/db.server";
+import { getStoresNearCity } from "~/lib/db.server";
 import type { StoreWithBrands } from "~/lib/types";
 import StoreMap from "~/components/StoreMap";
 import { Link } from "@remix-run/react";
@@ -16,19 +16,8 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 
   if (!city) return json({ stores: [], city: "" });
 
-  // Load all stores then filter by city/state match
-  const allStores = await getAllStores(context);
-
-  const matched = allStores.filter(s => {
-    const q = city.toLowerCase();
-    return (
-      s.city?.toLowerCase().includes(q) ||
-      s.state_region?.toLowerCase() === q ||
-      s.state_region?.toLowerCase().includes(q)
-    );
-  });
-
-  return json({ stores: matched, city });
+  const stores = await getStoresNearCity(context, city);
+  return json({ stores, city });
 }
 
 export default function TravelPage() {
