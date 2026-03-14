@@ -1,7 +1,7 @@
 name = "brandmap"
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
-main = "./build/server/index.js"
+main = "./worker/index.ts"
 assets = { directory = "./build/client" }
 
 [[d1_databases]]

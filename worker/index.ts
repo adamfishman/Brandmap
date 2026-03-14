@@ -1,12 +1,12 @@
 import { createRequestHandler } from "@remix-run/cloudflare";
 // @ts-ignore
-import * as build from "./build/server";
+import * as build from "../build/server/index.js";
 
 const handler = createRequestHandler(build);
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
-    return handler(request, { env, ctx });
+    return handler(request, { cloudflare: { env, ctx } });
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {

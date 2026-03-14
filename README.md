@@ -1,0 +1,134 @@
+# Brandmap
+
+Find the brands you love, wherever you travel. A store locator for independent, heritage, and sustainable brands — built on Remix, Cloudflare Workers, and D1.
+
+## What it does
+
+Brandmap aggregates retailer locations for curated brands (Yuketen, orSlow, Gitman Vintage, etc.) and displays them on an interactive map. Store data is kept fresh via a weekly scraper that either parses HTML with Claude or calls the Stockist.app API directly.
+
+## Tech stack
+
+- **Remix** (Cloudflare adapter) — SSR framework
+- **Cloudflare Workers** — compute
+- **Cloudflare D1** (SQLite) — database
+- **Vite** — build tool
+- **Leaflet / react-leaflet** — maps
+- **Claude API** (`claude-haiku-4-5-20251001`) — HTML store locator extraction
+
+## Project structure
+
+```
+app/
+  routes/         # Remix routes (public + admin)
+  lib/
+    db.server.ts  # All D1 queries
+    auth.server.ts
+    types.ts
+  components/     # React components (StoreMap, etc.)
+worker/
+  index.ts        # Worker entry point (fetch + scheduled handlers)
+  scraper.ts      # Scraping logic for all brands
+schema.sql        # D1 table definitions
+seed.sql          # Initial brands, stores, and links
+wrangler.toml     # Cloudflare config (D1 binding, cron, env vars)
+```
+
+## Local development
+
+```bash
+npm install
+npm run dev       # Remix dev server at http://localhost:5173
+```
+
+For local D1 access, Wrangler provides a local SQLite instance automatically via `remix vite:dev`.
+
+## Database setup
+
+Run against your D1 instance (remote):
+
+```bash
+wrangler d1 execute brandmap --file=schema.sql
+wrangler d1 execute brandmap --file=seed.sql
+```
+
+For local dev:
+
+```bash
+wrangler d1 execute brandmap --local --file=schema.sql
+wrangler d1 execute brandmap --local --file=seed.sql
+```
+
+## Environment variables
+
+Set these as Wrangler secrets (not in `wrangler.toml`):
+
+```bash
+wrangler secret put ANTHROPIC_API_KEY   # Required for html_static scraping
+wrangler secret put ADMIN_SECRET        # Used to authenticate /admin routes
+```
+
+`ENVIRONMENT` is set in `wrangler.toml` under `[vars]`.
+
+## Deploying
+
+```bash
+npm run deploy    # runs: npm run build && wrangler deploy
+```
+
+## Admin
+
+The `/admin` routes are protected by `ADMIN_SECRET`. From there you can:
+
+- **Create a brand** — `/admin/brands/new`
+  - Set `scrape_strategy` to control how stores are fetched (see below)
+  - Set `store_locator_url` to the page the scraper should hit
+- **Edit a brand** — `/admin/brands/{id}` — update fields, link/unlink stores manually
+- **Create/edit stores** — `/admin/stores/new` and `/admin/stores/{id}`
+- **View scrape logs** — `/admin/logs`
+
+## Scrape strategies
+
+Each brand has a `scrape_strategy` that controls how its stores are sourced:
+
+| Strategy | How it works |
+|---|---|
+| `html_static` | Fetches `store_locator_url`, cleans the HTML, sends it to Claude to extract store locations as JSON |
+| `stockist_api` | Calls the Stockist.app JSON API directly using a per-brand key |
+| `manual` | No scraping — stores are linked manually via the admin UI |
+
+To add a brand that uses `stockist_api`, add its slug → Stockist key mapping in `getStockistKey()` in `worker/scraper.ts`. The key is found in the Stockist embed URL on the brand's site: `stockist.co/api/v1/{KEY}/...`
+
+Scraped stores are inserted into `brand_stores` with `source='scraped'` and `confirmed=0`. Manually linked stores use `source='manual'` and `confirmed=1`.
+
+## Triggering a scrape
+
+**Automatic:** The scraper runs on a cron schedule every Monday at 2am UTC (configured in `wrangler.toml`).
+
+**Manual — from the Cloudflare dashboard:**
+1. Go to [Cloudflare Dashboard](https://dash.cloudflare.com) → Workers & Pages → `brandmap`
+2. Open the **Triggers** tab
+3. Click **Test** next to the cron trigger
+
+**Manual — from the CLI:**
+```bash
+npx wrangler dispatch-event scheduled --trigger "0 2 * * 1"
+```
+
+**Manual — via curl (if you add an admin HTTP trigger):**
+There is no HTTP scrape endpoint by default. To add one, create a route at `/admin/scrape` that calls `runAllScrapers(context.cloudflare.env)` — the function is already exported from `worker/scraper.ts`.
+
+After a scrape runs, check results at `/admin/logs`.
+
+## Data model
+
+```
+brands          — brand metadata + scrape config
+stores          — physical (and online) store locations
+brand_stores    — many-to-many: which brands are carried where
+scrape_logs     — audit trail per scrape run
+```
+
+Stores don't appear on a brand's map until they exist in `brand_stores`. If you create a brand and see no stores, either:
+- The scraper hasn't run yet — trigger it manually (see above)
+- The `store_locator_url` is missing or incorrect
+- The page requires JavaScript to render (Claude only receives static HTML)
