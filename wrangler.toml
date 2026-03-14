@@ -7,7 +7,7 @@ assets = { directory = "./build/client" }
 [[d1_databases]]
 binding = "DB"
 database_name = "brandmap"
-database_id = "00000000-0000-0000-0000-000000000000"  # Replace after: wrangler d1 create brandmap
+database_id = "ad9f93ea-bad4-4b2e-8caf-14d4f31e4fc6"
 
 [vars]
 ENVIRONMENT = "production"
