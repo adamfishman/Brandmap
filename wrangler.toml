@@ -17,5 +17,8 @@ ENVIRONMENT = "production"
 [triggers]
 crons = ["0 2 * * 1"]  # Weekly Monday 2am UTC scrape
 
+[observability]
+enabled = true
+
 [dev]
 port = 8788
