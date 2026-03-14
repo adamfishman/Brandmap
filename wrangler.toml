@@ -18,7 +18,19 @@ ENVIRONMENT = "production"
 crons = ["0 2 * * 1"]  # Weekly Monday 2am UTC scrape
 
 [observability]
+enabled = false
+head_sampling_rate = 1
+
+[observability.logs]
 enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = true
+
+[observability.traces]
+enabled = false
+persist = true
+head_sampling_rate = 1
 
 [dev]
 port = 8788
