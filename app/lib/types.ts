@@ -1,0 +1,78 @@
+export interface Brand {
+  id: number;
+  name: string;
+  slug: string;
+  website_url: string | null;
+  store_locator_url: string | null;
+  scrape_strategy: "html_static" | "stockist_api" | "manual";
+  sustainability_notes: string | null;
+  tags: string; // JSON array string
+  active: number;
+  last_scraped_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Store {
+  id: number;
+  name: string;
+  slug: string;
+  address: string | null;
+  city: string | null;
+  state_region: string | null;
+  country: string;
+  postal_code: string | null;
+  lat: number | null;
+  lng: number | null;
+  website_url: string | null;
+  phone: string | null;
+  hours: string | null; // JSON object string
+  is_online_only: number;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BrandStore {
+  brand_id: number;
+  store_id: number;
+  confirmed: number;
+  source: string;
+}
+
+export interface ScrapeLog {
+  id: number;
+  brand_id: number | null;
+  status: string;
+  stores_found: number;
+  stores_added: number;
+  stores_updated: number;
+  message: string | null;
+  ran_at: string;
+}
+
+export interface StoreWithBrands extends Store {
+  brands: Brand[];
+}
+
+export interface BrandWithStores extends Brand {
+  stores: Store[];
+  parsedTags: string[];
+}
+
+export function parseTags(tags: string): string[] {
+  try {
+    return JSON.parse(tags);
+  } catch {
+    return [];
+  }
+}
+
+export function parseHours(hours: string | null): Record<string, string> {
+  if (!hours) return {};
+  try {
+    return JSON.parse(hours);
+  } catch {
+    return {};
+  }
+}

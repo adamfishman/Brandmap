@@ -1,0 +1,112 @@
+import { json } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "@remix-run/react";
+import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { getStoreBySlug } from "~/lib/db.server";
+import StoreMap from "~/components/StoreMap";
+
+export const meta: MetaFunction<typeof loader> = ({ data }) => [
+  { title: data ? `${data.store.name} — Brandmap` : "Store — Brandmap" },
+];
+
+export async function loader({ params, context }: LoaderFunctionArgs) {
+  const store = await getStoreBySlug(context, params.slug!);
+  if (!store) throw new Response("Not Found", { status: 404 });
+  return json({ store });
+}
+
+export default function StoreDetailPage() {
+  const { store } = useLoaderData<typeof loader>();
+  const hasCoords = store.lat != null && store.lng != null;
+
+  return (
+    <div className="container" style={{ paddingBottom: "4rem" }}>
+      <div style={{ padding: "3rem 0 2rem" }}>
+        <Link
+          to="/stores"
+          className="mono"
+          style={{
+            fontSize: "0.75rem",
+            color: "var(--slate)",
+            marginBottom: "1.5rem",
+            display: "block",
+          }}
+        >
+          ← All stores
+        </Link>
+
+        <h1>{store.name}</h1>
+
+        <div
+          style={{
+            marginTop: "1rem",
+            fontFamily: "var(--font-mono)",
+            fontSize: "0.8rem",
+            color: "var(--slate)",
+            lineHeight: 1.7,
+          }}
+        >
+          {store.address && <div>{store.address}</div>}
+          <div>
+            {[store.city, store.state_region, store.postal_code]
+              .filter(Boolean)
+              .join(", ")}
+          </div>
+          {store.country && store.country !== "US" && (
+            <div>{store.country}</div>
+          )}
+        </div>
+
+        <div style={{ marginTop: "1rem", display: "flex", gap: "1rem", flexWrap: "wrap" }}>
+          {store.website_url && (
+            <a
+              href={store.website_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--outline btn--small"
+            >
+              Visit site ↗
+            </a>
+          )}
+          {store.phone && (
+            <a href={`tel:${store.phone}`} className="btn btn--outline btn--small">
+              {store.phone}
+            </a>
+          )}
+        </div>
+      </div>
+
+      {hasCoords && (
+        <div style={{ marginBottom: "2rem" }}>
+          <StoreMap stores={[store]} />
+        </div>
+      )}
+
+      {store.brands.length > 0 && (
+        <div style={{ marginTop: "2rem" }}>
+          <h3
+            style={{
+              fontFamily: "var(--font-mono)",
+              fontSize: "0.75rem",
+              letterSpacing: "0.1em",
+              textTransform: "uppercase",
+              color: "var(--slate)",
+              marginBottom: "1rem",
+            }}
+          >
+            Brands carried ({store.brands.length})
+          </h3>
+          <div className="brands-grid">
+            {store.brands.map((brand) => (
+              <Link key={brand.id} to={`/brands/${brand.slug}`} className="brand-card">
+                <div className="brand-card__name">{brand.name}</div>
+                {brand.sustainability_notes && (
+                  <p className="brand-card__notes">{brand.sustainability_notes}</p>
+                )}
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
