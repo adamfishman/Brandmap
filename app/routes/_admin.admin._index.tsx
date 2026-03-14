@@ -1,6 +1,14 @@
 import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
+import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-run/react";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/cloudflare";
+import { runAllScrapers } from "../../worker/scraper";
+
+export async function action({ context }: ActionFunctionArgs) {
+  const env = (context.cloudflare as any).env;
+  const ctx = (context.cloudflare as any).ctx as ExecutionContext;
+  ctx.waitUntil(runAllScrapers(env));
+  return json({ started: true });
+}
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const db = (context.cloudflare as any).env.DB as D1Database;
@@ -20,6 +28,9 @@ export async function loader({ context }: LoaderFunctionArgs) {
 
 export default function AdminDashboard() {
   const { brandCount, storeCount, lastScrape } = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const isScraping = navigation.state === "submitting";
 
   return (
     <div>
@@ -47,10 +58,22 @@ export default function AdminDashboard() {
         </div>
       </div>
 
-      <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }}>
+      <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", alignItems: "center" }}>
         <Link to="/admin/brands/new" className="btn">+ New Brand</Link>
         <Link to="/admin/stores/new" className="btn btn--outline">+ New Store</Link>
+        <Form method="post">
+          <button type="submit" className="btn btn--outline" disabled={isScraping}>
+            {isScraping ? "Starting…" : "Run Scrape Now"}
+          </button>
+        </Form>
       </div>
+
+      {actionData?.started && (
+        <p style={{ marginTop: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--sage)" }}>
+          Scrape started in the background.{" "}
+          <Link to="/admin/logs" style={{ color: "var(--indigo)" }}>Check logs →</Link>
+        </p>
+      )}
     </div>
   );
 }
