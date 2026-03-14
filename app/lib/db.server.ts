@@ -217,6 +217,38 @@ export async function unlinkBrandStore(
   ).bind(brandId, storeId).run();
 }
 
+export async function getAllStoresWithBrands(context: AppLoadContext): Promise<StoreWithBrands[]> {
+  const db = getDB(context);
+
+  const stores = await db.prepare(
+    `SELECT * FROM stores WHERE active = 1 AND lat IS NOT NULL AND lng IS NOT NULL ORDER BY country, state_region, city`
+  ).all<Store>();
+
+  if (stores.results.length === 0) return [];
+
+  const links = await db.prepare(`
+    SELECT bs.store_id, b.id, b.name, b.slug, b.tags, b.sustainability_notes,
+           b.website_url, b.store_locator_url, b.scrape_strategy, b.active,
+           b.last_scraped_at, b.created_at, b.updated_at
+    FROM brand_stores bs
+    JOIN brands b ON b.id = bs.brand_id
+    WHERE b.active = 1
+    ORDER BY b.name
+  `).all<Brand & { store_id: number }>();
+
+  const brandsByStore = new Map<number, Brand[]>();
+  for (const row of links.results) {
+    const { store_id, ...brand } = row;
+    if (!brandsByStore.has(store_id)) brandsByStore.set(store_id, []);
+    brandsByStore.get(store_id)!.push(brand);
+  }
+
+  return stores.results.map(s => ({
+    ...s,
+    brands: brandsByStore.get(s.id) ?? [],
+  }));
+}
+
 // ── Scrape logs ──────────────────────────────────────────────
 
 export async function getRecentScrapeLogs(context: AppLoadContext, limit = 50) {

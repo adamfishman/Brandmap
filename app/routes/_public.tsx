@@ -12,6 +12,7 @@ export default function PublicLayout() {
             <li><NavLink to="/brands">Brands</NavLink></li>
             <li><NavLink to="/stores">Stores</NavLink></li>
             <li><NavLink to="/travel">Travel</NavLink></li>
+            <li><NavLink to="/map">Map</NavLink></li>
           </ul>
         </div>
       </nav>
