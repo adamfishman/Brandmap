@@ -1,0 +1,146 @@
+import { json } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "@remix-run/react";
+import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { getBrandBySlug } from "~/lib/db.server";
+import { parseHours } from "~/lib/types";
+import StoreMap from "~/components/StoreMap";
+
+export const meta: MetaFunction<typeof loader> = ({ data }) => [
+  { title: data ? `${data.brand.name} — Brandmap` : "Brand — Brandmap" },
+];
+
+export async function loader({ params, context }: LoaderFunctionArgs) {
+  const brand = await getBrandBySlug(context, params.slug!);
+  if (!brand) throw new Response("Not Found", { status: 404 });
+  return json({ brand });
+}
+
+export default function BrandPage() {
+  const { brand } = useLoaderData<typeof loader>();
+  const physicalStores = brand.stores.filter(s => !s.is_online_only);
+  const storesWithCoords = physicalStores.filter(s => s.lat && s.lng);
+
+  return (
+    <div className="container" style={{ paddingBottom: "4rem" }}>
+      <div style={{ padding: "3rem 0 2rem" }}>
+        <Link
+          to="/brands"
+          className="mono"
+          style={{ fontSize: "0.75rem", color: "var(--slate)", marginBottom: "1.5rem", display: "block" }}
+        >
+          ← All brands
+        </Link>
+
+        <div style={{ display: "flex", alignItems: "flex-start", gap: "1rem", flexWrap: "wrap" }}>
+          <h1>{brand.name}</h1>
+          {brand.website_url && (
+            <a
+              href={brand.website_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--outline btn--small"
+              style={{ marginTop: "0.5rem" }}
+            >
+              Visit site ↗
+            </a>
+          )}
+        </div>
+
+        <div className="tags" style={{ marginTop: "1rem" }}>
+          {brand.parsedTags.map((tag: string) => (
+            <Link key={tag} to={`/brands?tag=${tag}`} className="tag">{tag}</Link>
+          ))}
+        </div>
+      </div>
+
+      <div className="brand-detail">
+        <div>
+          {brand.sustainability_notes && (
+            <div className="sustainability-block">
+              <div className="sustainability-block__label">Sustainability</div>
+              <p style={{ fontSize: "0.95rem", lineHeight: 1.7 }}>
+                {brand.sustainability_notes}
+              </p>
+            </div>
+          )}
+
+          {storesWithCoords.length > 0 && (
+            <>
+              <h2 style={{ marginBottom: "1rem", marginTop: "2rem" }}>
+                Where to find it
+              </h2>
+              <StoreMap stores={storesWithCoords} />
+            </>
+          )}
+
+          {physicalStores.length > 0 && (
+            <>
+              <h3 style={{ marginTop: "2rem", marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--slate)" }}>
+                All stockists ({physicalStores.length})
+              </h3>
+              <div className="stores-list">
+                {physicalStores.map(store => {
+                  const hours = parseHours(store.hours);
+                  return (
+                    <Link
+                      key={store.id}
+                      to={`/stores/${store.slug}`}
+                      className="store-row"
+                    >
+                      <div>
+                        <div className="store-row__name">{store.name}</div>
+                        <div className="store-row__location">
+                          {[store.city, store.state_region, store.country !== "US" ? store.country : null]
+                            .filter(Boolean).join(", ")}
+                        </div>
+                      </div>
+                      {store.website_url && (
+                        <span className="brand-card__store-count">↗</span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="brand-detail__sidebar">
+          <h3>Links</h3>
+          {brand.website_url && (
+            <a href={brand.website_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+              Official site ↗
+            </a>
+          )}
+          {brand.store_locator_url && (
+            <a href={brand.store_locator_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+              Store locator ↗
+            </a>
+          )}
+
+          <div style={{ marginTop: "1.5rem" }}>
+            <h3>Data source</h3>
+            <p className={`strategy strategy--${brand.scrape_strategy === "html_static" ? "html" : brand.scrape_strategy === "stockist_api" ? "api" : "manual"}`}
+              style={{ fontSize: "0.8rem", marginTop: "0.4rem" }}>
+              {brand.scrape_strategy === "html_static" && "Auto-synced via HTML scrape"}
+              {brand.scrape_strategy === "stockist_api" && "Auto-synced via Stockist API"}
+              {brand.scrape_strategy === "manual" && "Manually curated"}
+            </p>
+            {brand.last_scraped_at && (
+              <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.65rem", color: "var(--slate)", marginTop: "0.4rem" }}>
+                Last synced: {new Date(brand.last_scraped_at).toLocaleDateString()}
+              </p>
+            )}
+          </div>
+
+          <div style={{ marginTop: "1.5rem" }}>
+            <h3>Stores tracked</h3>
+            <p style={{ fontFamily: "var(--font-display)", fontSize: "2rem", color: "var(--rust)", marginTop: "0.25rem" }}>
+              {physicalStores.length}
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

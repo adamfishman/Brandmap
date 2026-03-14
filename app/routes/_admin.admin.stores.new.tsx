@@ -1,0 +1,134 @@
+import { redirect } from "@remix-run/cloudflare";
+import { Form, Link, useActionData } from "@remix-run/react";
+import type { ActionFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { createStore } from "~/lib/db.server";
+
+export const meta: MetaFunction = () => [{ title: "New Store — Admin" }];
+
+function toSlug(name: string) {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export async function action({ request, context }: ActionFunctionArgs) {
+  const form = await request.formData();
+  const name = String(form.get("name") ?? "").trim();
+  const slug = String(form.get("slug") ?? "").trim() || toSlug(name);
+
+  if (!name || !slug) {
+    return { error: "Name and slug are required." };
+  }
+
+  const lat = form.get("lat") ? Number(form.get("lat")) : undefined;
+  const lng = form.get("lng") ? Number(form.get("lng")) : undefined;
+
+  const id = await createStore(context, {
+    name,
+    slug,
+    address: String(form.get("address") || "") || undefined,
+    city: String(form.get("city") || "") || undefined,
+    state_region: String(form.get("state_region") || "") || undefined,
+    country: String(form.get("country") || "US"),
+    postal_code: String(form.get("postal_code") || "") || undefined,
+    lat: !isNaN(lat as number) ? lat : undefined,
+    lng: !isNaN(lng as number) ? lng : undefined,
+    website_url: String(form.get("website_url") || "") || undefined,
+    phone: String(form.get("phone") || "") || undefined,
+    is_online_only: form.get("is_online_only") === "1" ? 1 : 0,
+  });
+
+  return redirect(`/admin/stores/${id}`);
+}
+
+export default function NewStorePage() {
+  const actionData = useActionData<typeof action>();
+
+  return (
+    <div style={{ maxWidth: 640 }}>
+      <div style={{ marginBottom: "1.5rem" }}>
+        <Link to="/admin/stores" style={{ fontSize: "0.8rem", color: "var(--slate)" }}>
+          ← Back to stores
+        </Link>
+      </div>
+      <h1 style={{ marginBottom: "2rem" }}>New Store</h1>
+
+      {actionData?.error && (
+        <p style={{ color: "var(--rust)", marginBottom: "1rem" }}>{actionData.error}</p>
+      )}
+
+      <Form method="post" className="admin-form">
+        <div className="form-field">
+          <label htmlFor="name">Name *</label>
+          <input id="name" name="name" type="text" className="input" required />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="slug">Slug *</label>
+          <input id="slug" name="slug" type="text" className="input mono" placeholder="auto-generated from name" />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="address">Street Address</label>
+          <input id="address" name="address" type="text" className="input" />
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+          <div className="form-field">
+            <label htmlFor="city">City</label>
+            <input id="city" name="city" type="text" className="input" />
+          </div>
+          <div className="form-field">
+            <label htmlFor="state_region">State / Region</label>
+            <input id="state_region" name="state_region" type="text" className="input" />
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+          <div className="form-field">
+            <label htmlFor="country">Country</label>
+            <input id="country" name="country" type="text" className="input" defaultValue="US" />
+          </div>
+          <div className="form-field">
+            <label htmlFor="postal_code">Postal Code</label>
+            <input id="postal_code" name="postal_code" type="text" className="input" />
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+          <div className="form-field">
+            <label htmlFor="lat">Latitude</label>
+            <input id="lat" name="lat" type="number" step="any" className="input mono" />
+          </div>
+          <div className="form-field">
+            <label htmlFor="lng">Longitude</label>
+            <input id="lng" name="lng" type="number" step="any" className="input mono" />
+          </div>
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="website_url">Website URL</label>
+          <input id="website_url" name="website_url" type="url" className="input" />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="phone">Phone</label>
+          <input id="phone" name="phone" type="tel" className="input" />
+        </div>
+
+        <div className="form-field">
+          <label>
+            <input type="checkbox" name="is_online_only" value="1" />
+            {" "}Online only (no physical location)
+          </label>
+        </div>
+
+        <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem" }}>
+          <button type="submit" className="btn">Create Store</button>
+          <Link to="/admin/stores" className="btn btn--outline">Cancel</Link>
+        </div>
+      </Form>
+    </div>
+  );
+}
