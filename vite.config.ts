@@ -3,6 +3,10 @@ import {
   cloudflareDevProxyVitePlugin as remixCloudflareDevProxy,
 } from "@remix-run/dev";
 import { defineConfig } from "vite";
+import { fileURLToPath } from "url";
+import path from "path";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 declare module "@remix-run/cloudflare" {
   interface Future {
@@ -11,6 +15,11 @@ declare module "@remix-run/cloudflare" {
 }
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      "~": path.resolve(__dirname, "app"),
+    },
+  },
   plugins: [
     remixCloudflareDevProxy(),
     remix({
