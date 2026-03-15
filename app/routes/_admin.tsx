@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { json } from "@remix-run/cloudflare";
 import { Link, NavLink, Outlet, useLoaderData } from "@remix-run/react";
 import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
@@ -9,31 +10,47 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
 }
 
 export default function AdminLayout() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const close = () => setMenuOpen(false);
+
   return (
     <div className="admin-layout">
-      <aside className="admin-sidebar">
-        <Link to="/admin" className="admin-sidebar__logo">
-          Brandmap Admin
-        </Link>
-        <nav>
-          <NavLink to="/admin" end className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`}>
+      <aside className={`admin-sidebar${menuOpen ? " admin-sidebar--open" : ""}`}>
+        <div className="admin-sidebar__header">
+          <Link to="/admin" className="admin-sidebar__logo" onClick={close}>
+            Brandmap Admin
+          </Link>
+          <button
+            className={`admin-hamburger${menuOpen ? " admin-hamburger--open" : ""}`}
+            aria-label={menuOpen ? "Close menu" : "Open menu"}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen(o => !o)}
+          >
+            <span />
+            <span />
+            <span />
+          </button>
+        </div>
+
+        <nav className="admin-sidebar__nav">
+          <NavLink to="/admin" end className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Dashboard
           </NavLink>
-          <NavLink to="/admin/brands" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`}>
+          <NavLink to="/admin/brands" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Brands
           </NavLink>
-          <NavLink to="/admin/stores" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`}>
+          <NavLink to="/admin/stores" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Stores
           </NavLink>
-          <NavLink to="/admin/logs" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`}>
+          <NavLink to="/admin/logs" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Scrape Logs
           </NavLink>
+          <div style={{ marginTop: "auto", paddingTop: "2rem" }}>
+            <Link to="/" className="admin-nav-link" style={{ fontSize: "0.75rem" }} onClick={close}>
+              ← Public site
+            </Link>
+          </div>
         </nav>
-        <div style={{ marginTop: "auto", paddingTop: "2rem" }}>
-          <Link to="/" className="admin-nav-link" style={{ fontSize: "0.75rem" }}>
-            ← Public site
-          </Link>
-        </div>
       </aside>
       <main className="admin-content">
         <Outlet />
