@@ -116,7 +116,7 @@ async function scrapeStockistApi(brand: Brand, env: Env): Promise<ScrapedStore[]
 // Find these in the page source: stockist.co/api/v1/{KEY}/...
 function getStockistKey(slug: string): string | null {
   const keys: Record<string, string> = {
-    "naked-and-famous": "u5774", // Update with actual key from page source
+    "naked-and-famous": "map_9q964243",
   };
   return keys[slug] ?? null;
 }
