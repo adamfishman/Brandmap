@@ -608,6 +608,10 @@ code, .mono {
   overflow-y: auto;
 }
 
+.admin-sidebar__header {
+  display: contents;
+}
+
 .admin-sidebar__logo {
   font-family: var(--font-display);
   font-size: 1.1rem;
@@ -616,6 +620,14 @@ code, .mono {
   margin-bottom: 1.5rem;
   padding-bottom: 1rem;
   border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+
+.admin-sidebar__nav {
+  display: contents;
+}
+
+.admin-hamburger {
+  display: none;
 }
 
 .admin-nav-link {
@@ -639,6 +651,75 @@ code, .mono {
 .admin-content {
   padding: 2.5rem 3rem;
   overflow-y: auto;
+}
+
+@media (max-width: 600px) {
+  .admin-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+
+  .admin-sidebar {
+    position: relative;
+    height: auto;
+    padding: 0;
+    overflow: visible;
+  }
+
+  .admin-sidebar__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+  }
+
+  .admin-sidebar__logo {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: none;
+    font-size: 1rem;
+  }
+
+  .admin-hamburger {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    width: 36px;
+    height: 36px;
+    background: none;
+    border: none;
+    cursor: pointer;
+    padding: 4px;
+  }
+
+  .admin-hamburger span {
+    display: block;
+    height: 2px;
+    background: var(--cream);
+    border-radius: 1px;
+    transition: transform 220ms ease, opacity 220ms ease;
+    transform-origin: center;
+  }
+
+  .admin-hamburger--open span:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+  .admin-hamburger--open span:nth-child(2) { opacity: 0; }
+  .admin-hamburger--open span:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
+
+  .admin-sidebar__nav {
+    display: none;
+    flex-direction: column;
+    padding: 0.5rem 1rem 1rem;
+  }
+
+  .admin-sidebar--open .admin-sidebar__nav {
+    display: flex;
+  }
+
+  .admin-content {
+    padding: 1.5rem 1rem;
+  }
 }
 
 /* ── Admin stats ────────────────────────────────────────── */
