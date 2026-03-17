@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS brands (
   sustainability_notes TEXT,
   tags        TEXT NOT NULL DEFAULT '[]', -- JSON array e.g. ["footwear","heritage"]
   active      INTEGER NOT NULL DEFAULT 1,
+  include_in_global INTEGER NOT NULL DEFAULT 1,
   last_scraped_at TEXT,
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at  TEXT NOT NULL DEFAULT (datetime('now'))

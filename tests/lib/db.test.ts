@@ -1,0 +1,431 @@
+import { describe, it, expect } from 'vitest';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { makeD1 } from '../mocks/d1';
+import { makeContext } from '../mocks/context';
+import {
+  getAllBrands,
+  getBrandBySlug,
+  getBrandById,
+  getAllBrandsAdmin,
+  createBrand,
+  updateBrand,
+  deleteBrand,
+  getAllStores,
+  getStoreBySlug,
+  getStoreById,
+  getAllStoresAdmin,
+  getStoresNearCity,
+  createStore,
+  updateStore,
+  deleteStore,
+  linkBrandStore,
+  unlinkBrandStore,
+  getRecentScrapeLogs,
+} from '~/lib/db.server';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCHEMA = path.resolve(__dirname, '../../schema.sql');
+
+function fresh() {
+  const db = makeD1(SCHEMA);
+  return { db, ctx: makeContext(db) };
+}
+
+async function insertBrand(db: D1Database, o: {
+  id?: number; name?: string; slug?: string; tags?: string;
+  active?: number; scrape_strategy?: string; store_locator_url?: string;
+  include_in_global?: number;
+} = {}) {
+  const id = o.id ?? 1;
+  await db.prepare(
+    `INSERT INTO brands (id, name, slug, tags, active, scrape_strategy, store_locator_url, include_in_global)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id,
+    o.name ?? 'Test Brand',
+    o.slug ?? `brand-${id}`,
+    o.tags ?? '[]',
+    o.active ?? 1,
+    o.scrape_strategy ?? 'manual',
+    o.store_locator_url ?? null,
+    o.include_in_global ?? 1,
+  ).run();
+  return id;
+}
+
+async function insertStore(db: D1Database, o: {
+  id?: number; name?: string; slug?: string; city?: string;
+  state_region?: string; country?: string; active?: number;
+} = {}) {
+  const id = o.id ?? 1;
+  await db.prepare(
+    `INSERT INTO stores (id, name, slug, city, state_region, country, active)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id,
+    o.name ?? 'Test Store',
+    o.slug ?? `store-${id}`,
+    o.city ?? 'Portland',
+    o.state_region ?? 'OR',
+    o.country ?? 'US',
+    o.active ?? 1,
+  ).run();
+  return id;
+}
+
+async function insertLink(db: D1Database, brandId: number, storeId: number) {
+  await db.prepare(
+    `INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 1, 'manual')`
+  ).bind(brandId, storeId).run();
+}
+
+// ─── Brands ───────────────────────────────────────────────────
+
+describe('getAllBrands', () => {
+  it('returns only active brands sorted by name', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Zebra Brand', slug: 'zebra', active: 1 });
+    await insertBrand(db, { id: 2, name: 'Alpha Brand', slug: 'alpha', active: 1 });
+    await insertBrand(db, { id: 3, name: 'Inactive Brand', slug: 'inactive', active: 0 });
+
+    const brands = await getAllBrands(ctx);
+    expect(brands).toHaveLength(2);
+    expect(brands[0].slug).toBe('alpha');
+    expect(brands[1].slug).toBe('zebra');
+  });
+
+  it('populates parsedTags from JSON string', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { tags: '["footwear","denim"]' });
+
+    const brands = await getAllBrands(ctx);
+    expect(brands[0].parsedTags).toEqual(['footwear', 'denim']);
+  });
+});
+
+describe('getBrandBySlug', () => {
+  it('returns brand with linked active stores', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, slug: 'my-brand' });
+    await insertStore(db, { id: 1, slug: 'store-a' });
+    await insertStore(db, { id: 2, slug: 'store-b', active: 0 });
+    await insertLink(db, 1, 1);
+    await insertLink(db, 1, 2);
+
+    const brand = await getBrandBySlug(ctx, 'my-brand');
+    expect(brand).not.toBeNull();
+    expect(brand!.stores).toHaveLength(1); // inactive store excluded
+    expect(brand!.stores[0].slug).toBe('store-a');
+  });
+
+  it('returns null for unknown slug', async () => {
+    const { db, ctx } = fresh();
+    expect(await getBrandBySlug(ctx, 'nope')).toBeNull();
+  });
+
+  it('returns null for inactive brand', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { slug: 'inactive-brand', active: 0 });
+    expect(await getBrandBySlug(ctx, 'inactive-brand')).toBeNull();
+  });
+});
+
+describe('getBrandById', () => {
+  it('returns brand including inactive', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 5, slug: 'inactive', active: 0 });
+    const brand = await getBrandById(ctx, 5);
+    expect(brand).not.toBeNull();
+    expect(brand!.active).toBe(0);
+  });
+
+  it('returns null for missing id', async () => {
+    const { db, ctx } = fresh();
+    expect(await getBrandById(ctx, 999)).toBeNull();
+  });
+});
+
+describe('getAllBrandsAdmin', () => {
+  it('returns all brands including inactive, sorted by name', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Beta', slug: 'beta', active: 0 });
+    await insertBrand(db, { id: 2, name: 'Alpha', slug: 'alpha', active: 1 });
+
+    const brands = await getAllBrandsAdmin(ctx);
+    expect(brands).toHaveLength(2);
+    expect(brands[0].name).toBe('Alpha');
+    expect(brands[1].name).toBe('Beta');
+  });
+});
+
+describe('createBrand', () => {
+  it('inserts and returns the new id', async () => {
+    const { db, ctx } = fresh();
+    const id = await createBrand(ctx, { name: 'New Brand', slug: 'new-brand', scrape_strategy: 'manual' });
+    expect(typeof id).toBe('number');
+    expect(id).toBeGreaterThan(0);
+    const brand = await getBrandById(ctx, id);
+    expect(brand?.name).toBe('New Brand');
+  });
+
+  it('enforces slug uniqueness', async () => {
+    const { db, ctx } = fresh();
+    await createBrand(ctx, { name: 'A', slug: 'same-slug', scrape_strategy: 'manual' });
+    await expect(createBrand(ctx, { name: 'B', slug: 'same-slug', scrape_strategy: 'manual' })).rejects.toThrow();
+  });
+
+  it('defaults include_in_global to 1', async () => {
+    const { db, ctx } = fresh();
+    const id = await createBrand(ctx, { name: 'Global Brand', slug: 'global-brand', scrape_strategy: 'manual' });
+    const brand = await getBrandById(ctx, id);
+    expect(brand?.include_in_global).toBe(1);
+  });
+});
+
+describe('updateBrand', () => {
+  it('updates fields', async () => {
+    const { db, ctx } = fresh();
+    const id = await createBrand(ctx, { name: 'Original', slug: 'orig', scrape_strategy: 'manual' });
+    await updateBrand(ctx, id, { name: 'Renamed', scrape_strategy: 'manual' });
+    const brand = await getBrandById(ctx, id);
+    expect(brand?.name).toBe('Renamed');
+  });
+
+  it('can set include_in_global to 0', async () => {
+    const { db, ctx } = fresh();
+    const id = await createBrand(ctx, { name: 'Brand', slug: 'brand', scrape_strategy: 'manual' });
+    await updateBrand(ctx, id, { name: 'Brand', scrape_strategy: 'manual', include_in_global: 0 });
+    const brand = await getBrandById(ctx, id);
+    expect(brand?.include_in_global).toBe(0);
+  });
+});
+
+describe('deleteBrand', () => {
+  it('soft-deletes (sets active=0, does not hard-delete)', async () => {
+    const { db, ctx } = fresh();
+    const id = await createBrand(ctx, { name: 'Gone', slug: 'gone', scrape_strategy: 'manual' });
+    await deleteBrand(ctx, id);
+
+    // Still retrievable by id
+    const brand = await getBrandById(ctx, id);
+    expect(brand).not.toBeNull();
+    expect(brand!.active).toBe(0);
+
+    // Not returned in active listing
+    const active = await getAllBrands(ctx);
+    expect(active.find(b => b.id === id)).toBeUndefined();
+  });
+});
+
+// ─── Stores ───────────────────────────────────────────────────
+
+describe('getAllStores', () => {
+  it('returns only active stores', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', active: 1 });
+    await insertStore(db, { id: 2, slug: 's2', active: 0 });
+
+    const stores = await getAllStores(ctx);
+    expect(stores).toHaveLength(1);
+    expect(stores[0].slug).toBe('s1');
+  });
+
+  it('orders by country, state_region, city', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 'portland', city: 'Portland', state_region: 'OR', country: 'US' });
+    await insertStore(db, { id: 2, slug: 'austin', city: 'Austin', state_region: 'TX', country: 'US' });
+
+    const stores = await getAllStores(ctx);
+    expect(stores[0].city).toBe('Portland'); // OR < TX alphabetically
+    expect(stores[1].city).toBe('Austin');
+  });
+});
+
+describe('getStoreBySlug', () => {
+  it('returns store with linked active brands', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, slug: 'brand-a' });
+    await insertBrand(db, { id: 2, slug: 'brand-b', active: 0 });
+    await insertStore(db, { id: 1, slug: 'my-store' });
+    await insertLink(db, 1, 1);
+    await insertLink(db, 2, 1);
+
+    const store = await getStoreBySlug(ctx, 'my-store');
+    expect(store).not.toBeNull();
+    expect(store!.brands).toHaveLength(1); // inactive brand excluded
+    expect(store!.brands[0].slug).toBe('brand-a');
+  });
+
+  it('returns null for unknown slug', async () => {
+    const { db, ctx } = fresh();
+    expect(await getStoreBySlug(ctx, 'nope')).toBeNull();
+  });
+
+  it('returns null for inactive store', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { slug: 'inactive-store', active: 0 });
+    expect(await getStoreBySlug(ctx, 'inactive-store')).toBeNull();
+  });
+});
+
+describe('getStoreById', () => {
+  it('returns store including inactive', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 7, slug: 'inactive', active: 0 });
+    const store = await getStoreById(ctx, 7);
+    expect(store).not.toBeNull();
+    expect(store!.active).toBe(0);
+  });
+});
+
+describe('getAllStoresAdmin', () => {
+  it('returns all stores including inactive', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', active: 1 });
+    await insertStore(db, { id: 2, slug: 's2', active: 0 });
+
+    const stores = await getAllStoresAdmin(ctx);
+    expect(stores).toHaveLength(2);
+  });
+});
+
+describe('getStoresNearCity', () => {
+  it('matches by city substring (case-insensitive)', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', city: 'Portland', state_region: 'OR' });
+    await insertStore(db, { id: 2, slug: 's2', city: 'Seattle', state_region: 'WA' });
+
+    const stores = await getStoresNearCity(ctx, 'portland');
+    expect(stores).toHaveLength(1);
+    expect(stores[0].slug).toBe('s1');
+  });
+
+  it('matches by state_region (case-insensitive)', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', city: 'Austin', state_region: 'TX' });
+    await insertStore(db, { id: 2, slug: 's2', city: 'Seattle', state_region: 'WA' });
+
+    const stores = await getStoresNearCity(ctx, 'tx');
+    expect(stores).toHaveLength(1);
+    expect(stores[0].city).toBe('Austin');
+  });
+
+  it('returns empty array when nothing matches', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', city: 'Portland', state_region: 'OR' });
+
+    const stores = await getStoresNearCity(ctx, 'Tokyo');
+    expect(stores).toHaveLength(0);
+  });
+});
+
+describe('createStore', () => {
+  it('inserts and returns id with defaults (country=US, is_online_only=0)', async () => {
+    const { db, ctx } = fresh();
+    const id = await createStore(ctx, { name: 'New Store', slug: 'new-store' });
+    expect(typeof id).toBe('number');
+    const store = await getStoreById(ctx, id);
+    expect(store?.country).toBe('US');
+    expect(store?.is_online_only).toBe(0);
+  });
+});
+
+describe('updateStore', () => {
+  it('updates fields', async () => {
+    const { db, ctx } = fresh();
+    const id = await createStore(ctx, { name: 'Original Store', slug: 'orig-store' });
+    await updateStore(ctx, id, { name: 'Renamed Store', country: 'CA' });
+    const store = await getStoreById(ctx, id);
+    expect(store?.name).toBe('Renamed Store');
+    expect(store?.country).toBe('CA');
+  });
+});
+
+describe('deleteStore', () => {
+  it('soft-deletes (sets active=0, does not hard-delete)', async () => {
+    const { db, ctx } = fresh();
+    const id = await createStore(ctx, { name: 'Temp', slug: 'temp' });
+    await deleteStore(ctx, id);
+
+    const store = await getStoreById(ctx, id);
+    expect(store).not.toBeNull();
+    expect(store!.active).toBe(0);
+
+    const active = await getAllStores(ctx);
+    expect(active.find(s => s.id === id)).toBeUndefined();
+  });
+});
+
+// ─── Links + Logs ─────────────────────────────────────────────
+
+describe('linkBrandStore', () => {
+  it('creates brand_stores row with confirmed=1, source=manual', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    await insertStore(db, { id: 1 });
+    await linkBrandStore(ctx, 1, 1);
+
+    const row = await db.prepare(
+      `SELECT confirmed, source FROM brand_stores WHERE brand_id = 1 AND store_id = 1`
+    ).first<{ confirmed: number; source: string }>();
+    expect(row?.confirmed).toBe(1);
+    expect(row?.source).toBe('manual');
+  });
+
+  it('INSERT OR IGNORE on duplicate — no error, no duplicate row', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    await insertStore(db, { id: 1 });
+    await linkBrandStore(ctx, 1, 1);
+    await linkBrandStore(ctx, 1, 1); // should not throw
+
+    const result = await db.prepare(
+      `SELECT COUNT(*) as cnt FROM brand_stores WHERE brand_id = 1 AND store_id = 1`
+    ).first<{ cnt: number }>();
+    expect(result?.cnt).toBe(1);
+  });
+});
+
+describe('unlinkBrandStore', () => {
+  it('removes the brand_stores row', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    await insertStore(db, { id: 1 });
+    await linkBrandStore(ctx, 1, 1);
+    await unlinkBrandStore(ctx, 1, 1);
+
+    const row = await db.prepare(
+      `SELECT id FROM brand_stores WHERE brand_id = 1 AND store_id = 1`
+    ).first();
+    expect(row).toBeNull();
+  });
+});
+
+describe('getRecentScrapeLogs', () => {
+  it('returns logs with brand_name joined', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Acme', slug: 'acme' });
+    await db.prepare(
+      `INSERT INTO scrape_logs (brand_id, status, stores_found, stores_added, message)
+       VALUES (1, 'success', 5, 2, 'done')`
+    ).run();
+
+    const logs = await getRecentScrapeLogs(ctx, 10);
+    expect(logs.results).toHaveLength(1);
+    expect((logs.results[0] as any).brand_name).toBe('Acme');
+    expect((logs.results[0] as any).status).toBe('success');
+  });
+
+  it('respects the limit parameter', async () => {
+    const { db, ctx } = fresh();
+    for (let i = 0; i < 5; i++) {
+      await db.prepare(
+        `INSERT INTO scrape_logs (status, stores_found, stores_added) VALUES ('success', 0, 0)`
+      ).run();
+    }
+
+    const logs = await getRecentScrapeLogs(ctx, 3);
+    expect(logs.results).toHaveLength(3);
+  });
+});

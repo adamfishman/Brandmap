@@ -14,9 +14,10 @@ interface Brand {
   slug: string;
   store_locator_url: string | null;
   scrape_strategy: "html_static" | "stockist_api" | "manual";
+  include_in_global?: number;
 }
 
-interface ScrapedStore {
+export interface ScrapedStore {
   name: string;
   address?: string;
   city?: string;
@@ -32,7 +33,7 @@ interface ScrapedStore {
 export async function runAllScrapers(env: Env): Promise<void> {
   const brands = await env.DB.prepare(
     `SELECT id, name, slug, store_locator_url, scrape_strategy
-     FROM brands WHERE active = 1 AND scrape_strategy != 'manual'`
+     FROM brands WHERE active = 1 AND scrape_strategy != 'manual' AND include_in_global = 1`
   ).all<Brand>();
 
   for (const brand of brands.results) {
@@ -192,7 +193,7 @@ ${cleanHtml}`;
 // ─────────────────────────────────────────────────────────────
 // UPSERT store + brand_store link
 // ─────────────────────────────────────────────────────────────
-async function upsertStore(env: Env, brandId: number, store: ScrapedStore): Promise<boolean> {
+export async function upsertStore(env: Env, brandId: number, store: ScrapedStore): Promise<boolean> {
   const slug = slugify(`${store.name}-${store.city ?? ""}`);
 
   // Check if store exists
@@ -238,7 +239,7 @@ async function logScrape(
   `).bind(brandId, status, found, added, message).run();
 }
 
-function slugify(str: string): string {
+export function slugify(str: string): string {
   return str
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")

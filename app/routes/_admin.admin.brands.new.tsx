@@ -26,6 +26,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
     tagsRaw.split(",").map((t) => t.trim()).filter(Boolean)
   );
 
+  const include_in_global = form.get("include_in_global") === "1" ? 1 : 0;
+
   const id = await createBrand(context, {
     name,
     slug,
@@ -34,6 +36,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
     scrape_strategy: (form.get("scrape_strategy") as any) ?? "manual",
     sustainability_notes: String(form.get("sustainability_notes") || "") || undefined,
     tags,
+    include_in_global,
   });
 
   return redirect(`/admin/brands/${id}`);
@@ -93,6 +96,13 @@ export default function NewBrandPage() {
         <div className="form-field">
           <label htmlFor="tags">Tags (comma-separated)</label>
           <input id="tags" name="tags" type="text" className="input" placeholder="e.g. Japanese, denim, footwear" />
+        </div>
+
+        <div className="form-field">
+          <label className="admin-checkbox">
+            <input type="checkbox" name="include_in_global" value="1" defaultChecked />
+            {" "}Include in "Run All Scrapers"
+          </label>
         </div>
 
         <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem" }}>

@@ -65,14 +65,15 @@ export async function createBrand(context: AppLoadContext, data: Partial<Brand>)
   const db = getDB(context);
   const result = await db.prepare(`
     INSERT INTO brands (name, slug, website_url, store_locator_url, scrape_strategy,
-      sustainability_notes, tags, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+      sustainability_notes, tags, active, include_in_global)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
   `).bind(
     data.name, data.slug,
     data.website_url ?? null, data.store_locator_url ?? null,
     data.scrape_strategy ?? "manual",
     data.sustainability_notes ?? null,
     data.tags ?? "[]",
+    data.include_in_global ?? 1,
   ).run();
   return result.meta.last_row_id as number;
 }
@@ -83,13 +84,13 @@ export async function updateBrand(context: AppLoadContext, id: number, data: Par
     UPDATE brands SET
       name = ?, website_url = ?, store_locator_url = ?,
       scrape_strategy = ?, sustainability_notes = ?,
-      tags = ?, active = ?,
+      tags = ?, active = ?, include_in_global = ?,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
     data.name, data.website_url ?? null, data.store_locator_url ?? null,
     data.scrape_strategy ?? "manual", data.sustainability_notes ?? null,
-    data.tags ?? "[]", data.active ?? 1, id
+    data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, id
   ).run();
 }
 

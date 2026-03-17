@@ -10,6 +10,7 @@ import {
   unlinkBrandStore,
 } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
+import { scrapeBrand } from "../../worker/scraper";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `Edit ${data.brand.name} — Admin` : "Edit Brand — Admin" },
@@ -52,11 +53,25 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     return redirect(`/admin/brands/${id}`);
   }
 
+  if (_action === "scrape") {
+    const brand = await getBrandById(context, id);
+    if (!brand) throw new Response("Not Found", { status: 404 });
+    const env = (context.cloudflare as any).env;
+    const ctx = (context.cloudflare as any).ctx as ExecutionContext;
+    ctx.waitUntil(scrapeBrand({
+      id: brand.id, name: brand.name, slug: brand.slug,
+      store_locator_url: brand.store_locator_url,
+      scrape_strategy: brand.scrape_strategy,
+    }, env));
+    return json({ scraped: true });
+  }
+
   // Update
   const tagsRaw = String(form.get("tags") ?? "");
   const tags = JSON.stringify(
     tagsRaw.split(",").map((t) => t.trim()).filter(Boolean)
   );
+  const include_in_global = form.get("include_in_global") === "1" ? 1 : 0;
 
   await updateBrand(context, id, {
     name: String(form.get("name")),
@@ -66,6 +81,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     sustainability_notes: String(form.get("sustainability_notes") || "") || undefined,
     tags,
     active: form.get("active") === "1" ? 1 : 0,
+    include_in_global,
   });
 
   return json({ ok: true });
@@ -94,6 +110,7 @@ export default function EditBrandPage() {
       )}
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3rem", alignItems: "start" }}>
+        <div>
         <Form method="post" className="admin-form">
           <div className="form-field">
             <label htmlFor="name">Name *</label>
@@ -136,10 +153,35 @@ export default function EditBrandPage() {
             </label>
           </div>
 
+          <div className="form-field">
+            <label className="admin-checkbox">
+              <input type="checkbox" name="include_in_global" value="1"
+                defaultChecked={brand.include_in_global === 1} />
+              {" "}Include in "Run All Scrapers"
+            </label>
+          </div>
+
           <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem" }}>
             <button type="submit" className="btn">Save Changes</button>
           </div>
         </Form>
+
+        {brand.scrape_strategy !== "manual" && (
+          <div style={{ marginTop: "1rem" }}>
+            <Form method="post">
+              <input type="hidden" name="_action" value="scrape" />
+              <button type="submit" className="btn btn--outline btn--small">
+                Scrape Now
+              </button>
+            </Form>
+            {"scraped" in (actionData ?? {}) && (
+              <p style={{ marginTop: "0.5rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--sage)" }}>
+                Scrape started. <Link to="/admin/logs">Check logs →</Link>
+              </p>
+            )}
+          </div>
+        )}
+        </div>
 
         <div>
           <h3 style={{ marginBottom: "1rem" }}>Linked Stores</h3>
