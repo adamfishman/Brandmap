@@ -64,12 +64,12 @@ export async function getAllBrandsAdmin(context: AppLoadContext): Promise<Brand[
 export async function createBrand(context: AppLoadContext, data: Partial<Brand>): Promise<number> {
   const db = getDB(context);
   const result = await db.prepare(`
-    INSERT INTO brands (name, slug, website_url, store_locator_url, scrape_strategy,
+    INSERT INTO brands (name, slug, website_url, store_locator_url, instagram_url, scrape_strategy,
       sustainability_notes, tags, active, include_in_global)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
   `).bind(
     data.name, data.slug,
-    data.website_url ?? null, data.store_locator_url ?? null,
+    data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual",
     data.sustainability_notes ?? null,
     data.tags ?? "[]",
@@ -82,13 +82,13 @@ export async function updateBrand(context: AppLoadContext, id: number, data: Par
   const db = getDB(context);
   await db.prepare(`
     UPDATE brands SET
-      name = ?, website_url = ?, store_locator_url = ?,
+      name = ?, website_url = ?, store_locator_url = ?, instagram_url = ?,
       scrape_strategy = ?, sustainability_notes = ?,
       tags = ?, active = ?, include_in_global = ?,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
-    data.name, data.website_url ?? null, data.store_locator_url ?? null,
+    data.name, data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual", data.sustainability_notes ?? null,
     data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, id
   ).run();
@@ -158,7 +158,8 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
   await db.prepare(`
     UPDATE stores SET
       name = ?, address = ?, city = ?, state_region = ?, country = ?,
-      postal_code = ?, lat = ?, lng = ?, website_url = ?, phone = ?,
+      postal_code = ?, lat = ?, lng = ?, website_url = ?, instagram_url = ?,
+      google_place_id = ?, phone = ?,
       hours = ?, is_online_only = ?, active = ?,
       updated_at = datetime('now')
     WHERE id = ?
@@ -166,7 +167,8 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
     data.name, data.address ?? null, data.city ?? null, data.state_region ?? null,
     data.country ?? "US", data.postal_code ?? null,
     data.lat ?? null, data.lng ?? null,
-    data.website_url ?? null, data.phone ?? null,
+    data.website_url ?? null, data.instagram_url ?? null,
+    data.google_place_id ?? null, data.phone ?? null,
     data.hours ?? null, data.is_online_only ?? 0, data.active ?? 1,
     id
   ).run();
@@ -181,14 +183,15 @@ export async function createStore(context: AppLoadContext, data: Partial<Store>)
   const db = getDB(context);
   const result = await db.prepare(`
     INSERT INTO stores (name, slug, address, city, state_region, country,
-      postal_code, lat, lng, website_url, phone, hours, is_online_only, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      postal_code, lat, lng, website_url, instagram_url, google_place_id, phone, hours, is_online_only, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).bind(
     data.name, data.slug,
     data.address ?? null, data.city ?? null, data.state_region ?? null,
     data.country ?? "US", data.postal_code ?? null,
     data.lat ?? null, data.lng ?? null,
-    data.website_url ?? null, data.phone ?? null, data.hours ?? null,
+    data.website_url ?? null, data.instagram_url ?? null, data.google_place_id ?? null,
+    data.phone ?? null, data.hours ?? null,
     data.is_online_only ?? 0
   ).run();
   return result.meta.last_row_id as number;

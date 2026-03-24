@@ -117,6 +117,11 @@ export default function BrandPage() {
               Store locator ↗
             </a>
           )}
+          {brand.instagram_url && (
+            <a href={brand.instagram_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+              Instagram ↗
+            </a>
+          )}
 
           <div style={{ marginTop: "1.5rem" }}>
             <h3>Data source</h3>

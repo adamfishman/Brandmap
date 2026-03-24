@@ -77,6 +77,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     name: String(form.get("name")),
     website_url: String(form.get("website_url") || "") || undefined,
     store_locator_url: String(form.get("store_locator_url") || "") || undefined,
+    instagram_url: String(form.get("instagram_url") || "") || undefined,
     scrape_strategy: (form.get("scrape_strategy") as any) ?? "manual",
     sustainability_notes: String(form.get("sustainability_notes") || "") || undefined,
     tags,
@@ -125,6 +126,11 @@ export default function EditBrandPage() {
           <div className="form-field">
             <label htmlFor="store_locator_url">Store Locator URL</label>
             <input id="store_locator_url" name="store_locator_url" type="url" className="input" defaultValue={brand.store_locator_url ?? ""} />
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="instagram_url">Instagram URL</label>
+            <input id="instagram_url" name="instagram_url" type="url" className="input" defaultValue={brand.instagram_url ?? ""} />
           </div>
 
           <div className="form-field">
