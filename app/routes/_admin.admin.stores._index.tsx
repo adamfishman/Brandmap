@@ -1,18 +1,57 @@
-import { Link, useLoaderData } from "react-router";
+import { Form, Link, useLoaderData, useSearchParams, useSubmit } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { ADMIN_STORES_PAGE_SIZE, getAllStoresAdmin } from "~/lib/db.server";
+import {
+  ADMIN_STORES_PAGE_SIZE,
+  getAllStoresAdmin,
+  getStoreCountries,
+  isAdminStoreSort,
+} from "~/lib/db.server";
+import type { AdminStoreSort } from "~/lib/db.server";
 
 export const meta: MetaFunction = () => [{ title: "Stores — Admin" }];
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
-  const page = Math.max(1, Math.floor(Number(new URL(request.url).searchParams.get("page"))) || 1);
-  const { stores, total } = await getAllStoresAdmin(context, page);
+  const params = new URL(request.url).searchParams;
+  const page = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
+  const sortParam = params.get("sort");
+  const sort = isAdminStoreSort(sortParam) ? sortParam : undefined;
+  const dir = params.get("dir") === "desc" ? "desc" : "asc";
+  const country = params.get("country") || undefined;
+
+  const [{ stores, total }, countries] = await Promise.all([
+    getAllStoresAdmin(context, page, ADMIN_STORES_PAGE_SIZE, { sort, dir, country }),
+    getStoreCountries(context),
+  ]);
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_STORES_PAGE_SIZE));
-  return { stores, total, page, pageCount };
+  return { stores, total, page, pageCount, sort: sort ?? null, dir, country: country ?? "", countries };
 }
 
+const COLUMNS: { key: AdminStoreSort; label: string }[] = [
+  { key: "name", label: "Name" },
+  { key: "city", label: "City" },
+  { key: "state_region", label: "State / Region" },
+  { key: "country", label: "Country" },
+  { key: "active", label: "Status" },
+];
+
 export default function AdminStoresIndex() {
-  const { stores, total, page, pageCount } = useLoaderData<typeof loader>();
+  const { stores, total, page, pageCount, sort, dir, country, countries } = useLoaderData<typeof loader>();
+  const [searchParams] = useSearchParams();
+  const submit = useSubmit();
+
+  // Build a query string from the current params with overrides; empty values are dropped.
+  const withParams = (overrides: Record<string, string | null>) => {
+    const next = new URLSearchParams(searchParams);
+    for (const [k, v] of Object.entries(overrides)) {
+      if (v) next.set(k, v);
+      else next.delete(k);
+    }
+    const qs = next.toString();
+    return qs ? `?${qs}` : "?";
+  };
+
+  const sortLink = (key: AdminStoreSort) =>
+    withParams({ sort: key, dir: sort === key && dir === "asc" ? "desc" : "asc", page: null });
 
   return (
     <div>
@@ -21,15 +60,36 @@ export default function AdminStoresIndex() {
         <Link to="/admin/stores/new" className="btn">+ New Store</Link>
       </div>
 
+      <Form
+        method="get"
+        style={{ display: "flex", gap: "0.75rem", alignItems: "center", marginBottom: "1rem" }}
+        onChange={(e) => submit(e.currentTarget)}
+      >
+        {sort && <input type="hidden" name="sort" value={sort} />}
+        {sort && <input type="hidden" name="dir" value={dir} />}
+        <label htmlFor="country" style={{ fontSize: "0.85rem" }}>Country</label>
+        <select id="country" name="country" className="input" defaultValue={country} key={country} style={{ width: "auto" }}>
+          <option value="">All countries</option>
+          {countries.map((c) => (
+            <option key={c} value={c}>{c}</option>
+          ))}
+        </select>
+        <noscript><button type="submit" className="btn">Filter</button></noscript>
+        {country && <Link to={withParams({ country: null, page: null })} className="admin-link">Clear</Link>}
+      </Form>
+
       <div className="admin-table-wrap">
         <table className="admin-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>City</th>
-              <th>State / Region</th>
-              <th>Country</th>
-              <th>Status</th>
+              {COLUMNS.map(({ key, label }) => (
+                <th key={key} aria-sort={sort === key ? (dir === "asc" ? "ascending" : "descending") : undefined}>
+                  <Link to={sortLink(key)} className="admin-sort-link" preventScrollReset>
+                    {label}
+                    <span aria-hidden="true">{sort === key ? (dir === "asc" ? " ▲" : " ▼") : ""}</span>
+                  </Link>
+                </th>
+              ))}
               <th></th>
             </tr>
           </thead>
@@ -52,15 +112,20 @@ export default function AdminStoresIndex() {
                 </td>
               </tr>
             ))}
+            {stores.length === 0 && (
+              <tr>
+                <td colSpan={COLUMNS.length + 1} style={{ color: "var(--slate)" }}>No stores match.</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
 
       {pageCount > 1 && (
         <div style={{ display: "flex", gap: "1rem", alignItems: "center", marginTop: "1rem" }}>
-          {page > 1 ? <Link to={`?page=${page - 1}`} className="admin-link">← Prev</Link> : <span />}
+          {page > 1 ? <Link to={withParams({ page: String(page - 1) })} className="admin-link">← Prev</Link> : <span />}
           <span style={{ fontSize: "0.85rem" }}>Page {page} of {pageCount}</span>
-          {page < pageCount && <Link to={`?page=${page + 1}`} className="admin-link">Next →</Link>}
+          {page < pageCount && <Link to={withParams({ page: String(page + 1) })} className="admin-link">Next →</Link>}
         </div>
       )}
     </div>
