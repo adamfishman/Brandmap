@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS brands (
   slug        TEXT NOT NULL UNIQUE,
   website_url TEXT,
   store_locator_url TEXT,
+  instagram_url TEXT,
   -- Scrape strategy: 'html_static' | 'stockist_api' | 'manual'
   scrape_strategy TEXT NOT NULL DEFAULT 'manual',
   sustainability_notes TEXT,
@@ -42,6 +43,8 @@ CREATE TABLE IF NOT EXISTS stores (
   lat          REAL,
   lng          REAL,
   website_url  TEXT,
+  instagram_url TEXT,
+  google_place_id TEXT,
   phone        TEXT,
   hours        TEXT,              -- JSON object keyed by day
   is_online_only INTEGER NOT NULL DEFAULT 0,

@@ -38,6 +38,8 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     lat: lat !== null && !isNaN(lat) ? lat : null,
     lng: lng !== null && !isNaN(lng) ? lng : null,
     website_url: String(form.get("website_url") || "") || undefined,
+    instagram_url: String(form.get("instagram_url") || "") || undefined,
+    google_place_id: String(form.get("google_place_id") || "") || undefined,
     phone: String(form.get("phone") || "") || undefined,
     is_online_only: form.get("is_online_only") === "1" ? 1 : 0,
     active: form.get("active") === "1" ? 1 : 0,
@@ -110,6 +112,16 @@ export default function EditStorePage() {
         <div className="form-field">
           <label htmlFor="website_url">Website URL</label>
           <input id="website_url" name="website_url" type="url" className="input" defaultValue={store.website_url ?? ""} />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="instagram_url">Instagram URL</label>
+          <input id="instagram_url" name="instagram_url" type="url" className="input" defaultValue={store.instagram_url ?? ""} />
+        </div>
+
+        <div className="form-field">
+          <label htmlFor="google_place_id">Google Place ID</label>
+          <input id="google_place_id" name="google_place_id" type="text" className="input mono" defaultValue={store.google_place_id ?? ""} />
         </div>
 
         <div className="form-field">

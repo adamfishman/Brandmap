@@ -67,6 +67,26 @@ export default function StoreDetailPage() {
               Visit site ↗
             </a>
           )}
+          {store.instagram_url && (
+            <a
+              href={store.instagram_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--outline btn--small"
+            >
+              Instagram ↗
+            </a>
+          )}
+          {store.google_place_id && (
+            <a
+              href={`https://www.google.com/maps/place/?q=place_id:${store.google_place_id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--outline btn--small"
+            >
+              Google Maps ↗
+            </a>
+          )}
           {store.phone && (
             <a href={`tel:${store.phone}`} className="btn btn--outline btn--small">
               {store.phone}
