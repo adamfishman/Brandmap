@@ -16,6 +16,7 @@ import {
   getStoreBySlug,
   getStoreById,
   getAllStoresAdmin,
+  getStoreCountries,
   getStoresNearCity,
   createStore,
   updateStore,
@@ -323,6 +324,40 @@ describe('getAllStoresAdmin', () => {
     expect(p1.stores).toHaveLength(2);
     expect(p3.stores).toHaveLength(1);
     expect(p1.total).toBe(5);
+  });
+
+  it('sorts by a whitelisted column in either direction, blanks last', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', name: 'B', city: 'Zurich' });
+    await insertStore(db, { id: 2, slug: 's2', name: 'A', city: '' });
+    await insertStore(db, { id: 3, slug: 's3', name: 'C', city: 'austin' });
+
+    const asc = await getAllStoresAdmin(ctx, 1, 50, { sort: 'city', dir: 'asc' });
+    const desc = await getAllStoresAdmin(ctx, 1, 50, { sort: 'city', dir: 'desc' });
+    expect(asc.stores.map((s) => s.id)).toEqual([3, 1, 2]);
+    expect(desc.stores.map((s) => s.id)).toEqual([1, 3, 2]);
+  });
+
+  it('filters by country and counts only matching stores', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', country: 'US' });
+    await insertStore(db, { id: 2, slug: 's2', country: 'CA' });
+    await insertStore(db, { id: 3, slug: 's3', country: 'US' });
+
+    const { stores, total } = await getAllStoresAdmin(ctx, 1, 50, { country: 'US' });
+    expect(stores.map((s) => s.id).sort()).toEqual([1, 3]);
+    expect(total).toBe(2);
+  });
+});
+
+describe('getStoreCountries', () => {
+  it('returns distinct countries in order', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', country: 'US' });
+    await insertStore(db, { id: 2, slug: 's2', country: 'CA' });
+    await insertStore(db, { id: 3, slug: 's3', country: 'US' });
+
+    expect(await getStoreCountries(ctx)).toEqual(['CA', 'US']);
   });
 });
 
