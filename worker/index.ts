@@ -21,11 +21,20 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    if (controller.cron === DAILY_MAINTENANCE_CRON) {
+      // Geocoding, website suggestions and store-site brand scrapes, in batches
+      const { runDailyMaintenance } = await import("./maintenance");
+      ctx.waitUntil(runDailyMaintenance(env));
+      return;
+    }
     // Weekly cron scrape — import and run the scraper
     const { runAllScrapers } = await import("./scraper");
     ctx.waitUntil(runAllScrapers(env));
   },
 } satisfies ExportedHandler<Env>;
+
+// Must match the daily entry in wrangler.toml [triggers]
+const DAILY_MAINTENANCE_CRON = "0 4 * * *";
 
 // Route matching is case-insensitive and percent-decoded, so compare the same way
 function isAdminPath(url: string): boolean {

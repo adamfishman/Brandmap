@@ -83,6 +83,7 @@ The `/admin` routes are protected by Cloudflare Access. Create an Access applica
   - Set `store_locator_url` to the page the scraper should hit
 - **Edit a brand** — `/admin/brands/{id}` — update fields, link/unlink stores manually
 - **Create/edit stores** — `/admin/stores/new` and `/admin/stores/{id}`
+- **Review discoveries** — `/admin/review` — approve or reject brands found on store sites, accept or dismiss suggested store websites
 - **View scrape logs** — `/admin/logs`
 
 ## Scrape strategies
@@ -117,6 +118,24 @@ npx wrangler dispatch-event scheduled --trigger "0 2 * * 1"
 There is no HTTP scrape endpoint by default. To add one, create a route at `/admin/scrape` that calls `runAllScrapers(context.cloudflare.env)` — the function is already exported from `worker/scraper.ts`.
 
 After a scrape runs, check results at `/admin/logs`.
+
+## Store data maintenance
+
+A daily cron (4am UTC) works through three backlogs in time-boxed batches (`worker/maintenance.ts`). Each can also be run from the admin dashboard, which loops one small batch per request, or for a single store from its admin page.
+
+| Task | What it does |
+|---|---|
+| Geocode | Fills `lat`/`lng` from OpenStreetMap Nominatim (1 request/sec): street address first, then the shop by name in its city, then the city centre. `stores.geocode_status` records `exact`, `approx` (city centre — drawn as a dashed circle on the map), `manual` (edited in admin) or `failed`. Clear a store's coordinates in admin to re-queue it. |
+| Find websites | For stores with no website, Claude with web search looks for the store's own site. Results land in `stores.suggested_website_url` and wait in `/admin/review`; nothing is applied automatically. Each store is searched once. |
+| Scrape store sites | Reads a store's website for the brands it carries: Shopify's public `/products.json` vendor list when available, otherwise Claude reads the store's brands/designers page. Known brands are linked with `source='store_site'`, `confirmed=0`; unknown brands are created inactive with `review_status='pending'`. Stores are re-scraped every 30 days. |
+
+Rejecting a discovered brand removes its store-site links and keeps it as `review_status='rejected'` so later scrapes skip it.
+
+Run `migrations/004_store_discovery.sql` before deploying this:
+
+```bash
+wrangler d1 execute brandmap --remote --file=migrations/004_store_discovery.sql
+```
 
 ## Data model
 

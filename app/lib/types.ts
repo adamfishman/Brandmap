@@ -11,6 +11,7 @@ export interface Brand {
   active: number;
   include_in_global: number;
   last_scraped_at: string | null;
+  review_status?: "pending" | "rejected" | null; // set on brands discovered on store sites
   created_at: string;
   updated_at: string;
 }
@@ -33,12 +34,20 @@ export interface Store {
   hours: string | null; // JSON object string
   is_online_only: number;
   active: number;
+  geocode_status?: GeocodeStatus | null; // NULL = not geocoded yet
+  geocoded_at?: string | null;
+  brands_scraped_at?: string | null;
+  suggested_website_url?: string | null;
+  website_searched_at?: string | null;
   created_at: string;
   updated_at: string;
   // Display labels added by the db layer (see withGeoLabels); not columns
   country_label?: string;
   region_label?: string | null;
 }
+
+// 'approx' pins sit at the city centre because the shop itself wasn't found
+export type GeocodeStatus = "exact" | "approx" | "manual" | "failed";
 
 export interface BrandStore {
   brand_id: number;
