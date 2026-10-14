@@ -1,63 +1,82 @@
-import { Link } from "react-router";
-import type { MetaFunction } from "react-router";
+import { Form, Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
+import { getHomeOverview } from "~/lib/db.server";
 
 export const meta: MetaFunction = () => [
   { title: "Brandmap — Find the brands you love, wherever you travel" },
 ];
 
+export async function loader({ context }: LoaderFunctionArgs) {
+  return getHomeOverview(context);
+}
+
+function plural(n: number, one: string, many: string) {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
 export default function Index() {
+  const { brandCount, storeCount, countryCount, topTags } = useLoaderData<typeof loader>();
+  const counts = [
+    brandCount > 0 && plural(brandCount, "brand", "brands"),
+    storeCount > 0 && plural(storeCount, "store", "stores"),
+    countryCount > 0 && plural(countryCount, "country", "countries"),
+  ].filter(Boolean);
+
   return (
     <div className="container">
-      <section style={{ padding: "6rem 0 4rem", maxWidth: 640 }}>
+      <section className="home-hero">
         <p className="page-header__eyebrow">Heritage · Craft · Slow Fashion</p>
-        <h1 style={{ marginBottom: "1.5rem" }}>
-          Find the brands<br />
-          <em>you love</em>,<br />
-          wherever you travel.
+        <h1>
+          Find the brands <em>you love</em>, wherever you travel.
         </h1>
-        <p style={{ fontSize: "1.1rem", color: "var(--slate)", marginBottom: "2.5rem", lineHeight: 1.7 }}>
-          A curated map of independent retailers carrying the heritage,
-          Japanese, and craft menswear brands worth seeking out.
-          No algorithms. No ads. Just good stores.
+        <p className="home-hero__lede">
+          Independent shops carrying heritage, Japanese and craft brands,
+          mapped so you can find them on your next trip.
         </p>
-        <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap" }}>
-          <Link to="/travel" className="btn">Plan a trip</Link>
-          <Link to="/brands" className="btn btn--outline">Browse brands</Link>
-        </div>
+
+        <Form method="get" action="/travel" className="home-search">
+          <label htmlFor="home-city" className="home-search__label">Where are you headed?</label>
+          <div className="search-row">
+            <input
+              id="home-city"
+              className="input"
+              name="city"
+              placeholder="City or region, e.g. Tokyo, Portland, Bavaria"
+              autoComplete="off"
+              required
+            />
+            <button type="submit" className="btn">Find stores</button>
+          </div>
+        </Form>
+
+        <p className="home-hero__alt">
+          Or <Link to="/map">explore the map</Link>, or <Link to="/brands">browse every brand</Link>.
+        </p>
+
+        {counts.length > 0 && (
+          <p className="home-counts">{counts.join(" · ")}</p>
+        )}
       </section>
 
-      <div className="divider" />
-
-      <section style={{ padding: "3rem 0 5rem" }}>
-        <div style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-          gap: "2rem"
-        }}>
-          {[
-            { n: "10", label: "Curated brands" },
-            { n: "9+", label: "Seed stores" },
-            { n: "US", label: "& worldwide" },
-          ].map(({ n, label }) => (
-            <div key={label}>
-              <div style={{
-                fontFamily: "var(--font-display)",
-                fontSize: "3rem",
-                color: "var(--rust)",
-                lineHeight: 1
-              }}>{n}</div>
-              <div style={{
-                fontFamily: "var(--font-mono)",
-                fontSize: "0.75rem",
-                letterSpacing: "0.1em",
-                textTransform: "uppercase",
-                color: "var(--slate)",
-                marginTop: "0.5rem"
-              }}>{label}</div>
+      {topTags.length > 0 && (
+        <>
+          <div className="divider" />
+          <section className="home-section">
+            <div className="home-section__header">
+              <h2>Browse by style</h2>
+              <Link to="/brands" className="home-section__more">All brands →</Link>
             </div>
-          ))}
-        </div>
-      </section>
+            <div className="home-styles">
+              {topTags.map(({ tag, count }) => (
+                <Link key={tag} to={`/brands?tag=${encodeURIComponent(tag)}`} className="home-style">
+                  <span>{tag.replace(/-/g, " ")}</span>
+                  <span className="home-style__count">{count}</span>
+                </Link>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }
