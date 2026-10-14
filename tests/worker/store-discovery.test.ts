@@ -7,8 +7,9 @@ import { geocodeStore } from '../../worker/geocode';
 import { brandKey, cleanBrandNames, findBrandPageUrl, scrapeStoreBrands } from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
+import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
 import {
-  acceptSuggestedWebsite, getPendingBrands, getStoreById, reviewBrand, updateStore, createStore,
+  acceptSuggestedWebsite, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
 } from '~/lib/db.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -127,6 +128,7 @@ describe('brand name helpers', () => {
   it('drops junk, duplicates and the store itself', () => {
     expect(cleanBrandNames(['orSlow', 'ORSLOW', 'Gift Card', 'Lost & Found', ' Merz b. Schwanen ', 'x'], 'Lost & Found'))
       .toEqual(['orSlow', 'Merz b. Schwanen']);
+    expect(cleanBrandNames(['F E R A', 'Kapital'], 'FERA')).toEqual(['Kapital']);
   });
 
   it('finds a same-site brands page', () => {
@@ -139,7 +141,7 @@ describe('brand name helpers', () => {
 });
 
 describe('scrapeStoreBrands — Shopify', () => {
-  it('links known brands, creates pending ones, and skips rejected ones', async () => {
+  it('links known brands (rejected ones too, hidden) and creates pending ones', async () => {
     const { db, env } = freshEnv();
     await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Naked & Famous Denim', 'naked-and-famous', '[]')`).run();
     await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (2, 'Junk Co', 'junk-co', '[]', 0, 'rejected')`).run();
@@ -153,11 +155,12 @@ describe('scrapeStoreBrands — Shopify', () => {
       : json({ products: [] })]]);
 
     const r = await scrapeStoreBrands({ id: 10, name: 'Lost & Found', website_url: 'https://lostandfound.example/shop' }, env);
-    expect(r).toEqual({ method: 'shopify', found: 3, linked: 2, newBrands: 1 });
+    expect(r).toEqual({ method: 'shopify', found: 3, linked: 3, newBrands: 1 });
 
     const links = await db.prepare(`SELECT brand_id, confirmed, source FROM brand_stores ORDER BY brand_id`).all<any>();
     expect(links.results).toEqual([
       { brand_id: 1, confirmed: 0, source: 'store_site' },
+      { brand_id: 2, confirmed: 0, source: 'store_site' },
       { brand_id: 3, confirmed: 0, source: 'store_site' },
     ]);
     const kapital = await db.prepare(`SELECT name, slug, active, review_status FROM brands WHERE id = 3`).first<any>();
@@ -239,26 +242,25 @@ describe('findStoreWebsite', () => {
 // ─── review queue + db ────────────────────────────────────────
 
 describe('review queue', () => {
-  it('approves and rejects pending brands', async () => {
+  it('lists auto-rejected brands and publishes one on override', async () => {
     const { db } = freshEnv();
     const ctx = makeContext(db);
     await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (1, 'S', 's')`).run();
-    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (1, 'A', 'a', '[]', 0, 'pending'), (2, 'B', 'b', '[]', 0, 'pending')`).run();
-    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, 1, 0, 'store_site'), (2, 1, 0, 'store_site')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, review_note) VALUES
+      (1, 'A', 'a', '[]', 0, 'rejected', 'Doesn''t fit: fast fashion'), (2, 'B', 'b', '[]', 0, 'rejected', 'Not a brand')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, 1, 0, 'store_site')`).run();
 
-    const pending = await getPendingBrands(ctx);
-    expect(pending.map(b => [b.name, b.store_count, b.store_names])).toEqual([['A', 1, 'S'], ['B', 1, 'S']]);
+    const rejected = await getRejectedBrands(ctx);
+    expect(rejected.map((b) => [b.name, b.review_note, b.store_count, b.store_names]))
+      .toEqual([['A', "Doesn't fit: fast fashion", 1, 'S'], ['B', 'Not a brand', 0, null]]);
 
-    await reviewBrand(ctx, 1, 'approve');
-    await reviewBrand(ctx, 2, 'reject');
-
+    await publishRejectedBrand(ctx, 1);
+    await setBrandActive(ctx, 2, true);
     const brands = await db.prepare(`SELECT id, active, review_status FROM brands ORDER BY id`).all<any>();
     expect(brands.results).toEqual([
       { id: 1, active: 1, review_status: null },
-      { id: 2, active: 0, review_status: 'rejected' },
+      { id: 2, active: 1, review_status: null },
     ]);
-    const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
-    expect(links.results).toEqual([{ brand_id: 1 }]);
   });
 
   it('accepting a website suggestion queues the store for a brand scrape', async () => {
@@ -289,3 +291,111 @@ describe('updateStore geocode_status', () => {
     expect(await status()).toBeNull();
   });
 });
+
+// ─── brand enrichment ─────────────────────────────────────────
+
+describe('enrichment', () => {
+  async function setup() {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (1, 'FERA', 'fera', 'https://www.fera.co')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, sustainability_notes) VALUES
+      (1, 'Matias', 'matias', '["denim","japanese"]', 'Curated notes')`).run();
+    await db.prepare(`UPDATE brands SET website_url = 'https://matias.com' WHERE id = 1`).run();
+    return { db, env };
+  }
+  const discovered = (db: D1Database, id: number, name: string) => db.prepare(`
+    INSERT INTO brands (id, name, slug, tags, active, include_in_global, review_status)
+    VALUES (?, ?, ?, '[]', 0, 0, 'pending')`).bind(id, name, name.toLowerCase().replace(/[^a-z0-9]+/g, '-')).run()
+    .then(() => db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, 1, 0, 'store_site')`).bind(id).run());
+  const row = (db: D1Database, id: number) => db.prepare(`SELECT * FROM brands WHERE id = ?`).bind(id).first<any>();
+
+  it('publishes a discovered brand that fits, with its own spelling and details', async () => {
+    const { db, env } = await setup();
+    await discovered(db, 2, 'PURE BLUE JAPAN');
+    const fetchMock = stubFetch([['api.anthropic.com', () => claudeText(JSON.stringify({
+      is_brand: true, fits: true, fit_reason: 'Okayama denim on shuttle looms',
+      name: 'Pure Blue Japan', website_url: 'https://purebluejapan.jp',
+      instagram_url: 'https://www.instagram.com/purebluejapan', store_locator_url: 'https://purebluejapan.jp/stockists',
+      description: 'Okayama denim maker.', tags: ['Denim', 'japanese', 'selvedge denim'],
+    }))]]);
+
+    const r = await enrichBrand((await row(db, 2))!, env);
+    expect(r.outcome).toBe('published');
+    const b = await row(db, 2);
+    expect(b).toMatchObject({
+      name: 'Pure Blue Japan', active: 1, include_in_global: 1, review_status: null,
+      website_url: 'https://purebluejapan.jp', store_locator_url: 'https://purebluejapan.jp/stockists',
+      sustainability_notes: 'Okayama denim maker.', tags: '["denim","japanese","selvedge-denim"]',
+      review_note: 'Okayama denim on shuttle looms', scrape_strategy: 'manual',
+    });
+    expect(b.enriched_at).toBeTruthy();
+
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.model).toBe('claude-haiku-5-5');
+    expect(body.messages[0].content).toContain('FERA (https://www.fera.co)');
+    expect(body.messages[0].content).toContain('denim, japanese'); // existing tag vocabulary
+  });
+
+  it('rejects a discovered brand that does not fit, keeping its links hidden', async () => {
+    const { db } = await setup();
+    await discovered(db, 2, 'ZARA');
+    const r = await applyEnrichment(env0(db), (await row(db, 2))!, {
+      is_brand: true, fits: false, fit_reason: 'Fast-fashion volume retailer', website_url: 'https://zara.com',
+    });
+    expect(r).toEqual({ outcome: 'rejected', detail: "Doesn't fit: Fast-fashion volume retailer" });
+    expect(await row(db, 2)).toMatchObject({ active: 0, review_status: 'rejected', website_url: 'https://zara.com' });
+    const links = await db.prepare(`SELECT COUNT(*) AS n FROM brand_stores WHERE brand_id = 2`).first<any>();
+    expect(links.n).toBe(1);
+  });
+
+  it('rejects non-brands like the store itself', async () => {
+    const { db } = await setup();
+    await discovered(db, 2, 'F E R A');
+    const r = await applyEnrichment(env0(db), (await row(db, 2))!, { is_brand: false });
+    expect(r.outcome).toBe('rejected');
+    expect((await row(db, 2)).review_note).toBe('Not a brand');
+  });
+
+  it('merges a discovered brand into the existing brand with the same website', async () => {
+    const { db } = await setup();
+    await discovered(db, 2, 'MATiAS 2');
+    const r = await applyEnrichment(env0(db), (await row(db, 2))!, {
+      is_brand: true, fits: true, website_url: 'https://www.matias.com/', name: 'Matias',
+    });
+    expect(r).toEqual({ outcome: 'merged', detail: 'merged into Matias' });
+    expect(await row(db, 2)).toBeNull();
+    const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
+    expect(links.results).toEqual([{ brand_id: 1 }]);
+  });
+
+  it('only fills blanks on curated brands and never rejects them', async () => {
+    const { db } = await setup();
+    const r = await applyEnrichment(env0(db), (await row(db, 1))!, {
+      is_brand: true, fits: false, fit_reason: 'whatever', name: 'MATIAS',
+      website_url: 'https://other.example', instagram_url: 'https://instagram.com/matias',
+      description: 'New text', tags: ['other'],
+    });
+    expect(r.outcome).toBe('updated');
+    expect(await row(db, 1)).toMatchObject({
+      name: 'Matias', active: 1, review_status: null, website_url: 'https://matias.com',
+      instagram_url: 'https://instagram.com/matias', sustainability_notes: 'Curated notes', tags: '["denim","japanese"]',
+    });
+  });
+
+  it('queues discovered brands and curated brands with blank fields, once', async () => {
+    const { db, env } = await setup();
+    await discovered(db, 2, 'Kapital');
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active) VALUES (3, 'Hidden', 'hidden', '[]', 0)`).run();
+    expect(await countPending(env, 'enrich_brands')).toBe(2); // Kapital + Matias (no instagram/locator)
+    await db.prepare(`UPDATE brands SET enriched_at = datetime('now') WHERE id = 1`).run();
+    expect(await countPending(env, 'enrich_brands')).toBe(1);
+  });
+
+  it('normalizes and dedupes tags', () => {
+    expect(cleanTags(['Made in USA', 'made-in-usa', 7, ''])).toEqual(['made-in-usa']);
+  });
+});
+
+function env0(db: D1Database) {
+  return { DB: db } as any;
+}

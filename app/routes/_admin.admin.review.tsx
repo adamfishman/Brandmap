@@ -2,18 +2,20 @@ import { Form, Link, useLoaderData } from "react-router";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import {
-  acceptSuggestedWebsite, dismissSuggestedWebsite, getPendingBrands, getWebsiteSuggestions, reviewBrand,
+  acceptSuggestedWebsite, dismissSuggestedWebsite, getRejectedBrands, getWebsiteSuggestions, publishRejectedBrand,
 } from "~/lib/db.server";
 
 export const meta: MetaFunction = () => [{ title: "Review — Admin" }];
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
-  const [brands, websites] = await Promise.all([
-    getPendingBrands(context),
+  const db = (context.cloudflare as any).env.DB as D1Database;
+  const [rejected, websites, awaitingEnrichment] = await Promise.all([
+    getRejectedBrands(context),
     getWebsiteSuggestions(context),
+    db.prepare(`SELECT COUNT(*) AS n FROM brands WHERE review_status = 'pending'`).first<{ n: number }>(),
   ]);
-  return { brands, websites };
+  return { rejected, websites, awaitingEnrichment: awaitingEnrichment?.n ?? 0 };
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -21,8 +23,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const form = await request.formData();
   const id = Number(form.get("id"));
   switch (form.get("_action")) {
-    case "approve_brand": await reviewBrand(context, id, "approve"); break;
-    case "reject_brand": await reviewBrand(context, id, "reject"); break;
+    case "publish_brand": await publishRejectedBrand(context, id); break;
     case "accept_website": await acceptSuggestedWebsite(context, id); break;
     case "dismiss_website": await dismissSuggestedWebsite(context, id); break;
     default: throw new Response("Bad Request", { status: 400 });
@@ -31,33 +32,46 @@ export async function action({ request, context }: ActionFunctionArgs) {
 }
 
 export default function AdminReviewPage() {
-  const { brands, websites } = useLoaderData<typeof loader>();
+  const { rejected, websites, awaitingEnrichment } = useLoaderData<typeof loader>();
 
   return (
     <div>
       <h1 style={{ marginBottom: "1.5rem" }}>Review</h1>
 
-      <h2 style={{ marginBottom: "0.5rem" }}>Discovered brands ({brands.length})</h2>
+      <h2 style={{ marginBottom: "0.5rem" }}>Auto-rejected brands ({rejected.length})</h2>
       <p style={{ color: "var(--slate)", fontSize: "0.85rem", marginBottom: "1rem" }}>
-        Found on store websites. Approving publishes the brand and its store links; rejecting hides it
-        and stops later scrapes from adding it again.
+        Brands found on store websites are researched and published automatically. These were held back as
+        fast fashion, mass-market, or not a brand at all. Publishing one overrides that and restores its store links.
+        {awaitingEnrichment > 0 && <> {awaitingEnrichment} newly found brands are waiting to be researched (Dashboard → Enrich brands).</>}
       </p>
-      {brands.length === 0 ? (
-        <p style={{ color: "var(--slate)" }}>Nothing to review.</p>
+      {rejected.length === 0 ? (
+        <p style={{ color: "var(--slate)", marginBottom: "3rem" }}>Nothing rejected.</p>
       ) : (
         <div className="admin-table-wrap" style={{ marginBottom: "3rem" }}>
           <table className="admin-table">
             <thead>
-              <tr><th>Brand</th><th>Stores</th><th>Seen at</th><th></th></tr>
+              <tr><th>Brand</th><th>Reason</th><th>Seen at</th><th></th></tr>
             </thead>
             <tbody>
-              {brands.map((b) => (
+              {rejected.map((b) => (
                 <tr key={b.id}>
-                  <td><Link to={`/admin/brands/${b.id}`} className="admin-link">{b.name}</Link></td>
-                  <td className="mono">{b.store_count}</td>
-                  <td style={{ fontSize: "0.75rem", maxWidth: 280 }}>{b.store_names ?? "—"}</td>
+                  <td>
+                    <Link to={`/admin/brands/${b.id}`} className="admin-link">{b.name}</Link>
+                    {b.website_url && (
+                      <div style={{ fontSize: "0.7rem" }}>
+                        <a href={b.website_url} target="_blank" rel="noopener noreferrer">{new URL(b.website_url).hostname}</a>
+                      </div>
+                    )}
+                  </td>
+                  <td style={{ fontSize: "0.8rem", maxWidth: 320 }}>{b.review_note ?? "—"}</td>
+                  <td style={{ fontSize: "0.75rem", maxWidth: 220 }}>{b.store_names ?? "—"}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
-                    <ReviewButtons id={b.id} accept="approve_brand" reject="reject_brand" acceptLabel="Approve" rejectLabel="Reject" />
+                    <Form method="post">
+                      <input type="hidden" name="id" value={b.id} />
+                      <button type="submit" name="_action" value="publish_brand" className="btn btn--outline" style={{ padding: "0.25rem 0.75rem" }}>
+                        Publish anyway
+                      </button>
+                    </Form>
                   </td>
                 </tr>
               ))}
@@ -87,7 +101,11 @@ export default function AdminReviewPage() {
                     <a href={s.suggested_website_url} target="_blank" rel="noopener noreferrer">{s.suggested_website_url}</a>
                   </td>
                   <td style={{ whiteSpace: "nowrap" }}>
-                    <ReviewButtons id={s.id} accept="accept_website" reject="dismiss_website" acceptLabel="Accept" rejectLabel="Dismiss" />
+                    <Form method="post" style={{ display: "inline-flex", gap: "0.5rem" }}>
+                      <input type="hidden" name="id" value={s.id} />
+                      <button type="submit" name="_action" value="accept_website" className="btn" style={{ padding: "0.25rem 0.75rem" }}>Accept</button>
+                      <button type="submit" name="_action" value="dismiss_website" className="btn btn--outline" style={{ padding: "0.25rem 0.75rem" }}>Dismiss</button>
+                    </Form>
                   </td>
                 </tr>
               ))}
@@ -96,17 +114,5 @@ export default function AdminReviewPage() {
         </div>
       )}
     </div>
-  );
-}
-
-function ReviewButtons({ id, accept, reject, acceptLabel, rejectLabel }: {
-  id: number; accept: string; reject: string; acceptLabel: string; rejectLabel: string;
-}) {
-  return (
-    <Form method="post" style={{ display: "inline-flex", gap: "0.5rem" }}>
-      <input type="hidden" name="id" value={id} />
-      <button type="submit" name="_action" value={accept} className="btn" style={{ padding: "0.25rem 0.75rem" }}>{acceptLabel}</button>
-      <button type="submit" name="_action" value={reject} className="btn btn--outline" style={{ padding: "0.25rem 0.75rem" }}>{rejectLabel}</button>
-    </Form>
   );
 }
