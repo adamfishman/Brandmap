@@ -53,6 +53,12 @@ export async function deleteBrand(context: AppLoadContext, id: number): Promise<
   await db.prepare(`UPDATE brands SET active = 0, updated_at = datetime('now') WHERE id = ?`).bind(id).run();
 }
 
+export async function setBrandActive(context: AppLoadContext, id: number, active: boolean): Promise<void> {
+  const db = getDB(context);
+  await db.prepare(`UPDATE brands SET active = ?, updated_at = datetime('now') WHERE id = ?`)
+    .bind(active ? 1 : 0, id).run();
+}
+
 export async function getAllBrandsAdmin(context: AppLoadContext): Promise<Brand[]> {
   const db = getDB(context);
   const result = await db.prepare(
@@ -145,12 +151,23 @@ export async function getStoreById(context: AppLoadContext, id: number): Promise
   return db.prepare(`SELECT * FROM stores WHERE id = ?`).bind(id).first<Store>();
 }
 
-export async function getAllStoresAdmin(context: AppLoadContext): Promise<Store[]> {
+export const ADMIN_STORES_PAGE_SIZE = 50;
+
+// Paged: rendering every store in one request blows the Workers Free plan CPU limit.
+export async function getAllStoresAdmin(
+  context: AppLoadContext,
+  page = 1,
+  pageSize = ADMIN_STORES_PAGE_SIZE,
+): Promise<{ stores: Store[]; total: number }> {
   const db = getDB(context);
-  const result = await db.prepare(
-    `SELECT * FROM stores ORDER BY country, state_region, city, name`
-  ).all<Store>();
-  return result.results;
+  const offset = (Math.max(1, page) - 1) * pageSize;
+  const [result, count] = await Promise.all([
+    db.prepare(
+      `SELECT * FROM stores ORDER BY country, state_region, city, name LIMIT ? OFFSET ?`
+    ).bind(pageSize, offset).all<Store>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>(),
+  ]);
+  return { stores: result.results, total: count?.n ?? 0 };
 }
 
 export async function updateStore(context: AppLoadContext, id: number, data: Partial<Store>): Promise<void> {
