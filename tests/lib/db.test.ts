@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
 import {
@@ -28,11 +26,8 @@ import {
   getRecentScrapeLogs,
 } from '~/lib/db.server';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
-
 function fresh() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1();
   return { db, ctx: makeContext(db) };
 }
 

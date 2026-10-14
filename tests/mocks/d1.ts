@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
 
 class MockD1Statement {
   private db: Database.Database;
@@ -91,10 +92,25 @@ class MockD1Database {
   }
 }
 
-export function makeD1(schemaPath: string): D1Database {
-  const db = new Database(':memory:');
+const DEFAULT_SCHEMA = fileURLToPath(new URL('../../schema.sql', import.meta.url));
+
+// Parsing the schema per test adds up; build each schema once and clone its serialized image
+const templates = new Map<string, Buffer>();
+
+function template(schemaPath: string): Buffer {
+  let image = templates.get(schemaPath);
+  if (!image) {
+    const db = new Database(':memory:');
+    db.exec(readFileSync(schemaPath, 'utf-8'));
+    image = db.serialize();
+    db.close();
+    templates.set(schemaPath, image);
+  }
+  return image;
+}
+
+export function makeD1(schemaPath = DEFAULT_SCHEMA): D1Database {
+  const db = new Database(template(schemaPath));
   db.pragma('foreign_keys = ON');
-  const schema = readFileSync(schemaPath, 'utf-8');
-  db.exec(schema);
   return new MockD1Database(db) as unknown as D1Database;
 }

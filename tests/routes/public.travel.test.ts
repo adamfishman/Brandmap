@@ -1,16 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext, routeArgs } from '../mocks/context';
 
 vi.mock('~/components/StoreMap', () => ({ default: () => null }));
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
-
 async function setup() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1();
   const ctx = makeContext(db);
 
   await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, active) VALUES (1, 'PDX Shop', 'pdx-shop', 'Portland', 'OR', 'US', 1)`).run();

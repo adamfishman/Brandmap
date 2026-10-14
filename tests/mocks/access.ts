@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { makeContext } from './context';
 
 // Signs Cloudflare Access-style RS256 JWTs and serves the matching public key from
 // a stubbed certs endpoint, so tests exercise the real verification path.
@@ -39,4 +40,19 @@ export function stubAccessCerts() {
     }
     throw new Error(`Unexpected fetch: ${url}`);
   }));
+}
+
+// Admin routes need Access configured and a signed JWT on the request.
+export function adminContext(db: D1Database) {
+  const ctx = makeContext(db) as any;
+  Object.assign(ctx.cloudflare.env, ACCESS_ENV);
+  return ctx;
+}
+
+export async function adminRequest(url: string, init: RequestInit = {}) {
+  return new Request(url, { ...init, headers: { 'CF-Access-Jwt-Assertion': await signAccessJwt() } });
+}
+
+export async function adminForm(url: string, fields: Record<string, string>) {
+  return adminRequest(url, { method: 'POST', body: new URLSearchParams(fields) });
 }
