@@ -30,13 +30,18 @@ export interface ScrapedStore {
   phone?: string;
 }
 
-export async function runAllScrapers(env: Env): Promise<void> {
+export async function getScrapableBrands(env: Pick<Env, "DB">): Promise<Brand[]> {
   const brands = await env.DB.prepare(
     `SELECT id, name, slug, store_locator_url, scrape_strategy
      FROM brands WHERE active = 1 AND scrape_strategy != 'manual' AND include_in_global = 1`
   ).all<Brand>();
+  return brands.results;
+}
 
-  for (const brand of brands.results) {
+export async function runAllScrapers(env: Env): Promise<void> {
+  const brands = await getScrapableBrands(env);
+
+  for (const brand of brands) {
     await scrapeBrand(brand, env);
     // Rate limit between brands; several share Shopify's edge, which 429s bursts
     await sleep(5000);
