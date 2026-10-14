@@ -14,7 +14,16 @@ function freshEnv() {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
+
+// runAllScrapers sleeps between brands; fast-forward through it
+async function runWithFakeTimers(env: any) {
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
+  const done = runAllScrapers(env);
+  await vi.runAllTimersAsync();
+  await done;
+}
 
 // ─── slugify ──────────────────────────────────────────────────
 
@@ -110,7 +119,7 @@ describe('scrapeBrand — html_static', () => {
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({ content: [{ text: claudeResponse }] }),
+        json: async () => ({ content: [{ type: 'text', text: claudeResponse }] }),
       }),
     );
 
@@ -242,7 +251,7 @@ describe('runAllScrapers', () => {
 
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('expected in test')));
 
-    await runAllScrapers(env);
+    await runWithFakeTimers(env);
 
     const logs = await db.prepare(`SELECT brand_id FROM scrape_logs`).all<{ brand_id: number }>();
     const loggedIds = logs.results.map(r => r.brand_id);
@@ -260,7 +269,7 @@ describe('runAllScrapers', () => {
 
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('expected in test')));
 
-    await runAllScrapers(env);
+    await runWithFakeTimers(env);
 
     const logs = await db.prepare(`SELECT brand_id FROM scrape_logs`).all<{ brand_id: number }>();
     const loggedIds = logs.results.map(r => r.brand_id);
