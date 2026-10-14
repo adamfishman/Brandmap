@@ -1,6 +1,5 @@
-import { json } from "@remix-run/cloudflare";
-import { useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands, getAllStoresWithBrands } from "~/lib/db.server";
 import MapExplorer from "~/components/MapExplorer";
 
@@ -13,7 +12,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
     getAllStoresWithBrands(context),
     getAllBrands(context),
   ]);
-  return json({ stores, brands });
+  return { stores, brands };
 }
 
 export default function MapPage() {

@@ -1,6 +1,5 @@
-import { json } from "@remix-run/cloudflare";
-import { Form, Link, useLoaderData, useSearchParams, useSubmit } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Form, Link, useLoaderData, useSearchParams, useSubmit } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import {
   ADMIN_STORES_PAGE_SIZE,
   getAllStoresAdmin,
@@ -24,7 +23,7 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     getStoreCountries(context),
   ]);
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_STORES_PAGE_SIZE));
-  return json({ stores, total, page, pageCount, sort: sort ?? null, dir, country: country ?? "", countries });
+  return { stores, total, page, pageCount, sort: sort ?? null, dir, country: country ?? "", countries };
 }
 
 const COLUMNS: { key: AdminStoreSort; label: string }[] = [

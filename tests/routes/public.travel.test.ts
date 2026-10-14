@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { makeContext } from '../mocks/context';
+import { makeContext, routeArgs } from '../mocks/context';
 
 vi.mock('~/components/StoreMap', () => ({ default: () => null }));
 
@@ -25,8 +25,8 @@ describe('travel loader', () => {
     const { loader } = await import('~/routes/_public.travel');
 
     const req = new Request('http://localhost/travel');
-    const res = await loader({ request: req, context: ctx, params: {} });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: {} }));
+    const data = res as any;
 
     expect(data.stores).toEqual([]);
     expect(data.city).toBe('');
@@ -37,8 +37,8 @@ describe('travel loader', () => {
     const { loader } = await import('~/routes/_public.travel');
 
     const req = new Request('http://localhost/travel?city=Portland');
-    const res = await loader({ request: req, context: ctx, params: {} });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: {} }));
+    const data = res as any;
 
     expect(data.city).toBe('Portland');
     expect(data.stores).toHaveLength(1);
@@ -50,8 +50,8 @@ describe('travel loader', () => {
     const { loader } = await import('~/routes/_public.travel');
 
     const req = new Request('http://localhost/travel?city=Tokyo');
-    const res = await loader({ request: req, context: ctx, params: {} });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: {} }));
+    const data = res as any;
 
     expect(data.city).toBe('Tokyo');
     expect(data.stores).toHaveLength(0);
