@@ -94,6 +94,33 @@ INSERT OR IGNORE INTO brands (name, slug, website_url, store_locator_url, scrape
   'manual',
   'Tokyo-based leather goods and footwear brand. Handmade in Asakusa, Tokyo''s historic leather district. Uses vegetable-tanned leather designed to age and patina. Sustainable off-cut leather program.',
   '["footwear","leather-goods","japanese","handmade","sustainable"]'
+),
+(
+  'ONI Denim',
+  'oni-denim',
+  NULL,
+  NULL,
+  'manual',
+  'Okayama denim house founded by Masao Oishi, a Japanese denim veteran since the Levi''s Japan era. Known for slubby, irregular fabrics woven slowly on vintage shuttle looms. Small runs; limited distribution via select retailers.',
+  '["denim","japanese","okayama","selvedge"]'
+),
+(
+  'Sugar Cane',
+  'sugar-cane',
+  'https://www.sugarcane.jp',
+  NULL,
+  'manual',
+  'Flagship denim label of Toyo Enterprise (Tokyo, est. 1965), launched for the Japanese market in the 1970s. Known for blending sugar cane fiber with cotton in its denim. Vintage reproduction workwear made in Japan on shuttle looms.',
+  '["denim","workwear","japanese","repro"]'
+),
+(
+  'Studio D''Artisan',
+  'studio-dartisan',
+  'http://www.dartisan.co.jp',
+  'http://www.dartisan.co.jp/shop/',
+  'html_static',
+  'Founded in Osaka in 1979 by Shigeharu Tagaki; the first of the "Osaka Five" denim brands. Reproduces vintage denim on old shuttle looms in Okayama with natural indigo dyeing.',
+  '["denim","japanese","selvedge","osaka-five","natural-indigo"]'
 );
 
 -- ─────────────────────────────────────────
