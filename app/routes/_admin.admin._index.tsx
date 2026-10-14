@@ -1,36 +1,63 @@
+import { useState } from "react";
 import { json } from "@remix-run/cloudflare";
-import { Form, Link, useActionData, useLoaderData, useNavigation } from "@remix-run/react";
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/cloudflare";
-import { runAllScrapers } from "../../worker/scraper";
+import { Link, useLoaderData } from "@remix-run/react";
+import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
+import { getScrapableBrands } from "../../worker/scraper";
 
-export async function action({ context }: ActionFunctionArgs) {
-  const env = (context.cloudflare as any).env;
-  const ctx = (context.cloudflare as any).ctx as ExecutionContext;
-  ctx.waitUntil(runAllScrapers(env));
-  return json({ started: true });
-}
+// Matches the gap runAllScrapers leaves between brands
+const BRAND_GAP_MS = 5000;
+
+type ScrapeRow = { id: number; name: string; state: "pending" | "running" | "done" | "failed"; detail?: string };
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const db = (context.cloudflare as any).env.DB as D1Database;
 
-  const [brandsRow, storesRow, logsRow] = await Promise.all([
+  const [brandsRow, storesRow, logsRow, scrapable] = await Promise.all([
     db.prepare(`SELECT COUNT(*) as count FROM brands WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT ran_at, status FROM scrape_logs ORDER BY ran_at DESC LIMIT 1`).first<{ ran_at: string; status: string }>(),
+    getScrapableBrands({ DB: db }),
   ]);
 
   return json({
     brandCount: brandsRow?.count ?? 0,
     storeCount: storesRow?.count ?? 0,
     lastScrape: logsRow ?? null,
+    scrapableBrands: scrapable.map((b) => ({ id: b.id, name: b.name })),
   });
 }
 
 export default function AdminDashboard() {
-  const { brandCount, storeCount, lastScrape } = useLoaderData<typeof loader>();
-  const actionData = useActionData<typeof action>();
-  const navigation = useNavigation();
-  const isScraping = navigation.state === "submitting";
+  const { brandCount, storeCount, lastScrape, scrapableBrands } = useLoaderData<typeof loader>();
+  const [rows, setRows] = useState<ScrapeRow[]>([]);
+  const [isScraping, setIsScraping] = useState(false);
+
+  const update = (id: number, patch: Partial<ScrapeRow>) =>
+    setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+
+  async function runAll() {
+    setIsScraping(true);
+    setRows(scrapableBrands.map((b) => ({ ...b, state: "pending" })));
+
+    for (const [i, brand] of scrapableBrands.entries()) {
+      if (i > 0) await new Promise((r) => setTimeout(r, BRAND_GAP_MS));
+      update(brand.id, { state: "running" });
+      try {
+        const res = await fetch(`/admin/scrape/${brand.id}`, { method: "POST" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const result = await res.json() as { status?: string; stores_found?: number; stores_added?: number; message?: string };
+        update(brand.id, result.status === "success"
+          ? { state: "done", detail: `${result.stores_found} found, ${result.stores_added} new` }
+          : { state: "failed", detail: result.message ?? result.status });
+      } catch (err) {
+        // A 401 or a redirect to the Access login means the session expired; later brands would fail too
+        update(brand.id, { state: "failed", detail: err instanceof Error ? err.message : String(err) });
+        setRows((prev) => prev.map((r) => (r.state === "pending" ? { ...r, state: "failed", detail: "Skipped" } : r)));
+        break;
+      }
+    }
+    setIsScraping(false);
+  }
 
   return (
     <div>
@@ -61,18 +88,24 @@ export default function AdminDashboard() {
       <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", alignItems: "center" }}>
         <Link to="/admin/brands/new" className="btn">+ New Brand</Link>
         <Link to="/admin/stores/new" className="btn btn--outline">+ New Store</Link>
-        <Form method="post">
-          <button type="submit" className="btn btn--outline" disabled={isScraping}>
-            {isScraping ? "Starting…" : "Run Scrape Now"}
-          </button>
-        </Form>
+        <button type="button" className="btn btn--outline" disabled={isScraping || scrapableBrands.length === 0} onClick={runAll}>
+          {isScraping ? "Scraping…" : "Run Scrape Now"}
+        </button>
       </div>
 
-      {actionData?.started && (
-        <p style={{ marginTop: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--sage)" }}>
-          Scrape started in the background.{" "}
-          <Link to="/admin/logs" style={{ color: "var(--indigo)" }}>Check logs →</Link>
-        </p>
+      {rows.length > 0 && (
+        <ul style={{ marginTop: "1rem", listStyle: "none", padding: 0, fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>
+          {rows.map((r) => (
+            <li key={r.id} style={{ color: r.state === "failed" ? "var(--rust)" : r.state === "done" ? "var(--sage)" : undefined }}>
+              {r.name}: {r.state === "running" ? "scraping…" : r.state}{r.detail ? ` — ${r.detail}` : ""}
+            </li>
+          ))}
+          {!isScraping && (
+            <li style={{ marginTop: "0.5rem" }}>
+              <Link to="/admin/logs" style={{ color: "var(--indigo)" }}>Check logs →</Link>
+            </li>
+          )}
+        </ul>
       )}
     </div>
   );

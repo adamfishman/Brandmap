@@ -30,16 +30,21 @@ export interface ScrapedStore {
   phone?: string;
 }
 
-export async function runAllScrapers(env: Env): Promise<void> {
+export async function getScrapableBrands(env: Pick<Env, "DB">): Promise<Brand[]> {
   const brands = await env.DB.prepare(
     `SELECT id, name, slug, store_locator_url, scrape_strategy
      FROM brands WHERE active = 1 AND scrape_strategy != 'manual' AND include_in_global = 1`
   ).all<Brand>();
+  return brands.results;
+}
 
-  for (const brand of brands.results) {
+export async function runAllScrapers(env: Env): Promise<void> {
+  const brands = await getScrapableBrands(env);
+
+  for (const brand of brands) {
     await scrapeBrand(brand, env);
-    // Rate limit: 2s between brands
-    await sleep(2000);
+    // Rate limit between brands; several share Shopify's edge, which 429s bursts
+    await sleep(5000);
   }
 }
 
@@ -92,7 +97,7 @@ async function scrapeStockistApi(brand: Brand, env: Env): Promise<ScrapedStore[]
   if (!stockistKey) throw new Error("No Stockist.app key configured for this brand");
 
   const url = `https://stockist.co/api/v1/${stockistKey}/locations/all`;
-  const res = await fetch(url, {
+  const res = await fetchWithRetry(url, {
     headers: { "User-Agent": "Brandmap/1.0 (store locator aggregator)" }
   });
 
@@ -126,9 +131,7 @@ function getStockistKey(slug: string): string | null {
 // STRATEGY: HTML Static → Claude extraction
 // ─────────────────────────────────────────────────────────────
 async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<ScrapedStore[]> {
-  const res = await fetch(brand.store_locator_url!, {
-    headers: { "User-Agent": "Mozilla/5.0 (compatible; Brandmap/1.0)" }
-  });
+  const res = await fetchWithRetry(brand.store_locator_url!, { headers: BROWSER_HEADERS });
 
   if (!res.ok) throw new Error(`Fetch returned ${res.status}`);
   const html = await res.text();
@@ -169,8 +172,9 @@ ${cleanHtml}`;
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model: "claude-haiku-4-5-20251001",
-      max_tokens: 4096,
+      model: "claude-haiku-5-5",
+      max_tokens: 16000,
+      output_config: { effort: "low" },
       messages: [{ role: "user", content: prompt }],
     }),
   });
@@ -180,11 +184,24 @@ ${cleanHtml}`;
   }
 
   const claudeData = await claudeRes.json() as any;
-  const text = claudeData.content?.[0]?.text ?? "[]";
+  if (claudeData.stop_reason === "refusal") {
+    throw new Error("Claude declined to process this page");
+  }
+  // Thinking blocks may precede the answer, so find the text block rather than taking content[0]
+  const text: string = claudeData.content?.find((b: any) => b.type === "text")?.text ?? "[]";
 
+  return parseStoreArray(text);
+}
+
+// Claude sometimes wraps the array in code fences or a sentence despite instructions
+export function parseStoreArray(text: string): ScrapedStore[] {
+  const unfenced = text.replace(/```(?:json)?/gi, "").trim();
+  const start = unfenced.indexOf("[");
+  const end = unfenced.lastIndexOf("]");
   try {
-    const parsed = JSON.parse(text.trim());
-    return Array.isArray(parsed) ? parsed : [];
+    if (start === -1 || end < start) throw new Error("no array");
+    const parsed = JSON.parse(unfenced.slice(start, end + 1));
+    return Array.isArray(parsed) ? parsed.filter((s: any) => s && typeof s.name === "string" && s.name) : [];
   } catch {
     throw new Error(`Failed to parse Claude response as JSON: ${text.slice(0, 200)}`);
   }
@@ -245,6 +262,38 @@ export function slugify(str: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 80);
+}
+
+// Many brand sites sit behind Shopify/Cloudflare bot rules that reject non-browser user agents
+const BROWSER_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
+  "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+};
+
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const MAX_RETRY_DELAY_MS = 10_000;
+
+// Retries rate-limit and transient upstream errors, honoring Retry-After when present
+export async function fetchWithRetry(
+  url: string, init: RequestInit, retries = 3, baseDelayMs = 2000
+): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, init);
+    if (!RETRYABLE_STATUSES.has(res.status) || attempt >= retries) return res;
+    await sleep(retryDelayMs(res.headers.get("Retry-After"), baseDelayMs * 2 ** attempt));
+  }
+}
+
+function retryDelayMs(retryAfter: string | null, fallbackMs: number): number {
+  let ms = fallbackMs;
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    const date = Date.parse(retryAfter);
+    if (!Number.isNaN(seconds)) ms = seconds * 1000;
+    else if (!Number.isNaN(date)) ms = date - Date.now();
+  }
+  return Math.min(Math.max(ms, 0), MAX_RETRY_DELAY_MS);
 }
 
 function sleep(ms: number): Promise<void> {

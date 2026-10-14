@@ -7,7 +7,9 @@
     "build": "remix vite:build",
     "deploy": "npm run build && wrangler deploy",
     "dev": "remix vite:dev",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest"
   },
   "dependencies": {
     "@remix-run/cloudflare": "^2.13.1",
@@ -20,13 +22,22 @@
     "react-leaflet": "^4.2.1"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20241112.0",
+    "@cloudflare/workers-types": "^4.20260317.1",
     "@remix-run/dev": "^2.13.1",
+    "@types/better-sqlite3": "^7.6.0",
     "@types/leaflet": "^1.9.14",
+    "@types/node": "^20.0.0",
     "@types/react": "^18.0.0",
     "@types/react-dom": "^18.0.0",
+    "better-sqlite3": "^12.8.0",
     "typescript": "^5.1.6",
     "vite": "^6.0.0",
-    "wrangler": "^3.28.2"
+    "vitest": "^2.0.0",
+    "wrangler": "^4.76.0"
+  },
+  "overrides": {
+    "@remix-run/dev": {
+      "wrangler": "$wrangler"
+    }
   }
 }

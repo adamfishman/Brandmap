@@ -5,7 +5,9 @@ import {
   getBrandById,
   updateBrand,
   deleteBrand,
-  getAllStores,
+  getLinkedStoresForBrand,
+  searchStoresToLink,
+  BRAND_LINKED_STORES_PAGE_SIZE,
   linkBrandStore,
   unlinkBrandStore,
 } from "~/lib/db.server";
@@ -16,21 +18,24 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `Edit ${data.brand.name} — Admin` : "Edit Brand — Admin" },
 ];
 
-export async function loader({ params, context }: LoaderFunctionArgs) {
+export async function loader({ params, request, context }: LoaderFunctionArgs) {
   const id = Number(params.id);
-  const [brand, stores] = await Promise.all([
+  const url = new URL(request.url);
+  const q = url.searchParams.get("q") ?? "";
+  const page = Math.max(1, Math.floor(Number(url.searchParams.get("page"))) || 1);
+
+  const [brand, linked, matches] = await Promise.all([
     getBrandById(context, id),
-    getAllStores(context),
+    getLinkedStoresForBrand(context, id, page),
+    searchStoresToLink(context, id, q),
   ]);
   if (!brand) throw new Response("Not Found", { status: 404 });
 
-  const db = (context.cloudflare as any).env.DB as D1Database;
-  const linkedRows = await db.prepare(
-    `SELECT store_id FROM brand_stores WHERE brand_id = ?`
-  ).bind(id).all<{ store_id: number }>();
-  const linkedIds = new Set(linkedRows.results.map((r) => r.store_id));
-
-  return json({ brand, stores, linkedIds: [...linkedIds] });
+  const pageCount = Math.max(1, Math.ceil(linked.total / BRAND_LINKED_STORES_PAGE_SIZE));
+  return json({
+    brand, q, matches, page, pageCount,
+    linkedStores: linked.stores, linkedTotal: linked.total,
+  });
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
@@ -45,12 +50,12 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
 
   if (_action === "link") {
     await linkBrandStore(context, id, Number(form.get("store_id")));
-    return redirect(`/admin/brands/${id}`);
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
   }
 
   if (_action === "unlink") {
     await unlinkBrandStore(context, id, Number(form.get("store_id")));
-    return redirect(`/admin/brands/${id}`);
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
   }
 
   if (_action === "scrape") {
@@ -89,9 +94,9 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
 }
 
 export default function EditBrandPage() {
-  const { brand, stores, linkedIds } = useLoaderData<typeof loader>();
+  const { brand, q, matches, page, pageCount, linkedStores, linkedTotal } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
-  const linkedSet = new Set(linkedIds);
+  const pageHref = (p: number) => `?${new URLSearchParams({ ...(q ? { q } : {}), page: String(p) })}`;
   const parsedTags = parseTags(brand.tags);
 
   return (
@@ -190,9 +195,11 @@ export default function EditBrandPage() {
         </div>
 
         <div>
-          <h3 style={{ marginBottom: "1rem" }}>Linked Stores</h3>
+          <h3 style={{ marginBottom: "1rem" }}>
+            Linked Stores <span style={{ fontSize: "0.85rem", color: "var(--slate)" }}>({linkedTotal})</span>
+          </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginBottom: "1.5rem" }}>
-            {stores.filter((s) => linkedSet.has(s.id)).map((store) => (
+            {linkedStores.map((store) => (
               <div key={store.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--parchment)" }}>
                 <span style={{ fontSize: "0.9rem" }}>
                   {store.name}
@@ -209,25 +216,49 @@ export default function EditBrandPage() {
                 </Form>
               </div>
             ))}
-            {linkedSet.size === 0 && (
+            {linkedTotal === 0 && (
               <p style={{ color: "var(--slate)", fontSize: "0.85rem" }}>No stores linked yet.</p>
+            )}
+            {pageCount > 1 && (
+              <div style={{ display: "flex", gap: "1rem", alignItems: "center", marginTop: "0.5rem" }}>
+                {page > 1 ? <Link to={pageHref(page - 1)} className="admin-link">← Prev</Link> : <span />}
+                <span style={{ fontSize: "0.85rem" }}>Page {page} of {pageCount}</span>
+                {page < pageCount && <Link to={pageHref(page + 1)} className="admin-link">Next →</Link>}
+              </div>
             )}
           </div>
 
           <h4 style={{ marginBottom: "0.75rem", fontSize: "0.8rem", fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--slate)" }}>
             Add a store
           </h4>
-          <Form method="post" style={{ display: "flex", gap: "0.5rem" }}>
-            <input type="hidden" name="_action" value="link" />
-            <select name="store_id" className="input" style={{ flex: 1 }}>
-              {stores.filter((s) => !linkedSet.has(s.id)).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} — {[s.city, s.state_region].filter(Boolean).join(", ")}
-                </option>
-              ))}
-            </select>
-            <button type="submit" className="btn">Link</button>
+          <Form method="get" style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem" }}>
+            <input type="search" name="q" defaultValue={q} placeholder="Search stores by name or city" className="input" style={{ flex: 1 }} />
+            <button type="submit" className="btn btn--outline">Search</button>
           </Form>
+          {q && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+              {matches.map((s) => (
+                <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--parchment)" }}>
+                  <span style={{ fontSize: "0.9rem" }}>
+                    {s.name}
+                    <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
+                      {[s.city, s.state_region].filter(Boolean).join(", ")}
+                    </span>
+                  </span>
+                  <Form method="post" style={{ display: "inline" }}>
+                    <input type="hidden" name="_action" value="link" />
+                    <input type="hidden" name="store_id" value={s.id} />
+                    <button type="submit" className="btn btn--small">Link</button>
+                  </Form>
+                </div>
+              ))}
+              {matches.length === 0 && (
+                <p style={{ color: "var(--slate)", fontSize: "0.85rem" }}>
+                  No unlinked stores match “{q}”. <Link to="/admin/stores/new" className="admin-link">Create a store →</Link>
+                </p>
+              )}
+            </div>
+          )}
 
           <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--parchment)" }}>
             <h4 style={{ marginBottom: "0.75rem", color: "var(--rust)" }}>Danger Zone</h4>
