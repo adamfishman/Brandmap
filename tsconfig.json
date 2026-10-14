@@ -1,5 +1,6 @@
 {
   "include": ["**/*.ts", "**/*.tsx", ".server/**/*.ts", ".server/**/*.tsx"],
+  "exclude": ["node_modules", "build"],
   "compilerOptions": {
     "lib": ["DOM", "DOM.Iterable", "ES2022"],
     "types": ["@cloudflare/workers-types/2023-07-01", "vite/client"],
