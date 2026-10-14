@@ -26,7 +26,7 @@
     "@react-router/fs-routes": "^7.18.4",
     "@types/better-sqlite3": "^7.6.0",
     "@types/leaflet": "^1.9.14",
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.5",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "better-sqlite3": "^12.8.0",
