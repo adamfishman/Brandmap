@@ -3,7 +3,7 @@ import { requireAdminForEnv } from "../app/lib/auth.server";
 // @ts-ignore
 import * as build from "../build/server/index.js";
 
-const handler = createRequestHandler(build);
+const handler = createRequestHandler(build as any);
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
