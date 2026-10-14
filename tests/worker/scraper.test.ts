@@ -190,6 +190,54 @@ describe('upsertStore', () => {
     const added = await upsertStore(env, 1, store); // duplicate
     expect(added).toBe(false);
   });
+
+  it('city-less scrape reuses the existing same-name store in that country', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand A', 'brand-a', '[]')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (2, 'Brand B', 'brand-b', '[]')`).run();
+
+    await upsertStore(env, 1, { name: 'SON OF A STAG', city: 'London', country: 'GB' });
+    const added = await upsertStore(env, 2, { name: 'Son of a Stag', city: '', country: 'GB' });
+    expect(added).toBe(true);
+
+    const count = await db.prepare(`SELECT COUNT(*) as cnt FROM stores WHERE slug LIKE 'son-of-a-stag%'`).first<{ cnt: number }>();
+    expect(count?.cnt).toBe(1);
+  });
+
+  it('skips deactivated duplicates and links the active store', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (10, 'SON OF A STAG', 'son-of-a-stag-london', 'London', 'GB')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, active) VALUES (11, 'SON OF A STAG', 'son-of-a-stag', '', 'GB', 0)`).run();
+
+    await upsertStore(env, 1, { name: 'SON OF A STAG', city: '', country: 'GB' });
+
+    const link = await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1`).first<{ store_id: number }>();
+    expect(link?.store_id).toBe(10);
+  });
+
+  it('does not merge same-name stores in different cities', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+
+    await upsertStore(env, 1, { name: 'Rivet & Hide', city: 'London', country: 'GB' });
+    await upsertStore(env, 1, { name: 'Rivet & Hide', city: 'Manchester', country: 'GB' });
+
+    const count = await db.prepare(`SELECT COUNT(*) as cnt FROM stores WHERE slug LIKE 'rivet-hide%'`).first<{ cnt: number }>();
+    expect(count?.cnt).toBe(2);
+  });
+
+  it('city-less scrape does not guess between same-name stores in several cities', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+
+    await upsertStore(env, 1, { name: 'Rivet & Hide', city: 'London', country: 'GB' });
+    await upsertStore(env, 1, { name: 'Rivet & Hide', city: 'Manchester', country: 'GB' });
+    await upsertStore(env, 1, { name: 'Rivet & Hide', country: 'GB' });
+
+    const linked = await db.prepare(`SELECT s.slug FROM brand_stores bs JOIN stores s ON s.id = bs.store_id WHERE bs.brand_id = 1 ORDER BY s.slug`).all<{ slug: string }>();
+    expect(linked.results.map((r) => r.slug)).toEqual(['rivet-hide', 'rivet-hide-london', 'rivet-hide-manchester']);
+  });
 });
 
 // ─── runAllScrapers ───────────────────────────────────────────
