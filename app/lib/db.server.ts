@@ -1,5 +1,5 @@
-import type { AppLoadContext } from "@remix-run/cloudflare";
-import type { Brand, BrandWithStores, Store, StoreWithBrands } from "./types";
+import type { AppLoadContext } from "react-router";
+import type { Brand, BrandStoreRelationship, BrandWithStores, Store, StoreWithBrands } from "./types";
 import { parseTags } from "./types";
 
 function getDB(context: AppLoadContext) {
@@ -30,11 +30,11 @@ export async function getBrandBySlug(context: AppLoadContext, slug: string): Pro
   if (!brand) return null;
 
   const stores = await db.prepare(`
-    SELECT s.* FROM stores s
+    SELECT s.*, bs.relationship FROM stores s
     JOIN brand_stores bs ON bs.store_id = s.id
     WHERE bs.brand_id = ? AND s.active = 1
-    ORDER BY s.country, s.state_region, s.city
-  `).bind(brand.id).all<Store>();
+    ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city
+  `).bind(brand.id).all<Store & { relationship: BrandStoreRelationship }>();
 
   return {
     ...brand,
@@ -70,12 +70,12 @@ export async function getAllBrandsAdmin(context: AppLoadContext): Promise<Brand[
 export async function createBrand(context: AppLoadContext, data: Partial<Brand>): Promise<number> {
   const db = getDB(context);
   const result = await db.prepare(`
-    INSERT INTO brands (name, slug, website_url, store_locator_url, scrape_strategy,
+    INSERT INTO brands (name, slug, website_url, store_locator_url, instagram_url, scrape_strategy,
       sustainability_notes, tags, active, include_in_global)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
   `).bind(
     data.name, data.slug,
-    data.website_url ?? null, data.store_locator_url ?? null,
+    data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual",
     data.sustainability_notes ?? null,
     data.tags ?? "[]",
@@ -88,13 +88,13 @@ export async function updateBrand(context: AppLoadContext, id: number, data: Par
   const db = getDB(context);
   await db.prepare(`
     UPDATE brands SET
-      name = ?, website_url = ?, store_locator_url = ?,
+      name = ?, website_url = ?, store_locator_url = ?, instagram_url = ?,
       scrape_strategy = ?, sustainability_notes = ?,
       tags = ?, active = ?, include_in_global = ?,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
-    data.name, data.website_url ?? null, data.store_locator_url ?? null,
+    data.name, data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual", data.sustainability_notes ?? null,
     data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, id
   ).run();
@@ -119,11 +119,11 @@ export async function getStoreBySlug(context: AppLoadContext, slug: string): Pro
   if (!store) return null;
 
   const brands = await db.prepare(`
-    SELECT b.* FROM brands b
+    SELECT b.*, bs.relationship FROM brands b
     JOIN brand_stores bs ON bs.brand_id = b.id
     WHERE bs.store_id = ? AND b.active = 1
-    ORDER BY b.name
-  `).bind(store.id).all<Brand>();
+    ORDER BY bs.relationship = 'own' DESC, b.name
+  `).bind(store.id).all<Brand & { relationship: BrandStoreRelationship }>();
 
   return { ...store, brands: brands.results };
 }
@@ -153,21 +153,63 @@ export async function getStoreById(context: AppLoadContext, id: number): Promise
 
 export const ADMIN_STORES_PAGE_SIZE = 50;
 
+// Whitelisted sort keys -> SQL expressions; user input never reaches the query directly.
+const ADMIN_STORE_SORTS = {
+  name: "name COLLATE NOCASE",
+  city: "city COLLATE NOCASE",
+  state_region: "state_region COLLATE NOCASE",
+  country: "country COLLATE NOCASE",
+  active: "active",
+} as const;
+
+export type AdminStoreSort = keyof typeof ADMIN_STORE_SORTS;
+export type SortDir = "asc" | "desc";
+
+export function isAdminStoreSort(v: unknown): v is AdminStoreSort {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(ADMIN_STORE_SORTS, v);
+}
+
+export interface AdminStoresQuery {
+  sort?: AdminStoreSort;
+  dir?: SortDir;
+  country?: string;
+}
+
 // Paged: rendering every store in one request blows the Workers Free plan CPU limit.
 export async function getAllStoresAdmin(
   context: AppLoadContext,
   page = 1,
   pageSize = ADMIN_STORES_PAGE_SIZE,
+  query: AdminStoresQuery = {},
 ): Promise<{ stores: Store[]; total: number }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
+  const where = query.country ? `WHERE country = ?` : "";
+  const whereArgs = query.country ? [query.country] : [];
+
+  let orderBy = `country, state_region, city, name`;
+  if (query.sort) {
+    const col = ADMIN_STORE_SORTS[query.sort];
+    const dir = query.dir === "desc" ? "DESC" : "ASC";
+    // Blank values sort last in either direction; name/id keep paging stable.
+    orderBy = `(${query.sort} IS NULL OR ${query.sort} = ''), ${col} ${dir}, name COLLATE NOCASE, id`;
+  }
+
   const [result, count] = await Promise.all([
     db.prepare(
-      `SELECT * FROM stores ORDER BY country, state_region, city, name LIMIT ? OFFSET ?`
-    ).bind(pageSize, offset).all<Store>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>(),
+      `SELECT * FROM stores ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
+    ).bind(...whereArgs, pageSize, offset).all<Store>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM stores ${where}`).bind(...whereArgs).first<{ n: number }>(),
   ]);
   return { stores: result.results, total: count?.n ?? 0 };
+}
+
+export async function getStoreCountries(context: AppLoadContext): Promise<string[]> {
+  const db = getDB(context);
+  const result = await db.prepare(
+    `SELECT DISTINCT country FROM stores WHERE country IS NOT NULL AND country != '' ORDER BY country`
+  ).all<{ country: string }>();
+  return result.results.map((r) => r.country);
 }
 
 export async function updateStore(context: AppLoadContext, id: number, data: Partial<Store>): Promise<void> {
@@ -175,7 +217,8 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
   await db.prepare(`
     UPDATE stores SET
       name = ?, address = ?, city = ?, state_region = ?, country = ?,
-      postal_code = ?, lat = ?, lng = ?, website_url = ?, phone = ?,
+      postal_code = ?, lat = ?, lng = ?, website_url = ?, instagram_url = ?,
+      google_place_id = ?, phone = ?,
       hours = ?, is_online_only = ?, active = ?,
       updated_at = datetime('now')
     WHERE id = ?
@@ -183,7 +226,8 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
     data.name, data.address ?? null, data.city ?? null, data.state_region ?? null,
     data.country ?? "US", data.postal_code ?? null,
     data.lat ?? null, data.lng ?? null,
-    data.website_url ?? null, data.phone ?? null,
+    data.website_url ?? null, data.instagram_url ?? null,
+    data.google_place_id ?? null, data.phone ?? null,
     data.hours ?? null, data.is_online_only ?? 0, data.active ?? 1,
     id
   ).run();
@@ -198,14 +242,15 @@ export async function createStore(context: AppLoadContext, data: Partial<Store>)
   const db = getDB(context);
   const result = await db.prepare(`
     INSERT INTO stores (name, slug, address, city, state_region, country,
-      postal_code, lat, lng, website_url, phone, hours, is_online_only, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+      postal_code, lat, lng, website_url, instagram_url, google_place_id, phone, hours, is_online_only, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).bind(
     data.name, data.slug,
     data.address ?? null, data.city ?? null, data.state_region ?? null,
     data.country ?? "US", data.postal_code ?? null,
     data.lat ?? null, data.lng ?? null,
-    data.website_url ?? null, data.phone ?? null, data.hours ?? null,
+    data.website_url ?? null, data.instagram_url ?? null, data.google_place_id ?? null,
+    data.phone ?? null, data.hours ?? null,
     data.is_online_only ?? 0
   ).run();
   return result.meta.last_row_id as number;
@@ -220,17 +265,17 @@ export async function getLinkedStoresForBrand(
   brandId: number,
   page = 1,
   pageSize = BRAND_LINKED_STORES_PAGE_SIZE,
-): Promise<{ stores: Store[]; total: number }> {
+): Promise<{ stores: (Store & { relationship: BrandStoreRelationship })[]; total: number }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
   const [result, count] = await Promise.all([
     db.prepare(`
-      SELECT s.* FROM stores s
+      SELECT s.*, bs.relationship FROM stores s
       JOIN brand_stores bs ON bs.store_id = s.id
       WHERE bs.brand_id = ?
-      ORDER BY s.country, s.state_region, s.city, s.name
+      ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city, s.name
       LIMIT ? OFFSET ?
-    `).bind(brandId, pageSize, offset).all<Store>(),
+    `).bind(brandId, pageSize, offset).all<Store & { relationship: BrandStoreRelationship }>(),
     db.prepare(`SELECT COUNT(*) AS n FROM brand_stores WHERE brand_id = ?`)
       .bind(brandId).first<{ n: number }>(),
   ]);
@@ -268,6 +313,18 @@ export async function linkBrandStore(
   await db.prepare(
     `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 1, 'manual')`
   ).bind(brandId, storeId).run();
+}
+
+export async function setBrandStoreRelationship(
+  context: AppLoadContext,
+  brandId: number,
+  storeId: number,
+  relationship: BrandStoreRelationship
+): Promise<void> {
+  const db = getDB(context);
+  await db.prepare(
+    `UPDATE brand_stores SET relationship = ? WHERE brand_id = ? AND store_id = ?`
+  ).bind(relationship, brandId, storeId).run();
 }
 
 export async function unlinkBrandStore(

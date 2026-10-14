@@ -1,6 +1,5 @@
-import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllStores } from "~/lib/db.server";
 import type { StoreWithBrands } from "~/lib/types";
 
@@ -10,7 +9,7 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const stores = await getAllStores(context);
-  return json({ stores });
+  return { stores };
 }
 
 export default function StoresIndexPage() {

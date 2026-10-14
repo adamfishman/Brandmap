@@ -1,6 +1,6 @@
-import { json, redirect } from "@remix-run/cloudflare";
-import { Form, Link, useLoaderData, useActionData } from "@remix-run/react";
-import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { redirect, Form, Link, useLoaderData, useActionData } from "react-router";
+import { requireAdmin } from "~/lib/auth.server";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import {
   getBrandById,
   updateBrand,
@@ -10,6 +10,7 @@ import {
   BRAND_LINKED_STORES_PAGE_SIZE,
   linkBrandStore,
   unlinkBrandStore,
+  setBrandStoreRelationship,
 } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
 import { scrapeBrand } from "../../worker/scraper";
@@ -19,6 +20,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export async function loader({ params, request, context }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const id = Number(params.id);
   const url = new URL(request.url);
   const q = url.searchParams.get("q") ?? "";
@@ -32,13 +34,14 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
   if (!brand) throw new Response("Not Found", { status: 404 });
 
   const pageCount = Math.max(1, Math.ceil(linked.total / BRAND_LINKED_STORES_PAGE_SIZE));
-  return json({
+  return {
     brand, q, matches, page, pageCount,
     linkedStores: linked.stores, linkedTotal: linked.total,
-  });
+  };
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
+  await requireAdmin(request, context);
   const id = Number(params.id);
   const form = await request.formData();
   const _action = form.get("_action");
@@ -58,6 +61,12 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
   }
 
+  if (_action === "set_relationship") {
+    const relationship = form.get("relationship") === "own" ? "own" : "stockist";
+    await setBrandStoreRelationship(context, id, Number(form.get("store_id")), relationship);
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+  }
+
   if (_action === "scrape") {
     const brand = await getBrandById(context, id);
     if (!brand) throw new Response("Not Found", { status: 404 });
@@ -68,7 +77,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
       store_locator_url: brand.store_locator_url,
       scrape_strategy: brand.scrape_strategy,
     }, env));
-    return json({ scraped: true });
+    return { scraped: true };
   }
 
   // Update
@@ -82,6 +91,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     name: String(form.get("name")),
     website_url: String(form.get("website_url") || "") || undefined,
     store_locator_url: String(form.get("store_locator_url") || "") || undefined,
+    instagram_url: String(form.get("instagram_url") || "") || undefined,
     scrape_strategy: (form.get("scrape_strategy") as any) ?? "manual",
     sustainability_notes: String(form.get("sustainability_notes") || "") || undefined,
     tags,
@@ -89,7 +99,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     include_in_global,
   });
 
-  return json({ ok: true });
+  return { ok: true };
 }
 
 export default function EditBrandPage() {
@@ -130,6 +140,11 @@ export default function EditBrandPage() {
           <div className="form-field">
             <label htmlFor="store_locator_url">Store Locator URL</label>
             <input id="store_locator_url" name="store_locator_url" type="url" className="input" defaultValue={brand.store_locator_url ?? ""} />
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="instagram_url">Instagram URL</label>
+            <input id="instagram_url" name="instagram_url" type="url" className="input" defaultValue={brand.instagram_url ?? ""} />
           </div>
 
           <div className="form-field">
@@ -200,7 +215,19 @@ export default function EditBrandPage() {
                   <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
                     {[store.city, store.state_region].filter(Boolean).join(", ")}
                   </span>
+                  {store.relationship === "own" && (
+                    <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                  )}
                 </span>
+                <span style={{ display: "flex", gap: "0.5rem" }}>
+                <Form method="post" style={{ display: "inline" }}>
+                  <input type="hidden" name="_action" value="set_relationship" />
+                  <input type="hidden" name="store_id" value={store.id} />
+                  <input type="hidden" name="relationship" value={store.relationship === "own" ? "stockist" : "own"} />
+                  <button type="submit" className="btn btn--outline btn--small">
+                    {store.relationship === "own" ? "Mark stockist" : "Mark brand store"}
+                  </button>
+                </Form>
                 <Form method="post" style={{ display: "inline" }}>
                   <input type="hidden" name="_action" value="unlink" />
                   <input type="hidden" name="store_id" value={store.id} />
@@ -208,6 +235,7 @@ export default function EditBrandPage() {
                     Remove
                   </button>
                 </Form>
+                </span>
               </div>
             ))}
             {linkedTotal === 0 && (

@@ -2,6 +2,8 @@ name = "brandmap"
 compatibility_date = "2024-09-23"
 compatibility_flags = ["nodejs_compat"]
 main = "./worker/index.ts"
+# The workers.dev hostname bypasses Cloudflare Access, so keep it off
+workers_dev = false
 assets = { directory = "./build/client" }
 
 [[d1_databases]]
@@ -11,8 +13,10 @@ database_id = "ad9f93ea-bad4-4b2e-8caf-14d4f31e4fc6"
 
 [vars]
 ENVIRONMENT = "production"
-# Set these secrets via: wrangler secret put ANTHROPIC_API_KEY
-# wrangler secret put ADMIN_SECRET (used for seeding/maintenance)
+# Cloudflare Access app protecting /admin/* — admin returns 503 until both are set
+CF_ACCESS_TEAM_DOMAIN = "otorosystems.cloudflareaccess.com"
+CF_ACCESS_AUD = "8407e3e1c1d076d6d4a7c396fecf2605ed4ed230fdd113beac2fbdc21d4aad49"
+# Set this secret via: wrangler secret put ANTHROPIC_API_KEY
 
 [triggers]
 crons = ["0 2 * * 1"]  # Weekly Monday 2am UTC scrape

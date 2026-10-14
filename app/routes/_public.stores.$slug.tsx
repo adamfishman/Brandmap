@@ -1,7 +1,7 @@
-import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoreBySlug } from "~/lib/db.server";
+import { safeHttpUrl } from "~/lib/url";
 import StoreMap from "~/components/StoreMap";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
@@ -11,7 +11,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 export async function loader({ params, context }: LoaderFunctionArgs) {
   const store = await getStoreBySlug(context, params.slug!);
   if (!store) throw new Response("Not Found", { status: 404 });
-  return json({ store });
+  return { store };
 }
 
 export default function StoreDetailPage() {
@@ -57,14 +57,34 @@ export default function StoreDetailPage() {
         </div>
 
         <div style={{ marginTop: "1rem", display: "flex", gap: "1rem", flexWrap: "wrap" }}>
-          {store.website_url && (
+          {safeHttpUrl(store.website_url) && (
             <a
-              href={store.website_url}
+              href={safeHttpUrl(store.website_url)!}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn--outline btn--small"
             >
               Visit site ↗
+            </a>
+          )}
+          {store.instagram_url && (
+            <a
+              href={store.instagram_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--outline btn--small"
+            >
+              Instagram ↗
+            </a>
+          )}
+          {store.google_place_id && (
+            <a
+              href={`https://www.google.com/maps/place/?q=place_id:${store.google_place_id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn btn--outline btn--small"
+            >
+              Google Maps ↗
             </a>
           )}
           {store.phone && (
@@ -98,7 +118,12 @@ export default function StoreDetailPage() {
           <div className="brands-grid">
             {store.brands.map((brand) => (
               <Link key={brand.id} to={`/brands/${brand.slug}`} className="brand-card">
-                <div className="brand-card__name">{brand.name}</div>
+                <div className="brand-card__name">
+                  {brand.name}
+                  {brand.relationship === "own" && (
+                    <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                  )}
+                </div>
                 {brand.sustainability_notes && (
                   <p className="brand-card__notes">{brand.sustainability_notes}</p>
                 )}

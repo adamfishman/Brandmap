@@ -7,6 +7,7 @@
  */
 
 import type { Env } from "./index";
+import { safeHttpUrl } from "../app/lib/url";
 
 interface Brand {
   id: number;
@@ -131,10 +132,7 @@ function getStockistKey(slug: string): string | null {
 // STRATEGY: HTML Static → Claude extraction
 // ─────────────────────────────────────────────────────────────
 async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<ScrapedStore[]> {
-  const res = await fetchWithRetry(brand.store_locator_url!, { headers: BROWSER_HEADERS });
-
-  if (!res.ok) throw new Error(`Fetch returned ${res.status}`);
-  const html = await res.text();
+  const html = await fetchPageHtml(brand.store_locator_url!);
 
   // Strip scripts/styles, keep text
   const cleanHtml = html
@@ -226,7 +224,7 @@ export async function upsertStore(env: Env, brandId: number, store: ScrapedStore
     `).bind(
       store.name, slug, store.address ?? null, store.city ?? null,
       store.state_region ?? null, store.country ?? "US", store.postal_code ?? null,
-      store.lat ?? null, store.lng ?? null, store.website_url ?? null, store.phone ?? null
+      store.lat ?? null, store.lng ?? null, safeHttpUrl(store.website_url), store.phone ?? null
     ).run();
 
     storeId = result.meta.last_row_id as number;
@@ -293,6 +291,31 @@ export function slugify(str: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 80);
+}
+
+async function fetchPageHtml(url: string): Promise<string> {
+  const apiUrl = zendeskArticleApiUrl(url);
+  if (apiUrl) {
+    const res = await fetchWithRetry(apiUrl, { headers: { ...BROWSER_HEADERS, Accept: "application/json" } });
+    if (!res.ok) throw new Error(`Zendesk API returned ${res.status}`);
+    const data = await res.json() as { article?: { body?: string } };
+    if (!data.article?.body) throw new Error("Zendesk API returned no article body");
+    return data.article.body;
+  }
+
+  const res = await fetchWithRetry(url, { headers: BROWSER_HEADERS });
+  if (!res.ok) throw new Error(`Fetch returned ${res.status}`);
+  return res.text();
+}
+
+// Zendesk Help Center pages (e.g. Feit's stockist list) 403 non-browser clients, but the
+// same article is served as JSON by the public Help Center API
+export function zendeskArticleApiUrl(url: string): string | null {
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return null; }
+  const match = parsed.pathname.match(/^\/hc\/([a-z]{2}(?:-[a-z]{2})?)\/articles\/(\d+)/i);
+  if (!match) return null;
+  return `${parsed.origin}/api/v2/help_center/${match[1].toLowerCase()}/articles/${match[2]}.json`;
 }
 
 // Many brand sites sit behind Shopify/Cloudflare bot rules that reject non-browser user agents

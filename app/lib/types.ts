@@ -4,6 +4,7 @@ export interface Brand {
   slug: string;
   website_url: string | null;
   store_locator_url: string | null;
+  instagram_url: string | null;
   scrape_strategy: "html_static" | "stockist_api" | "manual";
   sustainability_notes: string | null;
   tags: string; // JSON array string
@@ -26,6 +27,8 @@ export interface Store {
   lat: number | null;
   lng: number | null;
   website_url: string | null;
+  instagram_url: string | null;
+  google_place_id: string | null;
   phone: string | null;
   hours: string | null; // JSON object string
   is_online_only: number;
@@ -39,7 +42,11 @@ export interface BrandStore {
   store_id: number;
   confirmed: number;
   source: string;
+  relationship: BrandStoreRelationship;
 }
+
+// 'own' marks a brand's own shop (e.g. a flagship) rather than an independent stockist.
+export type BrandStoreRelationship = "stockist" | "own";
 
 export interface ScrapeLog {
   id: number;
@@ -53,11 +60,11 @@ export interface ScrapeLog {
 }
 
 export interface StoreWithBrands extends Store {
-  brands: Brand[];
+  brands: (Brand & { relationship?: BrandStoreRelationship })[];
 }
 
 export interface BrandWithStores extends Brand {
-  stores: Store[];
+  stores: (Store & { relationship?: BrandStoreRelationship })[];
   parsedTags: string[];
 }
 

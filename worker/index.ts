@@ -1,4 +1,5 @@
-import { createRequestHandler } from "@remix-run/cloudflare";
+import { createRequestHandler } from "react-router";
+import { requireAdminForEnv } from "../app/lib/auth.server";
 // @ts-ignore
 import * as build from "../build/server/index.js";
 
@@ -6,6 +7,16 @@ const handler = createRequestHandler(build as any);
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    // Gate every /admin request (pages, .data fetches, actions) before Remix sees it.
+    // Routes also check, but this catches anything a route forgets.
+    if (isAdminPath(request.url)) {
+      try {
+        await requireAdminForEnv(request, env);
+      } catch (res) {
+        if (res instanceof Response) return res;
+        throw res;
+      }
+    }
     return handler(request, { cloudflare: { env, ctx } });
   },
 
@@ -16,9 +27,21 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+// Route matching is case-insensitive and percent-decoded, so compare the same way
+function isAdminPath(url: string): boolean {
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(url).pathname).toLowerCase();
+  } catch {
+    return true; // Malformed encoding: treat as admin so it must authenticate
+  }
+  return path === "/admin" || path.startsWith("/admin/") || path.startsWith("/admin.");
+}
+
 export interface Env {
   DB: D1Database;
   ANTHROPIC_API_KEY: string;
-  ADMIN_SECRET: string;
   ENVIRONMENT: string;
+  CF_ACCESS_TEAM_DOMAIN: string;
+  CF_ACCESS_AUD: string;
 }

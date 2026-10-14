@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS brands (
   slug        TEXT NOT NULL UNIQUE,
   website_url TEXT,
   store_locator_url TEXT,
+  instagram_url TEXT,
   -- Scrape strategy: 'html_static' | 'stockist_api' | 'manual'
   scrape_strategy TEXT NOT NULL DEFAULT 'manual',
   sustainability_notes TEXT,
@@ -42,6 +43,8 @@ CREATE TABLE IF NOT EXISTS stores (
   lat          REAL,
   lng          REAL,
   website_url  TEXT,
+  instagram_url TEXT,
+  google_place_id TEXT,
   phone        TEXT,
   hours        TEXT,              -- JSON object keyed by day
   is_online_only INTEGER NOT NULL DEFAULT 0,
@@ -63,6 +66,7 @@ CREATE TABLE IF NOT EXISTS brand_stores (
   store_id   INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   confirmed  INTEGER NOT NULL DEFAULT 1, -- 0 = scraped/unverified, 1 = confirmed
   source     TEXT DEFAULT 'manual',      -- 'manual' | 'scraped' | 'seed'
+  relationship TEXT NOT NULL DEFAULT 'stockist', -- 'stockist' | 'own' (brand's own shop)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(brand_id, store_id)
 );

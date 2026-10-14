@@ -1,7 +1,7 @@
-import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getBrandBySlug } from "~/lib/db.server";
+import { safeHttpUrl } from "~/lib/url";
 import { parseHours } from "~/lib/types";
 import StoreMap from "~/components/StoreMap";
 
@@ -12,7 +12,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 export async function loader({ params, context }: LoaderFunctionArgs) {
   const brand = await getBrandBySlug(context, params.slug!);
   if (!brand) throw new Response("Not Found", { status: 404 });
-  return json({ brand });
+  return { brand };
 }
 
 export default function BrandPage() {
@@ -33,9 +33,9 @@ export default function BrandPage() {
 
         <div style={{ display: "flex", alignItems: "flex-start", gap: "1rem", flexWrap: "wrap" }}>
           <h1>{brand.name}</h1>
-          {brand.website_url && (
+          {safeHttpUrl(brand.website_url) && (
             <a
-              href={brand.website_url}
+              href={safeHttpUrl(brand.website_url)!}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn--outline btn--small"
@@ -88,7 +88,12 @@ export default function BrandPage() {
                       className="store-row"
                     >
                       <div>
-                        <div className="store-row__name">{store.name}</div>
+                        <div className="store-row__name">
+                          {store.name}
+                          {store.relationship === "own" && (
+                            <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                          )}
+                        </div>
                         <div className="store-row__location">
                           {[store.city, store.state_region, store.country !== "US" ? store.country : null]
                             .filter(Boolean).join(", ")}
@@ -107,14 +112,19 @@ export default function BrandPage() {
 
         <div className="brand-detail__sidebar">
           <h3>Links</h3>
-          {brand.website_url && (
-            <a href={brand.website_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+          {safeHttpUrl(brand.website_url) && (
+            <a href={safeHttpUrl(brand.website_url)!} target="_blank" rel="noopener noreferrer" className="sidebar-link">
               Official site ↗
             </a>
           )}
-          {brand.store_locator_url && (
-            <a href={brand.store_locator_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+          {safeHttpUrl(brand.store_locator_url) && (
+            <a href={safeHttpUrl(brand.store_locator_url)!} target="_blank" rel="noopener noreferrer" className="sidebar-link">
               Store locator ↗
+            </a>
+          )}
+          {brand.instagram_url && (
+            <a href={brand.instagram_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+              Instagram ↗
             </a>
           )}
 
