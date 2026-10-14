@@ -1,8 +1,9 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
+import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
 
 // Prevent the scraper from running actual network/DB operations
 vi.mock('../../worker/scraper', async (importOriginal) => {
@@ -20,9 +21,23 @@ vi.mock('../../worker/scraper', async (importOriginal) => {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA = path.resolve(__dirname, '../../schema.sql');
 
+beforeEach(() => stubAccessCerts());
+afterEach(() => vi.unstubAllGlobals());
+
+// Admin routes need Access configured and a signed JWT on the request.
+function adminContext(db: D1Database) {
+  const ctx = makeContext(db) as any;
+  Object.assign(ctx.cloudflare.env, ACCESS_ENV);
+  return ctx;
+}
+
+async function adminRequest(url: string, init: RequestInit = {}) {
+  return new Request(url, { ...init, headers: { 'CF-Access-Jwt-Assertion': await signAccessJwt() } });
+}
+
 async function setup() {
   const db = makeD1(SCHEMA);
-  const ctx = makeContext(db);
+  const ctx = adminContext(db);
 
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy) VALUES ('A', 'a', '[]', 1, 'manual')`).run();
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy, store_locator_url) VALUES ('B', 'b', '[]', 1, 'html_static', 'https://b.example.com')`).run();
@@ -38,7 +53,7 @@ describe('admin dashboard loader', () => {
     const { ctx } = await setup();
     const { loader } = await import('~/routes/_admin.admin._index');
 
-    const req = new Request('http://localhost/admin');
+    const req = await adminRequest('http://localhost/admin');
     const res = await loader({ request: req, context: ctx, params: {} });
     const data = await (res as Response).json() as any;
 
@@ -51,10 +66,10 @@ describe('admin dashboard loader', () => {
 
   it('returns lastScrape=null when no logs exist', async () => {
     const db = makeD1(SCHEMA);
-    const ctx = makeContext(db);
+    const ctx = adminContext(db);
     const { loader } = await import('~/routes/_admin.admin._index');
 
-    const req = new Request('http://localhost/admin');
+    const req = await adminRequest('http://localhost/admin');
     const res = await loader({ request: req, context: ctx, params: {} });
     const data = await (res as Response).json() as any;
 
@@ -68,10 +83,7 @@ describe('admin scrape action', () => {
     const { ctx } = await setup();
     const { action } = await import('~/routes/admin.scrape.$id');
 
-    const req = new Request('http://localhost/admin/scrape/2', {
-      method: 'POST',
-      headers: { 'CF-Access-Jwt-Assertion': 'jwt' },
-    });
+    const req = await adminRequest('http://localhost/admin/scrape/2', { method: 'POST' });
     const res = await action({ request: req, context: ctx, params: { id: '2' } });
     const data = await (res as Response).json() as any;
 
@@ -82,10 +94,7 @@ describe('admin scrape action', () => {
     const { ctx } = await setup();
     const { action } = await import('~/routes/admin.scrape.$id');
 
-    const req = new Request('http://localhost/admin/scrape/999', {
-      method: 'POST',
-      headers: { 'CF-Access-Jwt-Assertion': 'jwt' },
-    });
+    const req = await adminRequest('http://localhost/admin/scrape/999', { method: 'POST' });
     await expect(action({ request: req, context: ctx, params: { id: '999' } }))
       .rejects.toMatchObject({ status: 404 });
   });
