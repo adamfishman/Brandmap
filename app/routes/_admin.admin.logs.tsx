@@ -25,7 +25,7 @@ export default function AdminLogsPage() {
           <table className="admin-table">
             <thead>
               <tr>
-                <th>Brand</th>
+                <th>Brand / Store</th>
                 <th>Status</th>
                 <th>Found</th>
                 <th>Added</th>
@@ -37,7 +37,11 @@ export default function AdminLogsPage() {
             <tbody>
               {(logs as any[]).map((log) => (
                 <tr key={log.id}>
-                  <td>{log.brand_name ?? <em style={{ color: "var(--slate)" }}>—</em>}</td>
+                  <td>
+                    {log.brand_name
+                      ?? (log.store_name && <>{log.store_name} <small style={{ color: "var(--slate)" }}>(store site)</small></>)
+                      ?? <em style={{ color: "var(--slate)" }}>—</em>}
+                  </td>
                   <td>
                     <span className={`status-badge status-badge--${log.status === "success" ? "active" : "inactive"}`}>
                       {log.status}
