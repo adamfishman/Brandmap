@@ -12,18 +12,18 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@remix-run/cloudflare": "^2.13.1",
-    "@remix-run/cloudflare-pages": "^2.13.1",
-    "@remix-run/react": "^2.13.1",
-    "isbot": "^5.1.36",
+    "@remix-run/cloudflare": "^2.17.5",
+    "@remix-run/cloudflare-pages": "^2.17.5",
+    "@remix-run/react": "^2.17.5",
+    "isbot": "^5.2.2",
     "leaflet": "^1.9.4",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
     "react-leaflet": "^4.2.1"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260317.1",
-    "@remix-run/dev": "^2.13.1",
+    "@cloudflare/workers-types": "^5.20261014.1",
+    "@remix-run/dev": "^2.17.5",
     "@types/better-sqlite3": "^7.6.0",
     "@types/leaflet": "^1.9.14",
     "@types/node": "^20.0.0",
@@ -33,11 +33,17 @@
     "typescript": "^5.1.6",
     "vite": "^6.0.0",
     "vitest": "^2.0.0",
-    "wrangler": "^4.76.0"
+    "wrangler": "^4.151.0"
   },
   "overrides": {
     "@remix-run/dev": {
       "wrangler": "$wrangler"
+    },
+    "@remix-run/cloudflare": {
+      "@cloudflare/workers-types": "$@cloudflare/workers-types"
+    },
+    "@remix-run/cloudflare-pages": {
+      "@cloudflare/workers-types": "$@cloudflare/workers-types"
     }
   }
 }
