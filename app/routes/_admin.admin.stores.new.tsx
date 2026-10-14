@@ -1,7 +1,9 @@
-import { redirect, Form, Link, useActionData } from "react-router";
+import { redirect, Form, Link, useActionData, useLoaderData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
-import type { ActionFunctionArgs, MetaFunction } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { createStore } from "~/lib/db.server";
+import { countryOptions, parseLocationForm } from "~/lib/geo.server";
+import CountrySelect from "~/components/CountrySelect";
 
 export const meta: MetaFunction = () => [{ title: "New Store — Admin" }];
 
@@ -10,6 +12,11 @@ function toSlug(name: string) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
+  return { countries: countryOptions() };
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {
@@ -22,6 +29,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
     return { error: "Name and slug are required." };
   }
 
+  const location = parseLocationForm(form);
+  if ("error" in location) return location;
+
   const lat = form.get("lat") ? Number(form.get("lat")) : undefined;
   const lng = form.get("lng") ? Number(form.get("lng")) : undefined;
 
@@ -30,8 +40,8 @@ export async function action({ request, context }: ActionFunctionArgs) {
     slug,
     address: String(form.get("address") || "") || undefined,
     city: String(form.get("city") || "") || undefined,
-    state_region: String(form.get("state_region") || "") || undefined,
-    country: String(form.get("country") || "US"),
+    state_region: location.state_region,
+    country: location.country,
     postal_code: String(form.get("postal_code") || "") || undefined,
     lat: !isNaN(lat as number) ? lat : undefined,
     lng: !isNaN(lng as number) ? lng : undefined,
@@ -46,6 +56,7 @@ export async function action({ request, context }: ActionFunctionArgs) {
 }
 
 export default function NewStorePage() {
+  const { countries } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
 
   return (
@@ -85,13 +96,14 @@ export default function NewStorePage() {
           <div className="form-field">
             <label htmlFor="state_region">State / Region</label>
             <input id="state_region" name="state_region" type="text" className="input" />
+            <small style={{ color: "var(--slate)" }}>Name or ISO 3166-2 code, e.g. NY, Tokyo, Bavaria</small>
           </div>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
           <div className="form-field">
             <label htmlFor="country">Country</label>
-            <input id="country" name="country" type="text" className="input" defaultValue="US" />
+            <CountrySelect options={countries} defaultValue="US" />
           </div>
           <div className="form-field">
             <label htmlFor="postal_code">Postal Code</label>

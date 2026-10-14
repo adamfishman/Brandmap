@@ -120,7 +120,7 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                 <div className="map-popup">
                   <strong className="map-popup__name">{store.name}</strong>
                   <div className="map-popup__location">
-                    {[store.city, store.state_region, store.country].filter(Boolean).join(", ")}
+                    {[store.city, store.region_label ?? store.state_region, store.country_label ?? store.country].filter(Boolean).join(", ")}
                   </div>
                   {store.address && (
                     <div className="map-popup__address">{store.address}</div>

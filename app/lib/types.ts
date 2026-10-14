@@ -21,8 +21,8 @@ export interface Store {
   slug: string;
   address: string | null;
   city: string | null;
-  state_region: string | null;
-  country: string;
+  state_region: string | null; // ISO 3166-2 subdivision code without the country prefix ("NY", "13")
+  country: string; // ISO 3166-1 alpha-2
   postal_code: string | null;
   lat: number | null;
   lng: number | null;
@@ -35,6 +35,9 @@ export interface Store {
   active: number;
   created_at: string;
   updated_at: string;
+  // Display labels added by the db layer (see withGeoLabels); not columns
+  country_label?: string;
+  region_label?: string | null;
 }
 
 export interface BrandStore {

@@ -1,6 +1,7 @@
 import type { AppLoadContext } from "react-router";
 import type { Brand, BrandStoreRelationship, BrandWithStores, Store, StoreWithBrands } from "./types";
 import { parseTags } from "./types";
+import { findRegionsByName, withGeoLabels } from "./geo.server";
 
 function getDB(context: AppLoadContext) {
   return (context.cloudflare as any).env.DB as D1Database;
@@ -38,7 +39,7 @@ export async function getBrandBySlug(context: AppLoadContext, slug: string): Pro
 
   return {
     ...brand,
-    stores: stores.results,
+    stores: stores.results.map(withGeoLabels),
     parsedTags: parseTags(brand.tags),
   };
 }
@@ -108,7 +109,7 @@ export async function getAllStores(context: AppLoadContext): Promise<StoreWithBr
     `SELECT * FROM stores WHERE active = 1 ORDER BY country, state_region, city`
   ).all<Store>();
 
-  return stores.results.map(s => ({ ...s, brands: [] }));
+  return stores.results.map(s => ({ ...withGeoLabels(s), brands: [] }));
 }
 
 export async function getStoreBySlug(context: AppLoadContext, slug: string): Promise<StoreWithBrands | null> {
@@ -125,7 +126,7 @@ export async function getStoreBySlug(context: AppLoadContext, slug: string): Pro
     ORDER BY bs.relationship = 'own' DESC, b.name
   `).bind(store.id).all<Brand & { relationship: BrandStoreRelationship }>();
 
-  return { ...store, brands: brands.results };
+  return { ...withGeoLabels(store), brands: brands.results };
 }
 
 export async function getStoresNearCity(
@@ -136,14 +137,19 @@ export async function getStoresNearCity(
   // Geocode city via simple lookup, then filter by bounding box
   // For now return all stores in matching city/state (simple version)
   const db = getDB(context);
+  // Regions are stored as ISO codes ("13"), so also match region names ("Tokyo")
+  const regions = findRegionsByName(city);
+  const regionClause = regions.length
+    ? ` OR (s.country || '-' || s.state_region) IN (${regions.map(() => "?").join(", ")})`
+    : "";
   const stores = await db.prepare(`
     SELECT s.* FROM stores s
     WHERE s.active = 1
-      AND (lower(s.city) LIKE lower(?) OR lower(s.state_region) LIKE lower(?))
+      AND (lower(s.city) LIKE lower(?) OR lower(s.state_region) LIKE lower(?)${regionClause})
     ORDER BY s.city
-  `).bind(`%${city}%`, `%${city}%`).all<Store>();
+  `).bind(`%${city}%`, `%${city}%`, ...regions).all<Store>();
 
-  return stores.results.map(s => ({ ...s, brands: [] }));
+  return stores.results.map(s => ({ ...withGeoLabels(s), brands: [] }));
 }
 
 export async function getStoreById(context: AppLoadContext, id: number): Promise<Store | null> {
@@ -279,7 +285,7 @@ export async function getLinkedStoresForBrand(
     db.prepare(`SELECT COUNT(*) AS n FROM brand_stores WHERE brand_id = ?`)
       .bind(brandId).first<{ n: number }>(),
   ]);
-  return { stores: result.results, total: count?.n ?? 0 };
+  return { stores: result.results.map(withGeoLabels), total: count?.n ?? 0 };
 }
 
 // Active stores matching name or city that are not yet linked to the brand.
@@ -301,7 +307,7 @@ export async function searchStoresToLink(
     ORDER BY name
     LIMIT ?
   `).bind(like, like, brandId, limit).all<Store>();
-  return result.results;
+  return result.results.map(withGeoLabels);
 }
 
 export async function linkBrandStore(
@@ -365,7 +371,7 @@ export async function getAllStoresWithBrands(context: AppLoadContext): Promise<S
   }
 
   return stores.results.map(s => ({
-    ...s,
+    ...withGeoLabels(s),
     brands: brandsByStore.get(s.id) ?? [],
   }));
 }

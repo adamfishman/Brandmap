@@ -20,6 +20,18 @@ async function setup() {
 }
 
 describe('travel loader', () => {
+  it('matches region names against stored ISO codes', async () => {
+    const { db, ctx } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, active) VALUES (3, 'Kichijoji Shop', 'kichijoji-shop', 'Musashino', '13', 'JP', 1)`).run();
+    const { loader } = await import('~/routes/_public.travel');
+
+    const req = new Request('http://localhost/travel?city=Tokyo');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    expect(data.stores.map((s: any) => s.slug)).toEqual(['kichijoji-shop']);
+    expect(data.stores[0].region_label).toBe('Tokyo');
+  });
+
   it('returns empty stores and city="" when no ?city param', async () => {
     const { ctx } = await setup();
     const { loader } = await import('~/routes/_public.travel');

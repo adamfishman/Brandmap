@@ -71,7 +71,7 @@ export default function TravelPage() {
                     <div className="store-row__name">{store.name}</div>
                     <div className="store-row__location">
                       {store.address && `${store.address}, `}
-                      {[store.city, store.state_region].filter(Boolean).join(", ")}
+                      {[store.city, store.region_label ?? store.state_region].filter(Boolean).join(", ")}
                     </div>
                   </div>
                   <div className="store-row__brands">

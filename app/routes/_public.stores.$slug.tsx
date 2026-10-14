@@ -47,12 +47,12 @@ export default function StoreDetailPage() {
         >
           {store.address && <div>{store.address}</div>}
           <div>
-            {[store.city, store.state_region, store.postal_code]
+            {[store.city, store.region_label ?? store.state_region, store.postal_code]
               .filter(Boolean)
               .join(", ")}
           </div>
           {store.country && store.country !== "US" && (
-            <div>{store.country}</div>
+            <div>{store.country_label ?? store.country}</div>
           )}
         </div>
 

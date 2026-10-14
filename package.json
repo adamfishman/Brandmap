@@ -14,6 +14,7 @@
   "dependencies": {
     "@react-router/cloudflare": "^7.18.4",
     "isbot": "^5.2.2",
+    "iso-3166": "^4.4.0",
     "leaflet": "^1.9.4",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",

@@ -2,6 +2,8 @@ import { redirect, Form, Link, useLoaderData, useActionData } from "react-router
 import { requireAdmin } from "~/lib/auth.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoreById, updateStore, deleteStore } from "~/lib/db.server";
+import { countryOptions, normalizeCountry, parseLocationForm, withGeoLabels } from "~/lib/geo.server";
+import CountrySelect from "~/components/CountrySelect";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `Edit ${data.store.name} — Admin` : "Edit Store — Admin" },
@@ -11,7 +13,11 @@ export async function loader({ params, context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
   const store = await getStoreById(context, Number(params.id));
   if (!store) throw new Response("Not Found", { status: 404 });
-  return { store };
+  return {
+    store: withGeoLabels(store),
+    countries: countryOptions(),
+    country: normalizeCountry(store.country) ?? store.country,
+  };
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
@@ -25,6 +31,9 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     return redirect("/admin/stores");
   }
 
+  const location = parseLocationForm(form);
+  if ("error" in location) return location;
+
   const lat = form.get("lat") ? Number(form.get("lat")) : null;
   const lng = form.get("lng") ? Number(form.get("lng")) : null;
 
@@ -32,8 +41,8 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     name: String(form.get("name")),
     address: String(form.get("address") || "") || undefined,
     city: String(form.get("city") || "") || undefined,
-    state_region: String(form.get("state_region") || "") || undefined,
-    country: String(form.get("country") || "US"),
+    state_region: location.state_region,
+    country: location.country,
     postal_code: String(form.get("postal_code") || "") || undefined,
     lat: lat !== null && !isNaN(lat) ? lat : null,
     lng: lng !== null && !isNaN(lng) ? lng : null,
@@ -49,7 +58,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
 }
 
 export default function EditStorePage() {
-  const { store } = useLoaderData<typeof loader>();
+  const { store, countries, country } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
 
   return (
@@ -63,6 +72,9 @@ export default function EditStorePage() {
 
       {"ok" in (actionData ?? {}) && (
         <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>Saved.</p>
+      )}
+      {actionData && "error" in actionData && (
+        <p style={{ color: "var(--rust)", marginBottom: "1rem" }}>{actionData.error}</p>
       )}
 
       <Form method="post" className="admin-form">
@@ -84,13 +96,16 @@ export default function EditStorePage() {
           <div className="form-field">
             <label htmlFor="state_region">State / Region</label>
             <input id="state_region" name="state_region" type="text" className="input" defaultValue={store.state_region ?? ""} />
+            {store.region_label && store.region_label !== store.state_region
+              ? <small style={{ color: "var(--slate)" }}>{store.region_label}</small>
+              : <small style={{ color: "var(--slate)" }}>Name or ISO 3166-2 code, e.g. NY, Tokyo, Bavaria</small>}
           </div>
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
           <div className="form-field">
             <label htmlFor="country">Country</label>
-            <input id="country" name="country" type="text" className="input" defaultValue={store.country} />
+            <CountrySelect options={countries} defaultValue={country} />
           </div>
           <div className="form-field">
             <label htmlFor="postal_code">Postal Code</label>

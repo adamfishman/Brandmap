@@ -8,6 +8,7 @@ import {
   isAdminStoreSort,
 } from "~/lib/db.server";
 import type { AdminStoreSort } from "~/lib/db.server";
+import { countryName } from "~/lib/geo.server";
 
 export const meta: MetaFunction = () => [{ title: "Stores — Admin" }];
 
@@ -25,7 +26,12 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
     getStoreCountries(context),
   ]);
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_STORES_PAGE_SIZE));
-  return { stores, total, page, pageCount, sort: sort ?? null, dir, country: country ?? "", countries };
+  return {
+    stores, total, page, pageCount, sort: sort ?? null, dir, country: country ?? "",
+    countries: countries
+      .map((code) => ({ code, name: countryName(code) }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  };
 }
 
 const COLUMNS: { key: AdminStoreSort; label: string }[] = [
@@ -73,7 +79,7 @@ export default function AdminStoresIndex() {
         <select id="country" name="country" className="input" defaultValue={country} key={country} style={{ width: "auto" }}>
           <option value="">All countries</option>
           {countries.map((c) => (
-            <option key={c} value={c}>{c}</option>
+            <option key={c.code} value={c.code}>{c.name}</option>
           ))}
         </select>
         <noscript><button type="submit" className="btn">Filter</button></noscript>

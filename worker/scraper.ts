@@ -8,6 +8,7 @@
 
 import type { Env } from "./index";
 import { safeHttpUrl } from "../app/lib/url";
+import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
 
 interface Brand {
   id: number;
@@ -53,6 +54,7 @@ export async function scrapeBrand(brand: Brand, env: Env): Promise<void> {
   const startTime = Date.now();
   let storesFound = 0;
   let storesAdded = 0;
+  const unresolved = new Set<string>();
 
   try {
     if (!brand.store_locator_url) {
@@ -71,6 +73,9 @@ export async function scrapeBrand(brand: Brand, env: Env): Promise<void> {
     storesFound = stores.length;
 
     for (const store of stores) {
+      const loc = normalizeLocation(store);
+      if (loc.unresolved.country) unresolved.add(`country "${loc.unresolved.country}"`);
+      if (loc.unresolved.state_region) unresolved.add(`region "${loc.country}/${loc.unresolved.state_region}"`);
       const added = await upsertStore(env, brand.id, store);
       if (added) storesAdded++;
     }
@@ -79,8 +84,11 @@ export async function scrapeBrand(brand: Brand, env: Env): Promise<void> {
       `UPDATE brands SET last_scraped_at = datetime('now') WHERE id = ?`
     ).bind(brand.id).run();
 
+    const unresolvedNote = unresolved.size
+      ? `; unrecognized ${[...unresolved].slice(0, 10).join(", ")}${unresolved.size > 10 ? ", …" : ""}`
+      : "";
     await logScrape(env, brand.id, "success", storesFound, storesAdded,
-      `Completed in ${Date.now() - startTime}ms`);
+      `Completed in ${Date.now() - startTime}ms${unresolvedNote}`);
 
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -150,7 +158,7 @@ The following is text content from the stockist page for the brand "${brand.name
 Extract ALL store/retailer locations mentioned. For each, return:
 - name (store name)
 - city
-- state_region (state abbreviation for US, province for Canada, region for others)
+- state_region (state/province/territory abbreviation for US, Canada and Australia; the English name of the state, prefecture or region for others, e.g. "Tokyo", "Bavaria")
 - country (2-letter ISO code, default "US")
 - website_url (if mentioned)
 
@@ -208,7 +216,10 @@ export function parseStoreArray(text: string): ScrapedStore[] {
 // ─────────────────────────────────────────────────────────────
 // UPSERT store + brand_store link
 // ─────────────────────────────────────────────────────────────
-export async function upsertStore(env: Env, brandId: number, store: ScrapedStore): Promise<boolean> {
+export async function upsertStore(env: Env, brandId: number, scraped: ScrapedStore): Promise<boolean> {
+  // Sources disagree on "US" vs "United States", "Tokyo" vs "13"; store ISO codes
+  const { country, state_region } = normalizeLocation(scraped);
+  const store = { ...scraped, country, state_region: state_region ?? undefined };
   const slug = slugify(`${store.name}-${store.city ?? ""}`);
 
   const existing = await findExistingStore(env, store, slug);
@@ -223,7 +234,7 @@ export async function upsertStore(env: Env, brandId: number, store: ScrapedStore
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       store.name, slug, store.address ?? null, store.city ?? null,
-      store.state_region ?? null, store.country ?? "US", store.postal_code ?? null,
+      store.state_region ?? null, store.country, store.postal_code ?? null,
       store.lat ?? null, store.lng ?? null, safeHttpUrl(store.website_url), store.phone ?? null
     ).run();
 
@@ -258,7 +269,8 @@ async function findExistingStore(
   const matches = results.filter((s) => {
     if (slugify(s.name) !== nameSlug) return false;
     const sCity = (s.city ?? "").trim().toLowerCase();
-    const sCountry = (s.country ?? "").trim().toLowerCase();
+    // Rows written before normalization may still hold names ("United States")
+    const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toLowerCase();
     if (city && sCity && city !== sCity) return false;
     if (country && sCountry && country !== sCountry) return false;
     return true;

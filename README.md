@@ -131,3 +131,7 @@ Stores don't appear on a brand's map until they exist in `brand_stores`. If you 
 - The scraper hasn't run yet — trigger it manually (see above)
 - The `store_locator_url` is missing or incorrect
 - The page requires JavaScript to render (Claude only receives static HTML)
+
+### Locations
+
+`stores.country` is an ISO 3166-1 alpha-2 code (`US`, `JP`) and `stores.state_region` is an ISO 3166-2 subdivision code without the country prefix (`NY` for US-NY, `13` for Tokyo, `IDF` for Île-de-France). `app/lib/geo.server.ts` maps names and variants ("United States", "Tokyo", "Bavaria") to these codes. The scraper and the admin forms both run values through it, and pages show English labels. To clean up existing rows, `scripts/geo-cleanup.ts` turns an export of the stores table into a reviewable migration, plus a report of likely duplicate stores; see the header of that file.
