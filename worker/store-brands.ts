@@ -3,7 +3,8 @@
  *   1. Shopify stores expose /products.json; each product's `vendor` is the brand.
  *   2. Otherwise fetch the homepage, follow a "brands"/"designers" link, and have
  *      Claude list the brand names on that page.
- * Known brands are linked as unconfirmed; unknown ones are created as pending brands.
+ * Known brands are linked as unconfirmed; unknown ones are created as pending brands,
+ * which brand-enrich.ts fills in and then publishes or rejects.
  */
 
 import type { Env } from "./index";
@@ -190,14 +191,15 @@ export function brandKey(name: string): string {
 }
 
 export function cleanBrandNames(names: string[], storeName: string): string[] {
-  const storeKey = brandKey(storeName);
+  // Compare without separators so "F E R A" still matches the store "FERA"
+  const storeKey = brandKey(storeName).replace(/-/g, "");
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of names) {
     const name = raw.replace(/\s+/g, " ").trim();
     const key = brandKey(name);
     if (name.length < 2 || name.length > 60 || !key) continue;
-    if (JUNK_NAMES.has(key) || key === storeKey || seen.has(key)) continue;
+    if (JUNK_NAMES.has(key) || key.replace(/-/g, "") === storeKey || seen.has(key)) continue;
     seen.add(key);
     out.push(name);
     if (out.length >= MAX_BRANDS_PER_STORE) break;
@@ -236,8 +238,7 @@ async function linkBrandsToStore(
       newBrands++;
     }
 
-    if (brand.review_status === "rejected") continue;
-
+    // Rejected brands are still linked (they're hidden anyway) so "Publish anyway" restores them
     const link = await env.DB.prepare(
       `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 0, 'store_site')`
     ).bind(brand.id, storeId).run();

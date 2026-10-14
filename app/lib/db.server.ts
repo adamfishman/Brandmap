@@ -56,8 +56,13 @@ export async function deleteBrand(context: AppLoadContext, id: number): Promise<
 
 export async function setBrandActive(context: AppLoadContext, id: number, active: boolean): Promise<void> {
   const db = getDB(context);
-  await db.prepare(`UPDATE brands SET active = ?, updated_at = datetime('now') WHERE id = ?`)
-    .bind(active ? 1 : 0, id).run();
+  // Activating an auto-rejected brand overrides the rejection
+  await db.prepare(`
+    UPDATE brands SET active = ?,
+      review_status = CASE WHEN ? = 1 THEN NULL ELSE review_status END,
+      updated_at = datetime('now')
+    WHERE id = ?
+  `).bind(active ? 1 : 0, active ? 1 : 0, id).run();
 }
 
 export async function getAllBrandsAdmin(context: AppLoadContext): Promise<Brand[]> {
@@ -92,12 +97,13 @@ export async function updateBrand(context: AppLoadContext, id: number, data: Par
       name = ?, website_url = ?, store_locator_url = ?, instagram_url = ?,
       scrape_strategy = ?, sustainability_notes = ?,
       tags = ?, active = ?, include_in_global = ?,
+      review_status = CASE WHEN ? = 1 THEN NULL ELSE review_status END,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
     data.name, data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual", data.sustainability_notes ?? null,
-    data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, id
+    data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, data.active ?? 1, id
   ).run();
 }
 
@@ -398,39 +404,34 @@ export async function getRecentScrapeLogs(context: AppLoadContext, limit = 50) {
 
 // ── Review queue (store-site discovery) ──────────────────────
 
-export async function getPendingBrands(context: AppLoadContext, limit = 300) {
+// Discovered brands that enrichment rejected (not a brand, or not a fit), newest first
+export async function getRejectedBrands(context: AppLoadContext, limit = 300) {
   const db = getDB(context);
   const result = await db.prepare(`
-    SELECT b.id, b.name, b.slug, COUNT(bs.store_id) AS store_count,
+    SELECT b.id, b.name, b.slug, b.website_url, b.review_note, COUNT(bs.store_id) AS store_count,
            (SELECT GROUP_CONCAT(name, ', ') FROM (
               SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
               WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names
     FROM brands b
     LEFT JOIN brand_stores bs ON bs.brand_id = b.id
-    WHERE b.review_status = 'pending'
+    WHERE b.review_status = 'rejected'
     GROUP BY b.id
-    ORDER BY store_count DESC, b.name COLLATE NOCASE
+    ORDER BY b.enriched_at DESC, b.name COLLATE NOCASE
     LIMIT ?
-  `).bind(limit).all<{ id: number; name: string; slug: string; store_count: number; store_names: string | null }>();
+  `).bind(limit).all<{
+    id: number; name: string; slug: string; website_url: string | null; review_note: string | null;
+    store_count: number; store_names: string | null;
+  }>();
   return result.results;
 }
 
-export async function reviewBrand(context: AppLoadContext, id: number, decision: "approve" | "reject"): Promise<void> {
+// Overrides an auto-rejection: the brand goes live with the links scrapes kept for it
+export async function publishRejectedBrand(context: AppLoadContext, id: number): Promise<void> {
   const db = getDB(context);
-  if (decision === "approve") {
-    await db.prepare(`
-      UPDATE brands SET active = 1, review_status = NULL, updated_at = datetime('now')
-      WHERE id = ? AND review_status = 'pending'
-    `).bind(id).run();
-    return;
-  }
-  const res = await db.prepare(`
-    UPDATE brands SET active = 0, review_status = 'rejected', updated_at = datetime('now')
-    WHERE id = ? AND review_status = 'pending'
+  await db.prepare(`
+    UPDATE brands SET active = 1, include_in_global = 1, review_status = NULL, updated_at = datetime('now')
+    WHERE id = ? AND review_status = 'rejected'
   `).bind(id).run();
-  if ((res.meta.changes ?? 0) > 0) {
-    await db.prepare(`DELETE FROM brand_stores WHERE brand_id = ? AND source = 'store_site'`).bind(id).run();
-  }
 }
 
 export async function getWebsiteSuggestions(context: AppLoadContext, limit = 300) {

@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS brands (
   last_scraped_at TEXT,
   -- 'pending' = discovered on a store site, awaiting review; 'rejected'; NULL = curated
   review_status TEXT,
+  review_note TEXT,           -- why enrichment published or rejected a discovered brand
+  enriched_at TEXT,           -- last web-search fill-in of missing fields (worker/brand-enrich.ts)
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );

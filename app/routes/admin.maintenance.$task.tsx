@@ -8,6 +8,7 @@ const LIMITS: Record<MaintenanceTask, BatchLimits> = {
   geocode: { maxItems: 15, maxMs: 20_000 },
   websites: { maxItems: 3, maxMs: 20_000 },
   store_brands: { maxItems: 3, maxMs: 20_000 },
+  enrich_brands: { maxItems: 3, maxMs: 20_000 },
 };
 
 export async function action({ params, request, context }: ActionFunctionArgs) {

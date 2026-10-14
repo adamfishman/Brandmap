@@ -14,6 +14,7 @@ import {
 } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
 import { scrapeBrand } from "../../worker/scraper";
+import { enrichBrand } from "../../worker/brand-enrich";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `Edit ${data.brand.name} — Admin` : "Edit Brand — Admin" },
@@ -80,6 +81,18 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     return { scraped: true };
   }
 
+  if (_action === "enrich") {
+    const brand = await getBrandById(context, id);
+    if (!brand) throw new Response("Not Found", { status: 404 });
+    try {
+      const r = await enrichBrand(brand, (context.cloudflare as any).env);
+      if (r.outcome === "merged") return redirect("/admin/brands");
+      return { enriched: `${r.outcome}: ${r.detail}` };
+    } catch (err) {
+      return { enriched: `failed: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
   // Update
   const tagsRaw = String(form.get("tags") ?? "");
   const tags = JSON.stringify(
@@ -122,6 +135,11 @@ export default function EditBrandPage() {
 
       {"ok" in (actionData ?? {}) && (
         <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>Saved.</p>
+      )}
+      {brand.review_note && (
+        <p style={{ fontSize: "0.85rem", color: brand.review_status === "rejected" ? "var(--rust)" : "var(--slate)", marginBottom: "1rem" }}>
+          {brand.review_status === "rejected" ? "Auto-rejected" : "Found on a store site"}: {brand.review_note}
+        </p>
       )}
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3rem", alignItems: "start" }}>
@@ -185,6 +203,19 @@ export default function EditBrandPage() {
             <button type="submit" className="btn">Save Changes</button>
           </div>
         </Form>
+
+        <div style={{ marginTop: "1rem" }}>
+          <Form method="post">
+            <input type="hidden" name="_action" value="enrich" />
+            <button type="submit" className="btn btn--outline btn--small">Fill in from web</button>
+          </Form>
+          <small style={{ color: "var(--slate)", display: "block", marginTop: "0.25rem" }}>
+            Searches for the website, Instagram, store locator, description and tags. Only empty fields are filled.
+          </small>
+          {actionData && "enriched" in actionData && (
+            <p style={{ marginTop: "0.5rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>{actionData.enriched}</p>
+          )}
+        </div>
 
         {brand.scrape_strategy !== "manual" && (
           <div style={{ marginTop: "1rem" }}>

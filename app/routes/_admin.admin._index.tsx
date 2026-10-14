@@ -16,29 +16,29 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const db = (context.cloudflare as any).env.DB as D1Database;
 
   const env = { DB: db };
-  const [brandsRow, storesRow, logsRow, scrapable, mapped, review, geocode, websites, storeBrands] = await Promise.all([
+  const [brandsRow, storesRow, logsRow, scrapable, mapped, review, geocode, websites, storeBrands, enrich] = await Promise.all([
     db.prepare(`SELECT COUNT(*) as count FROM brands WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT ran_at, status FROM scrape_logs ORDER BY ran_at DESC LIMIT 1`).first<{ ran_at: string; status: string }>(),
     getScrapableBrands(env),
     db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1 AND lat IS NOT NULL AND lng IS NOT NULL`).first<{ count: number }>(),
-    db.prepare(`
-      SELECT (SELECT COUNT(*) FROM brands WHERE review_status = 'pending') AS brands,
-             (SELECT COUNT(*) FROM stores WHERE active = 1 AND suggested_website_url IS NOT NULL) AS websites
-    `).first<{ brands: number; websites: number }>(),
+    db.prepare(
+      `SELECT COUNT(*) AS websites FROM stores WHERE active = 1 AND suggested_website_url IS NOT NULL`
+    ).first<{ websites: number }>(),
     countPending(env, "geocode"),
     countPending(env, "websites"),
     countPending(env, "store_brands"),
+    countPending(env, "enrich_brands"),
   ]);
 
   return {
     brandCount: brandsRow?.count ?? 0,
     storeCount: storesRow?.count ?? 0,
     mappedCount: mapped?.count ?? 0,
-    reviewCount: (review?.brands ?? 0) + (review?.websites ?? 0),
+    reviewCount: review?.websites ?? 0,
     lastScrape: logsRow ?? null,
     scrapableBrands: scrapable.map((b) => ({ id: b.id, name: b.name })),
-    pending: { geocode, websites, store_brands: storeBrands } as Record<MaintenanceTask, number>,
+    pending: { geocode, websites, store_brands: storeBrands, enrich_brands: enrich } as Record<MaintenanceTask, number>,
   };
 }
 
@@ -46,6 +46,7 @@ const MAINTENANCE: { task: MaintenanceTask; label: string; help: string }[] = [
   { task: "geocode", label: "Geocode stores", help: "stores without map coordinates (OpenStreetMap, ~1/sec)" },
   { task: "websites", label: "Find websites", help: "stores without a website (web search; results go to Review)" },
   { task: "store_brands", label: "Scrape store sites", help: "store websites not scraped for brands in 30 days" },
+  { task: "enrich_brands", label: "Enrich brands", help: "brands to fill in by web search (new ones publish or get rejected for fit)" },
 ];
 
 export default function AdminDashboard() {
@@ -192,7 +193,7 @@ function MaintenanceRunner({ task, label, help, initialPending }: {
         <ul style={{ marginTop: "0.5rem", listStyle: "none", padding: 0, fontFamily: "var(--font-mono)", fontSize: "0.75rem", maxHeight: 200, overflowY: "auto" }}>
           {log.map((item, i) => (
             <li key={`${item.id}-${i}`} style={{ color: item.ok ? "var(--sage)" : "var(--rust)" }}>
-              <Link to={`/admin/stores/${item.id}`}>{item.name}</Link>: {item.detail}
+              <Link to={`/admin/${item.kind}/${item.id}`}>{item.name}</Link>: {item.detail}
             </li>
           ))}
         </ul>
