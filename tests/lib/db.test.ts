@@ -8,6 +8,7 @@ import {
   getBrandBySlug,
   getBrandById,
   getAllBrandsAdmin,
+  setBrandActive,
   createBrand,
   updateBrand,
   deleteBrand,
@@ -20,6 +21,8 @@ import {
   updateStore,
   deleteStore,
   linkBrandStore,
+  getLinkedStoresForBrand,
+  searchStoresToLink,
   unlinkBrandStore,
   getRecentScrapeLogs,
 } from '~/lib/db.server';
@@ -201,6 +204,27 @@ describe('updateBrand', () => {
   });
 });
 
+describe('setBrandActive', () => {
+  it('toggles active without touching other fields', async () => {
+    const { ctx } = fresh();
+    const id = await createBrand(ctx, {
+      name: 'Keep', slug: 'keep', scrape_strategy: 'html_static',
+      website_url: 'https://keep.example', tags: '["denim"]',
+    });
+    await setBrandActive(ctx, id, false);
+    let brand = await getBrandById(ctx, id);
+    expect(brand?.active).toBe(0);
+    expect(brand?.name).toBe('Keep');
+    expect(brand?.scrape_strategy).toBe('html_static');
+    expect(brand?.website_url).toBe('https://keep.example');
+    expect(brand?.tags).toBe('["denim"]');
+
+    await setBrandActive(ctx, id, true);
+    brand = await getBrandById(ctx, id);
+    expect(brand?.active).toBe(1);
+  });
+});
+
 describe('deleteBrand', () => {
   it('soft-deletes (sets active=0, does not hard-delete)', async () => {
     const { db, ctx } = fresh();
@@ -285,8 +309,55 @@ describe('getAllStoresAdmin', () => {
     await insertStore(db, { id: 1, slug: 's1', active: 1 });
     await insertStore(db, { id: 2, slug: 's2', active: 0 });
 
-    const stores = await getAllStoresAdmin(ctx);
+    const { stores, total } = await getAllStoresAdmin(ctx);
     expect(stores).toHaveLength(2);
+    expect(total).toBe(2);
+  });
+
+  it('pages results and reports the full total', async () => {
+    const { db, ctx } = fresh();
+    for (let i = 1; i <= 5; i++) await insertStore(db, { id: i, slug: `s${i}` });
+
+    const p1 = await getAllStoresAdmin(ctx, 1, 2);
+    const p3 = await getAllStoresAdmin(ctx, 3, 2);
+    expect(p1.stores).toHaveLength(2);
+    expect(p3.stores).toHaveLength(1);
+    expect(p1.total).toBe(5);
+  });
+});
+
+describe('getLinkedStoresForBrand', () => {
+  it('pages only the brand\'s linked stores and reports the total', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    for (let i = 1; i <= 5; i++) await insertStore(db, { id: i, slug: `s${i}` });
+    for (const sid of [1, 2, 3]) await linkBrandStore(ctx, 1, sid);
+
+    const p1 = await getLinkedStoresForBrand(ctx, 1, 1, 2);
+    const p2 = await getLinkedStoresForBrand(ctx, 1, 2, 2);
+    expect(p1.stores).toHaveLength(2);
+    expect(p2.stores).toHaveLength(1);
+    expect(p1.total).toBe(3);
+  });
+});
+
+describe('searchStoresToLink', () => {
+  it('matches name or city, skipping linked and inactive stores', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    await insertStore(db, { id: 1, slug: 's1', city: 'Portland' });
+    await insertStore(db, { id: 2, slug: 's2', city: 'Portland' });
+    await insertStore(db, { id: 3, slug: 's3', city: 'Portland', active: 0 });
+    await insertStore(db, { id: 4, slug: 's4', city: 'Seattle' });
+    await linkBrandStore(ctx, 1, 1);
+
+    const matches = await searchStoresToLink(ctx, 1, 'portland');
+    expect(matches.map((s) => s.id)).toEqual([2]);
+  });
+
+  it('returns nothing for a blank query', async () => {
+    const { ctx } = fresh();
+    expect(await searchStoresToLink(ctx, 1, '  ')).toEqual([]);
   });
 });
 
