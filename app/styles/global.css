@@ -952,6 +952,8 @@ code, .mono {
 .map-popup__name { display: block; font-weight: 600; margin-bottom: 0.2rem; font-size: 0.9rem; }
 .map-popup__location { font-size: 0.8rem; color: var(--slate); }
 .map-popup__address { font-size: 0.75rem; color: var(--slate); margin-top: 0.15rem; }
+.map-popup__approx { font-size: 0.7rem; color: var(--slate); font-style: italic; margin-top: 0.15rem; }
+.map-explorer__approx-note { color: var(--slate); }
 .map-popup__brands {
   display: flex;
   flex-wrap: wrap;

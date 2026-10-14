@@ -20,12 +20,15 @@ CREATE TABLE IF NOT EXISTS brands (
   active      INTEGER NOT NULL DEFAULT 1,
   include_in_global INTEGER NOT NULL DEFAULT 1,
   last_scraped_at TEXT,
+  -- 'pending' = discovered on a store site, awaiting review; 'rejected'; NULL = curated
+  review_status TEXT,
   created_at  TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_brands_slug ON brands(slug);
 CREATE INDEX IF NOT EXISTS idx_brands_active ON brands(active);
+CREATE INDEX IF NOT EXISTS idx_brands_review_status ON brands(review_status);
 
 -- ─────────────────────────────────────────
 -- STORES
@@ -48,6 +51,11 @@ CREATE TABLE IF NOT EXISTS stores (
   hours        TEXT,              -- JSON object keyed by day
   is_online_only INTEGER NOT NULL DEFAULT 0,
   active       INTEGER NOT NULL DEFAULT 1,
+  geocode_status TEXT,            -- 'exact' | 'approx' | 'manual' | 'failed'; NULL = not tried
+  geocoded_at  TEXT,
+  brands_scraped_at TEXT,         -- last scrape of the store's own site for brands
+  suggested_website_url TEXT,     -- found by web search, awaiting admin review
+  website_searched_at TEXT,
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -64,7 +72,7 @@ CREATE TABLE IF NOT EXISTS brand_stores (
   brand_id   INTEGER NOT NULL REFERENCES brands(id) ON DELETE CASCADE,
   store_id   INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   confirmed  INTEGER NOT NULL DEFAULT 1, -- 0 = scraped/unverified, 1 = confirmed
-  source     TEXT DEFAULT 'manual',      -- 'manual' | 'scraped' | 'seed'
+  source     TEXT DEFAULT 'manual',      -- 'manual' | 'scraped' | 'seed' | 'store_site'
   relationship TEXT NOT NULL DEFAULT 'stockist', -- 'stockist' | 'own' (brand's own shop)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(brand_id, store_id)
@@ -79,6 +87,7 @@ CREATE INDEX IF NOT EXISTS idx_brand_stores_store ON brand_stores(store_id);
 CREATE TABLE IF NOT EXISTS scrape_logs (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   brand_id   INTEGER REFERENCES brands(id) ON DELETE SET NULL,
+  store_id   INTEGER REFERENCES stores(id) ON DELETE SET NULL, -- set for store-site scrapes
   status     TEXT NOT NULL, -- 'success' | 'error' | 'skipped'
   stores_found    INTEGER DEFAULT 0,
   stores_added    INTEGER DEFAULT 0,

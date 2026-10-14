@@ -1,5 +1,5 @@
 import { useState, useMemo } from "react";
-import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, Marker, CircleMarker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import type { Brand, StoreWithBrands } from "~/lib/types";
 
@@ -18,6 +18,15 @@ function FitBounds({ stores }: { stores: StoreWithBrands[] }) {
     map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
   }
   return null;
+}
+
+// City-level pins all land on the same city centre; fan them out on a small spiral
+// (by store id, so positions are stable) so each one can be clicked.
+function displayPosition(store: StoreWithBrands): [number, number] {
+  if (store.geocode_status !== "approx") return [store.lat!, store.lng!];
+  const angle = store.id * 2.39996; // golden angle
+  const r = 0.004 * Math.sqrt((store.id % 25) + 1);
+  return [store.lat! + r * Math.sin(angle), store.lng! + r * Math.cos(angle)];
 }
 
 interface Props {
@@ -52,6 +61,11 @@ export default function MapExplorerInner({ stores, brands }: Props) {
     return q ? brands.filter(b => b.name.toLowerCase().includes(q)) : brands;
   }, [brands, search]);
 
+  const approxCount = useMemo(
+    () => filteredStores.filter(s => s.geocode_status === "approx").length,
+    [filteredStores],
+  );
+
   const center: [number, number] = [39, -98]; // US center fallback
 
   return (
@@ -72,7 +86,14 @@ export default function MapExplorerInner({ stores, brands }: Props) {
         {panelOpen && (
           <>
             <div className="map-explorer__count">
-              {filteredStores.length} store{filteredStores.length !== 1 ? "s" : ""}
+              <span>
+                {filteredStores.length} store{filteredStores.length !== 1 ? "s" : ""}
+                {approxCount > 0 && (
+                  <span className="map-explorer__approx-note" title="Placed at the city centre because the exact address isn't known">
+                    {" "}({approxCount} approx.)
+                  </span>
+                )}
+              </span>
               {selectedBrands.size > 0 && (
                 <button className="map-explorer__clear" onClick={clearFilters}>
                   Clear ({selectedBrands.size})
@@ -114,8 +135,8 @@ export default function MapExplorerInner({ stores, brands }: Props) {
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           />
           <FitBounds stores={filteredStores} />
-          {filteredStores.map(store => (
-            <Marker key={store.id} position={[store.lat!, store.lng!]}>
+          {filteredStores.map(store => {
+            const popup = (
               <Popup>
                 <div className="map-popup">
                   <strong className="map-popup__name">{store.name}</strong>
@@ -124,6 +145,9 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                   </div>
                   {store.address && (
                     <div className="map-popup__address">{store.address}</div>
+                  )}
+                  {store.geocode_status === "approx" && (
+                    <div className="map-popup__approx">Approximate location — pinned to the city</div>
                   )}
                   {store.brands.length > 0 && (
                     <div className="map-popup__brands">
@@ -137,8 +161,22 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                   </a>
                 </div>
               </Popup>
-            </Marker>
-          ))}
+            );
+            return store.geocode_status === "approx" ? (
+              <CircleMarker
+                key={store.id}
+                center={displayPosition(store)}
+                radius={7}
+                pathOptions={{ color: "#2B3A5C", weight: 2, dashArray: "3 3", fillColor: "#FDFAF5", fillOpacity: 0.9 }}
+              >
+                {popup}
+              </CircleMarker>
+            ) : (
+              <Marker key={store.id} position={displayPosition(store)}>
+                {popup}
+              </Marker>
+            );
+          })}
         </MapContainer>
       </div>
     </div>

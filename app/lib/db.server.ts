@@ -226,6 +226,11 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
       postal_code = ?, lat = ?, lng = ?, website_url = ?, instagram_url = ?,
       google_place_id = ?, phone = ?,
       hours = ?, is_online_only = ?, active = ?,
+      -- Hand-edited coordinates are 'manual'; cleared ones go back in the geocoding queue
+      geocode_status = CASE
+        WHEN ? IS NULL OR ? IS NULL THEN NULL
+        WHEN lat IS ? AND lng IS ? THEN geocode_status
+        ELSE 'manual' END,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
@@ -235,6 +240,7 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
     data.website_url ?? null, data.instagram_url ?? null,
     data.google_place_id ?? null, data.phone ?? null,
     data.hours ?? null, data.is_online_only ?? 0, data.active ?? 1,
+    data.lat ?? null, data.lng ?? null, data.lat ?? null, data.lng ?? null,
     id
   ).run();
 }
@@ -381,10 +387,73 @@ export async function getAllStoresWithBrands(context: AppLoadContext): Promise<S
 export async function getRecentScrapeLogs(context: AppLoadContext, limit = 50) {
   const db = getDB(context);
   return db.prepare(`
-    SELECT sl.*, b.name as brand_name
+    SELECT sl.*, b.name as brand_name, s.name as store_name
     FROM scrape_logs sl
     LEFT JOIN brands b ON b.id = sl.brand_id
+    LEFT JOIN stores s ON s.id = sl.store_id
     ORDER BY sl.ran_at DESC
     LIMIT ?
   `).bind(limit).all();
+}
+
+// ── Review queue (store-site discovery) ──────────────────────
+
+export async function getPendingBrands(context: AppLoadContext, limit = 300) {
+  const db = getDB(context);
+  const result = await db.prepare(`
+    SELECT b.id, b.name, b.slug, COUNT(bs.store_id) AS store_count,
+           (SELECT GROUP_CONCAT(name, ', ') FROM (
+              SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
+              WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names
+    FROM brands b
+    LEFT JOIN brand_stores bs ON bs.brand_id = b.id
+    WHERE b.review_status = 'pending'
+    GROUP BY b.id
+    ORDER BY store_count DESC, b.name COLLATE NOCASE
+    LIMIT ?
+  `).bind(limit).all<{ id: number; name: string; slug: string; store_count: number; store_names: string | null }>();
+  return result.results;
+}
+
+export async function reviewBrand(context: AppLoadContext, id: number, decision: "approve" | "reject"): Promise<void> {
+  const db = getDB(context);
+  if (decision === "approve") {
+    await db.prepare(`
+      UPDATE brands SET active = 1, review_status = NULL, updated_at = datetime('now')
+      WHERE id = ? AND review_status = 'pending'
+    `).bind(id).run();
+    return;
+  }
+  const res = await db.prepare(`
+    UPDATE brands SET active = 0, review_status = 'rejected', updated_at = datetime('now')
+    WHERE id = ? AND review_status = 'pending'
+  `).bind(id).run();
+  if ((res.meta.changes ?? 0) > 0) {
+    await db.prepare(`DELETE FROM brand_stores WHERE brand_id = ? AND source = 'store_site'`).bind(id).run();
+  }
+}
+
+export async function getWebsiteSuggestions(context: AppLoadContext, limit = 300) {
+  const db = getDB(context);
+  const result = await db.prepare(`
+    SELECT id, name, city, country, suggested_website_url FROM stores
+    WHERE active = 1 AND suggested_website_url IS NOT NULL
+    ORDER BY name COLLATE NOCASE
+    LIMIT ?
+  `).bind(limit).all<{ id: number; name: string; city: string | null; country: string; suggested_website_url: string }>();
+  return result.results;
+}
+
+export async function acceptSuggestedWebsite(context: AppLoadContext, storeId: number): Promise<void> {
+  const db = getDB(context);
+  await db.prepare(`
+    UPDATE stores SET website_url = suggested_website_url, suggested_website_url = NULL,
+      brands_scraped_at = NULL, updated_at = datetime('now')
+    WHERE id = ? AND suggested_website_url IS NOT NULL
+  `).bind(storeId).run();
+}
+
+export async function dismissSuggestedWebsite(context: AppLoadContext, storeId: number): Promise<void> {
+  const db = getDB(context);
+  await db.prepare(`UPDATE stores SET suggested_website_url = NULL WHERE id = ?`).bind(storeId).run();
 }

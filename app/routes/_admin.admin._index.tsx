@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Link, useLoaderData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { getScrapableBrands } from "../../worker/scraper";
+import { countPending, type BatchResult, type MaintenanceTask } from "../../worker/maintenance";
 
 // Matches the gap runAllScrapers leaves between brands
 const BRAND_GAP_MS = 5000;
@@ -14,23 +15,41 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
   const db = (context.cloudflare as any).env.DB as D1Database;
 
-  const [brandsRow, storesRow, logsRow, scrapable] = await Promise.all([
+  const env = { DB: db };
+  const [brandsRow, storesRow, logsRow, scrapable, mapped, review, geocode, websites, storeBrands] = await Promise.all([
     db.prepare(`SELECT COUNT(*) as count FROM brands WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT ran_at, status FROM scrape_logs ORDER BY ran_at DESC LIMIT 1`).first<{ ran_at: string; status: string }>(),
-    getScrapableBrands({ DB: db }),
+    getScrapableBrands(env),
+    db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1 AND lat IS NOT NULL AND lng IS NOT NULL`).first<{ count: number }>(),
+    db.prepare(`
+      SELECT (SELECT COUNT(*) FROM brands WHERE review_status = 'pending') AS brands,
+             (SELECT COUNT(*) FROM stores WHERE active = 1 AND suggested_website_url IS NOT NULL) AS websites
+    `).first<{ brands: number; websites: number }>(),
+    countPending(env, "geocode"),
+    countPending(env, "websites"),
+    countPending(env, "store_brands"),
   ]);
 
   return {
     brandCount: brandsRow?.count ?? 0,
     storeCount: storesRow?.count ?? 0,
+    mappedCount: mapped?.count ?? 0,
+    reviewCount: (review?.brands ?? 0) + (review?.websites ?? 0),
     lastScrape: logsRow ?? null,
     scrapableBrands: scrapable.map((b) => ({ id: b.id, name: b.name })),
+    pending: { geocode, websites, store_brands: storeBrands } as Record<MaintenanceTask, number>,
   };
 }
 
+const MAINTENANCE: { task: MaintenanceTask; label: string; help: string }[] = [
+  { task: "geocode", label: "Geocode stores", help: "stores without map coordinates (OpenStreetMap, ~1/sec)" },
+  { task: "websites", label: "Find websites", help: "stores without a website (web search; results go to Review)" },
+  { task: "store_brands", label: "Scrape store sites", help: "store websites not scraped for brands in 30 days" },
+];
+
 export default function AdminDashboard() {
-  const { brandCount, storeCount, lastScrape, scrapableBrands } = useLoaderData<typeof loader>();
+  const { brandCount, storeCount, mappedCount, reviewCount, lastScrape, scrapableBrands, pending } = useLoaderData<typeof loader>();
   const [rows, setRows] = useState<ScrapeRow[]>([]);
   const [isScraping, setIsScraping] = useState(false);
 
@@ -77,6 +96,16 @@ export default function AdminDashboard() {
           <Link to="/admin/stores" className="admin-stat__link">Manage →</Link>
         </div>
         <div className="admin-stat">
+          <div className="admin-stat__value">{mappedCount}</div>
+          <div className="admin-stat__label">On the Map</div>
+          <Link to="/map" className="admin-stat__link">View map →</Link>
+        </div>
+        <div className="admin-stat">
+          <div className="admin-stat__value">{reviewCount}</div>
+          <div className="admin-stat__label">Awaiting Review</div>
+          <Link to="/admin/review" className="admin-stat__link">Review →</Link>
+        </div>
+        <div className="admin-stat">
           <div className="admin-stat__value" style={{ fontSize: "1rem" }}>
             {lastScrape
               ? new Date(lastScrape.ran_at).toLocaleDateString()
@@ -107,6 +136,65 @@ export default function AdminDashboard() {
               <Link to="/admin/logs" style={{ color: "var(--indigo)" }}>Check logs →</Link>
             </li>
           )}
+        </ul>
+      )}
+
+      <h2 style={{ marginTop: "3rem", marginBottom: "0.5rem" }}>Store data</h2>
+      <p style={{ color: "var(--slate)", fontSize: "0.85rem", marginBottom: "1rem" }}>
+        These also run daily at 4am UTC. Running one here keeps going in small batches until the backlog is empty or you leave the page.
+      </p>
+      {MAINTENANCE.map((m) => <MaintenanceRunner key={m.task} {...m} initialPending={pending[m.task]} />)}
+    </div>
+  );
+}
+
+function MaintenanceRunner({ task, label, help, initialPending }: {
+  task: MaintenanceTask; label: string; help: string; initialPending: number;
+}) {
+  const [remaining, setRemaining] = useState(initialPending);
+  const [running, setRunning] = useState(false);
+  const [log, setLog] = useState<BatchResult["items"]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const stop = useRef(false);
+
+  async function run() {
+    setRunning(true);
+    setError(null);
+    stop.current = false;
+    try {
+      while (!stop.current) {
+        const res = await fetch(`/admin/maintenance/${task}`, { method: "POST" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const batch = await res.json() as BatchResult;
+        setRemaining(batch.remaining);
+        setLog((prev) => [...batch.items, ...prev].slice(0, 50));
+        if (batch.processed === 0 || batch.remaining === 0) break;
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+    setRunning(false);
+  }
+
+  return (
+    <div style={{ marginBottom: "1.5rem" }}>
+      <div style={{ display: "flex", gap: "1rem", alignItems: "center", flexWrap: "wrap" }}>
+        <button type="button" className="btn btn--outline" disabled={!running && remaining === 0}
+          onClick={running ? () => { stop.current = true; } : run}>
+          {running ? "Stop" : label}
+        </button>
+        <span style={{ fontSize: "0.85rem" }}>
+          <strong className="mono">{remaining}</strong> {help}
+        </span>
+      </div>
+      {error && <p style={{ color: "var(--rust)", fontSize: "0.8rem", marginTop: "0.5rem" }}>{error}</p>}
+      {log.length > 0 && (
+        <ul style={{ marginTop: "0.5rem", listStyle: "none", padding: 0, fontFamily: "var(--font-mono)", fontSize: "0.75rem", maxHeight: 200, overflowY: "auto" }}>
+          {log.map((item, i) => (
+            <li key={`${item.id}-${i}`} style={{ color: item.ok ? "var(--sage)" : "var(--rust)" }}>
+              <Link to={`/admin/stores/${item.id}`}>{item.name}</Link>: {item.detail}
+            </li>
+          ))}
         </ul>
       )}
     </div>

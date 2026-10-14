@@ -1,7 +1,8 @@
 import { redirect, Form, Link, useLoaderData, useActionData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { getStoreById, updateStore, deleteStore } from "~/lib/db.server";
+import { getStoreById, updateStore, deleteStore, acceptSuggestedWebsite, dismissSuggestedWebsite } from "~/lib/db.server";
+import { runOne, type MaintenanceTask } from "../../worker/maintenance";
 import { countryOptions, normalizeCountry, parseLocationForm, withGeoLabels } from "~/lib/geo.server";
 import CountrySelect from "~/components/CountrySelect";
 
@@ -29,6 +30,25 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   if (_action === "delete") {
     await deleteStore(context, id);
     return redirect("/admin/stores");
+  }
+
+  if (_action === "accept_website") {
+    await acceptSuggestedWebsite(context, id);
+    return { message: "Website saved." };
+  }
+  if (_action === "dismiss_website") {
+    await dismissSuggestedWebsite(context, id);
+    return { message: "Suggestion dismissed." };
+  }
+
+  const tasks: Record<string, MaintenanceTask> = {
+    geocode: "geocode", find_website: "websites", scrape_brands: "store_brands",
+  };
+  if (typeof _action === "string" && _action in tasks) {
+    const store = await getStoreById(context, id);
+    if (!store) throw new Response("Not Found", { status: 404 });
+    const result = await runOne((context.cloudflare as any).env, tasks[_action], store);
+    return result.ok ? { message: result.detail } : { error: result.detail };
   }
 
   const location = parseLocationForm(form);
@@ -72,6 +92,9 @@ export default function EditStorePage() {
 
       {"ok" in (actionData ?? {}) && (
         <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>Saved.</p>
+      )}
+      {actionData && "message" in actionData && (
+        <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>{actionData.message}</p>
       )}
       {actionData && "error" in actionData && (
         <p style={{ color: "var(--rust)", marginBottom: "1rem" }}>{actionData.error}</p>
@@ -162,6 +185,37 @@ export default function EditStorePage() {
           </Link>
         </div>
       </Form>
+
+      <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--parchment)" }}>
+        <h4 style={{ marginBottom: "0.75rem" }}>Store Data</h4>
+        <dl style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "0.25rem 1rem", fontSize: "0.85rem", marginBottom: "1rem" }}>
+          <dt>Map location</dt>
+          <dd>{store.lat != null ? (store.geocode_status ?? "set") : store.geocode_status === "failed" ? "not found" : "not geocoded yet"}</dd>
+          <dt>Brands from site</dt>
+          <dd>{store.brands_scraped_at ? `scraped ${new Date(store.brands_scraped_at + "Z").toLocaleDateString()}` : "never scraped"}</dd>
+        </dl>
+        {store.suggested_website_url && (
+          <Form method="post" style={{ marginBottom: "1rem", fontSize: "0.85rem" }}>
+            Suggested website:{" "}
+            <a href={store.suggested_website_url} target="_blank" rel="noopener noreferrer">{store.suggested_website_url}</a>{" "}
+            <button type="submit" name="_action" value="accept_website" className="btn" style={{ padding: "0.2rem 0.6rem" }}>Accept</button>{" "}
+            <button type="submit" name="_action" value="dismiss_website" className="btn btn--outline" style={{ padding: "0.2rem 0.6rem" }}>Dismiss</button>
+          </Form>
+        )}
+        <Form method="post" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap" }}>
+          <button type="submit" name="_action" value="geocode" className="btn btn--outline">
+            {store.lat != null ? "Re-geocode" : "Geocode"}
+          </button>
+          {store.website_url ? (
+            <button type="submit" name="_action" value="scrape_brands" className="btn btn--outline">Scrape brands from site</button>
+          ) : (
+            <button type="submit" name="_action" value="find_website" className="btn btn--outline">Find website</button>
+          )}
+        </Form>
+        <small style={{ color: "var(--slate)", display: "block", marginTop: "0.5rem" }}>
+          Save any edits first. Brands found on the site are linked as unconfirmed; new ones wait in Review.
+        </small>
+      </div>
 
       <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--parchment)" }}>
         <h4 style={{ marginBottom: "0.75rem", color: "var(--rust)" }}>Danger Zone</h4>
