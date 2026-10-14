@@ -1,7 +1,6 @@
 -- Brandmap Schema
 -- Run: wrangler d1 execute brandmap --file=schema.sql
 
-PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
 -- ─────────────────────────────────────────
