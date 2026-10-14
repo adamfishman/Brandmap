@@ -13,7 +13,7 @@ Brandmap aggregates retailer locations for curated brands (Yuketen, orSlow, Gitm
 - **Cloudflare D1** (SQLite) — database
 - **Vite** — build tool
 - **Leaflet / react-leaflet** — maps
-- **Claude API** (`claude-haiku-4-5-20251001`) — HTML store locator extraction
+- **Claude API** (`claude-haiku-5-5`) — HTML store locator extraction
 
 ## Project structure
 
