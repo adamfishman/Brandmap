@@ -55,7 +55,7 @@ INSERT OR IGNORE INTO brands (name, slug, website_url, store_locator_url, scrape
   'merz-b-schwanen',
   'https://www.merzbschwanen.com',
   'https://www.merzbschwanen.com/pages/store-locator',
-  'manual',
+  'html_static',
   'Revived German knitwear brand using 1920s–1950s circular loopwheel knitting machines. Organic cotton. Sustainable fabric blends. Family-run since revival.',
   '["knitwear","basics","german","loopwheel","sustainable"]'
 ),
