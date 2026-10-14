@@ -69,6 +69,22 @@ describe('isAdmin', () => {
     expect(await isAdmin(await withJwt(), makeCtx('production'))).toBe(true);
   });
 
+  it('returns true with a valid Access JWT in the CF_Authorization cookie', async () => {
+    const req = makeRequest({ Cookie: `theme=dark; CF_Authorization=${await signAccessJwt()}` });
+    expect(await isAdmin(req, makeCtx('production'))).toBe(true);
+  });
+
+  it('returns false for a forged or expired cookie', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    expect(await isAdmin(makeRequest({ Cookie: 'CF_Authorization=forged' }), makeCtx('production'))).toBe(false);
+    const expired = makeRequest({ Cookie: `CF_Authorization=${await signAccessJwt({ exp: now - 10 })}` });
+    expect(await isAdmin(expired, makeCtx('production'))).toBe(false);
+  });
+
+  it('returns false when Access is not configured', async () => {
+    expect(await isAdmin(await withJwt(), makeCtx('production', {}))).toBe(false);
+  });
+
   it('returns true in development (bypass)', async () => {
     expect(await isAdmin(makeRequest(), makeCtx('development', {}))).toBe(true);
   });

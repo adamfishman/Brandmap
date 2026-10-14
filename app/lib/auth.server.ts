@@ -13,6 +13,10 @@ import type { AppLoadContext } from "react-router";
  * 2. Set CF_ACCESS_TEAM_DOMAIN (e.g. "yourteam.cloudflareaccess.com") and
  *    CF_ACCESS_AUD (the application's Audience tag) in wrangler.toml [vars]
  *
+ * Public pages aren't behind Access, so the header is absent there. To recognize a
+ * signed-in admin anyway, isAdmin() also reads the CF_Authorization cookie Access
+ * sets on the hostname — the same JWT, verified the same way.
+ *
  * Local dev:
  * Set ENVIRONMENT=development in .dev.vars to bypass auth checks
  */
@@ -44,13 +48,24 @@ export async function requireAdminForEnv(request: Request, env: AccessEnv): Prom
   }
 }
 
+// For showing admin affordances on public pages. Never use this to gate an action:
+// anything that changes data lives under /admin/ and goes through requireAdmin.
 export async function isAdmin(request: Request, context: AppLoadContext): Promise<boolean> {
-  try {
-    await requireAdmin(request, context);
-    return true;
-  } catch {
-    return false;
+  const env = (context.cloudflare as any).env as AccessEnv;
+  if (env.ENVIRONMENT === "development") return true;
+  if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) return false;
+
+  const jwt = request.headers.get("CF-Access-Jwt-Assertion") ?? getCookie(request, "CF_Authorization");
+  if (!jwt) return false;
+  return verifyAccessJwt(jwt, env.CF_ACCESS_TEAM_DOMAIN, env.CF_ACCESS_AUD);
+}
+
+function getCookie(request: Request, name: string): string | null {
+  for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
+    const eq = part.indexOf("=");
+    if (eq !== -1 && part.slice(0, eq).trim() === name) return part.slice(eq + 1).trim() || null;
   }
+  return null;
 }
 
 // ─────────────────────────────────────────────────────────────
