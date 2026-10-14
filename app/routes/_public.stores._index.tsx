@@ -15,15 +15,17 @@ export async function loader({ context }: LoaderFunctionArgs) {
 export default function StoresIndexPage() {
   const { stores } = useLoaderData<typeof loader>();
 
-  // Group by country, then state_region
+  // Group by country, then state_region, alphabetically by display name
   const grouped: Record<string, Record<string, StoreWithBrands[]>> = {};
   for (const store of stores) {
-    const country = store.country || "Other";
-    const state = store.state_region || "—";
+    const country = store.country_label || store.country || "Other";
+    const state = store.region_label || store.state_region || "—";
     if (!grouped[country]) grouped[country] = {};
     if (!grouped[country][state]) grouped[country][state] = [];
     grouped[country][state].push(store);
   }
+  const byName = ([a]: [string, unknown], [b]: [string, unknown]) =>
+    a === "—" ? 1 : b === "—" ? -1 : a.localeCompare(b);
 
   return (
     <div className="container" style={{ paddingBottom: "4rem" }}>
@@ -36,7 +38,7 @@ export default function StoresIndexPage() {
         </p>
       </div>
 
-      {Object.entries(grouped).map(([country, byState]) => (
+      {Object.entries(grouped).sort(byName).map(([country, byState]) => (
         <div key={country} style={{ marginBottom: "2.5rem" }}>
           <h2
             style={{
@@ -52,7 +54,7 @@ export default function StoresIndexPage() {
           >
             {country}
           </h2>
-          {Object.entries(byState).map(([state, stateStores]) => (
+          {Object.entries(byState).sort(byName).map(([state, stateStores]) => (
             <div key={state} style={{ marginBottom: "1.5rem" }}>
               {state !== "—" && (
                 <p
@@ -78,7 +80,7 @@ export default function StoresIndexPage() {
                     <div>
                       <div className="store-row__name">{store.name}</div>
                       <div className="store-row__location">
-                        {[store.address, store.city, store.state_region]
+                        {[store.address, store.city, store.region_label ?? store.state_region]
                           .filter(Boolean)
                           .join(", ")}
                       </div>

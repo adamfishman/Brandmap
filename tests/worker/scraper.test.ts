@@ -238,6 +238,33 @@ describe('upsertStore', () => {
     const linked = await db.prepare(`SELECT s.slug FROM brand_stores bs JOIN stores s ON s.id = bs.store_id WHERE bs.brand_id = 1 ORDER BY s.slug`).all<{ slug: string }>();
     expect(linked.results.map((r) => r.slug)).toEqual(['rivet-hide', 'rivet-hide-london', 'rivet-hide-manchester']);
   });
+
+  it('stores ISO country and region codes', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+
+    await upsertStore(env, 1, { name: 'Shop A', city: 'Pittsburgh', state_region: 'Pennsylvania', country: 'United States' });
+    await upsertStore(env, 1, { name: 'Shop B', city: 'Nagoya', state_region: 'Aichi', country: 'Japan' });
+    await upsertStore(env, 1, { name: 'Shop C', city: 'Berlin', state_region: '', country: 'DE' });
+
+    const rows = await db.prepare(`SELECT name, country, state_region FROM stores ORDER BY name`).all();
+    expect(rows.results).toEqual([
+      { name: 'Shop A', country: 'US', state_region: 'PA' },
+      { name: 'Shop B', country: 'JP', state_region: '23' },
+      { name: 'Shop C', country: 'DE', state_region: null },
+    ]);
+  });
+
+  it('matches an existing store whose country was stored as a name', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country) VALUES (10, 'Dant', 'dant-indianapolis', 'Indianapolis', 'IN', 'United States')`).run();
+
+    await upsertStore(env, 1, { name: 'Dant', state_region: 'IN', country: 'US' });
+
+    const link = await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1`).first<{ store_id: number }>();
+    expect(link?.store_id).toBe(10);
+  });
 });
 
 // ─── runAllScrapers ───────────────────────────────────────────

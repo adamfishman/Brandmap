@@ -213,7 +213,7 @@ export default function EditBrandPage() {
                 <span style={{ fontSize: "0.9rem" }}>
                   {store.name}
                   <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
-                    {[store.city, store.state_region].filter(Boolean).join(", ")}
+                    {[store.city, store.region_label ?? store.state_region].filter(Boolean).join(", ")}
                   </span>
                   {store.relationship === "own" && (
                     <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
@@ -264,7 +264,7 @@ export default function EditBrandPage() {
                   <span style={{ fontSize: "0.9rem" }}>
                     {s.name}
                     <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
-                      {[s.city, s.state_region].filter(Boolean).join(", ")}
+                      {[s.city, s.region_label ?? s.state_region].filter(Boolean).join(", ")}
                     </span>
                   </span>
                   <Form method="post" style={{ display: "inline" }}>

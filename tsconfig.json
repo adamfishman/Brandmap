@@ -13,6 +13,7 @@
     "target": "ES2022",
     "strict": true,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "allowJs": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,

@@ -14,7 +14,7 @@ L.Icon.Default.mergeOptions({
 
 interface Props {
   stores: Array<
-    Pick<Store, "id" | "name" | "lat" | "lng" | "address" | "city" | "state_region" | "slug">
+    Pick<Store, "id" | "name" | "lat" | "lng" | "address" | "city" | "state_region" | "region_label" | "slug">
   >;
 }
 
@@ -37,7 +37,7 @@ export default function StoreMapInner({ stores }: Props) {
             <Popup>
               <strong>{store.name}</strong>
               <br />
-              {[store.city, store.state_region].filter(Boolean).join(", ")}
+              {[store.city, store.region_label ?? store.state_region].filter(Boolean).join(", ")}
               {store.address && (
                 <>
                   <br />

@@ -5,7 +5,7 @@ const StoreMapInner = lazy(() => import("./StoreMapInner"));
 
 interface Props {
   stores: Array<
-    Pick<Store, "id" | "name" | "lat" | "lng" | "address" | "city" | "state_region" | "slug">
+    Pick<Store, "id" | "name" | "lat" | "lng" | "address" | "city" | "state_region" | "region_label" | "slug">
   >;
 }
 

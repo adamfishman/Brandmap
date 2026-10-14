@@ -95,7 +95,7 @@ export default function BrandPage() {
                           )}
                         </div>
                         <div className="store-row__location">
-                          {[store.city, store.state_region, store.country !== "US" ? store.country : null]
+                          {[store.city, store.region_label ?? store.state_region, store.country !== "US" ? store.country_label ?? store.country : null]
                             .filter(Boolean).join(", ")}
                         </div>
                       </div>
