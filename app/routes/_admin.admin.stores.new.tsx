@@ -1,4 +1,5 @@
 import { redirect } from "@remix-run/cloudflare";
+import { requireAdmin } from "~/lib/auth.server";
 import { Form, Link, useActionData } from "@remix-run/react";
 import type { ActionFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
 import { createStore } from "~/lib/db.server";
@@ -13,6 +14,7 @@ function toSlug(name: string) {
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {
+  await requireAdmin(request, context);
   const form = await request.formData();
   const name = String(form.get("name") ?? "").trim();
   const slug = String(form.get("slug") ?? "").trim() || toSlug(name);

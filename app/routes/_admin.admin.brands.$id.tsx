@@ -1,4 +1,5 @@
 import { json, redirect } from "@remix-run/cloudflare";
+import { requireAdmin } from "~/lib/auth.server";
 import { Form, Link, useLoaderData, useActionData } from "@remix-run/react";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
 import {
@@ -19,6 +20,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 ];
 
 export async function loader({ params, request, context }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const id = Number(params.id);
   const url = new URL(request.url);
   const q = url.searchParams.get("q") ?? "";
@@ -39,6 +41,7 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
+  await requireAdmin(request, context);
   const id = Number(params.id);
   const form = await request.formData();
   const _action = form.get("_action");

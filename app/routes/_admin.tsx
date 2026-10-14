@@ -5,7 +5,7 @@ import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
 import { requireAdmin } from "~/lib/auth.server";
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
-  requireAdmin(request, context);
+  await requireAdmin(request, context);
   return json({});
 }
 

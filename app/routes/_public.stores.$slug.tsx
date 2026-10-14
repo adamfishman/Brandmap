@@ -2,6 +2,7 @@ import { json } from "@remix-run/cloudflare";
 import { Link, useLoaderData } from "@remix-run/react";
 import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
 import { getStoreBySlug } from "~/lib/db.server";
+import { safeHttpUrl } from "~/lib/url";
 import StoreMap from "~/components/StoreMap";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
@@ -57,9 +58,9 @@ export default function StoreDetailPage() {
         </div>
 
         <div style={{ marginTop: "1rem", display: "flex", gap: "1rem", flexWrap: "wrap" }}>
-          {store.website_url && (
+          {safeHttpUrl(store.website_url) && (
             <a
-              href={store.website_url}
+              href={safeHttpUrl(store.website_url)!}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn--outline btn--small"

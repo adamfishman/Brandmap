@@ -64,10 +64,9 @@ Set these as Wrangler secrets (not in `wrangler.toml`):
 
 ```bash
 wrangler secret put ANTHROPIC_API_KEY   # Required for html_static scraping
-wrangler secret put ADMIN_SECRET        # Used to authenticate /admin routes
 ```
 
-`ENVIRONMENT` is set in `wrangler.toml` under `[vars]`.
+`ENVIRONMENT`, `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set in `wrangler.toml` under `[vars]`.
 
 ## Deploying
 
@@ -77,7 +76,7 @@ npm run deploy    # runs: npm run build && wrangler deploy
 
 ## Admin
 
-The `/admin` routes are protected by `ADMIN_SECRET`. From there you can:
+The `/admin` routes are protected by Cloudflare Access. Create an Access application for `/admin/*`, then set `CF_ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the application's Audience tag) in `wrangler.toml`. The worker verifies the Access JWT on every `/admin` request and returns 503 until both are set. `workers_dev` is disabled because that hostname bypasses Access. From there you can:
 
 - **Create a brand** — `/admin/brands/new`
   - Set `scrape_strategy` to control how stores are fetched (see below)

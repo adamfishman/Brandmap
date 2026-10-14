@@ -1,4 +1,5 @@
 import { json } from "@remix-run/cloudflare";
+import { requireAdmin } from "~/lib/auth.server";
 import { Link, useLoaderData } from "@remix-run/react";
 import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
 import { ADMIN_STORES_PAGE_SIZE, getAllStoresAdmin } from "~/lib/db.server";
@@ -6,6 +7,7 @@ import { ADMIN_STORES_PAGE_SIZE, getAllStoresAdmin } from "~/lib/db.server";
 export const meta: MetaFunction = () => [{ title: "Stores — Admin" }];
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const page = Math.max(1, Math.floor(Number(new URL(request.url).searchParams.get("page"))) || 1);
   const { stores, total } = await getAllStoresAdmin(context, page);
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_STORES_PAGE_SIZE));

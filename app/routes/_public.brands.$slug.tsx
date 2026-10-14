@@ -2,6 +2,7 @@ import { json } from "@remix-run/cloudflare";
 import { Link, useLoaderData } from "@remix-run/react";
 import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
 import { getBrandBySlug } from "~/lib/db.server";
+import { safeHttpUrl } from "~/lib/url";
 import { parseHours } from "~/lib/types";
 import StoreMap from "~/components/StoreMap";
 
@@ -33,9 +34,9 @@ export default function BrandPage() {
 
         <div style={{ display: "flex", alignItems: "flex-start", gap: "1rem", flexWrap: "wrap" }}>
           <h1>{brand.name}</h1>
-          {brand.website_url && (
+          {safeHttpUrl(brand.website_url) && (
             <a
-              href={brand.website_url}
+              href={safeHttpUrl(brand.website_url)!}
               target="_blank"
               rel="noopener noreferrer"
               className="btn btn--outline btn--small"
@@ -107,13 +108,13 @@ export default function BrandPage() {
 
         <div className="brand-detail__sidebar">
           <h3>Links</h3>
-          {brand.website_url && (
-            <a href={brand.website_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+          {safeHttpUrl(brand.website_url) && (
+            <a href={safeHttpUrl(brand.website_url)!} target="_blank" rel="noopener noreferrer" className="sidebar-link">
               Official site ↗
             </a>
           )}
-          {brand.store_locator_url && (
-            <a href={brand.store_locator_url} target="_blank" rel="noopener noreferrer" className="sidebar-link">
+          {safeHttpUrl(brand.store_locator_url) && (
+            <a href={safeHttpUrl(brand.store_locator_url)!} target="_blank" rel="noopener noreferrer" className="sidebar-link">
               Store locator ↗
             </a>
           )}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { json } from "@remix-run/cloudflare";
+import { requireAdmin } from "~/lib/auth.server";
 import { Link, useLoaderData } from "@remix-run/react";
 import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
 import { getScrapableBrands } from "../../worker/scraper";
@@ -9,7 +10,8 @@ const BRAND_GAP_MS = 5000;
 
 type ScrapeRow = { id: number; name: string; state: "pending" | "running" | "done" | "failed"; detail?: string };
 
-export async function loader({ context }: LoaderFunctionArgs) {
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const db = (context.cloudflare as any).env.DB as D1Database;
 
   const [brandsRow, storesRow, logsRow, scrapable] = await Promise.all([
