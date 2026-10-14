@@ -1,4 +1,4 @@
-import type { AppLoadContext } from "@remix-run/cloudflare";
+import type { AppLoadContext } from "react-router";
 import type { Brand, BrandStoreRelationship, BrandWithStores, Store, StoreWithBrands } from "./types";
 import { parseTags } from "./types";
 
@@ -153,21 +153,63 @@ export async function getStoreById(context: AppLoadContext, id: number): Promise
 
 export const ADMIN_STORES_PAGE_SIZE = 50;
 
+// Whitelisted sort keys -> SQL expressions; user input never reaches the query directly.
+const ADMIN_STORE_SORTS = {
+  name: "name COLLATE NOCASE",
+  city: "city COLLATE NOCASE",
+  state_region: "state_region COLLATE NOCASE",
+  country: "country COLLATE NOCASE",
+  active: "active",
+} as const;
+
+export type AdminStoreSort = keyof typeof ADMIN_STORE_SORTS;
+export type SortDir = "asc" | "desc";
+
+export function isAdminStoreSort(v: unknown): v is AdminStoreSort {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(ADMIN_STORE_SORTS, v);
+}
+
+export interface AdminStoresQuery {
+  sort?: AdminStoreSort;
+  dir?: SortDir;
+  country?: string;
+}
+
 // Paged: rendering every store in one request blows the Workers Free plan CPU limit.
 export async function getAllStoresAdmin(
   context: AppLoadContext,
   page = 1,
   pageSize = ADMIN_STORES_PAGE_SIZE,
+  query: AdminStoresQuery = {},
 ): Promise<{ stores: Store[]; total: number }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
+  const where = query.country ? `WHERE country = ?` : "";
+  const whereArgs = query.country ? [query.country] : [];
+
+  let orderBy = `country, state_region, city, name`;
+  if (query.sort) {
+    const col = ADMIN_STORE_SORTS[query.sort];
+    const dir = query.dir === "desc" ? "DESC" : "ASC";
+    // Blank values sort last in either direction; name/id keep paging stable.
+    orderBy = `(${query.sort} IS NULL OR ${query.sort} = ''), ${col} ${dir}, name COLLATE NOCASE, id`;
+  }
+
   const [result, count] = await Promise.all([
     db.prepare(
-      `SELECT * FROM stores ORDER BY country, state_region, city, name LIMIT ? OFFSET ?`
-    ).bind(pageSize, offset).all<Store>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>(),
+      `SELECT * FROM stores ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`
+    ).bind(...whereArgs, pageSize, offset).all<Store>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM stores ${where}`).bind(...whereArgs).first<{ n: number }>(),
   ]);
   return { stores: result.results, total: count?.n ?? 0 };
+}
+
+export async function getStoreCountries(context: AppLoadContext): Promise<string[]> {
+  const db = getDB(context);
+  const result = await db.prepare(
+    `SELECT DISTINCT country FROM stores WHERE country IS NOT NULL AND country != '' ORDER BY country`
+  ).all<{ country: string }>();
+  return result.results.map((r) => r.country);
 }
 
 export async function updateStore(context: AppLoadContext, id: number, data: Partial<Store>): Promise<void> {

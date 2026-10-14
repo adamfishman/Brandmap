@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { json } from "@remix-run/cloudflare";
-import { Link, NavLink, Outlet, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
+
+import { Link, NavLink, Outlet, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   requireAdmin(request, context);
-  return json({});
+  return {};
 }
 
 export default function AdminLayout() {

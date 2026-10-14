@@ -1,4 +1,4 @@
-import { createRequestHandler } from "@remix-run/cloudflare";
+import { createRequestHandler } from "react-router";
 // @ts-ignore
 import * as build from "../build/server/index.js";
 
