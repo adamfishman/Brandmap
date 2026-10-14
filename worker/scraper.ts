@@ -213,10 +213,7 @@ export function parseStoreArray(text: string): ScrapedStore[] {
 export async function upsertStore(env: Env, brandId: number, store: ScrapedStore): Promise<boolean> {
   const slug = slugify(`${store.name}-${store.city ?? ""}`);
 
-  // Check if store exists
-  const existing = await env.DB.prepare(
-    `SELECT id FROM stores WHERE slug = ?`
-  ).bind(slug).first<{ id: number }>();
+  const existing = await findExistingStore(env, store, slug);
 
   let storeId: number;
 
@@ -241,6 +238,40 @@ export async function upsertStore(env: Env, brandId: number, store: ScrapedStore
   ).bind(brandId, storeId).run();
 
   return (link.meta.changes ?? 0) > 0;
+}
+
+// Slugs embed the city, so the same shop scraped with and without a city
+// ("Son of a Stag" vs "Son of a Stag, London") gets two slugs. Before
+// inserting, look for an active store with the same name whose city and
+// country don't conflict, and only fall back to an exact slug match.
+async function findExistingStore(
+  env: Env, store: ScrapedStore, slug: string
+): Promise<{ id: number } | null> {
+  const nameSlug = slugify(store.name);
+  const city = (store.city ?? "").trim().toLowerCase();
+  const country = (store.country ?? "").trim().toLowerCase();
+
+  const { results } = await env.DB.prepare(
+    `SELECT id, name, city, country FROM stores
+     WHERE active = 1 AND (slug = ? OR slug LIKE ? || '-%')
+     ORDER BY id`
+  ).bind(nameSlug, nameSlug).all<{ id: number; name: string; city: string | null; country: string | null }>();
+
+  const matches = results.filter((s) => {
+    if (slugify(s.name) !== nameSlug) return false;
+    const sCity = (s.city ?? "").trim().toLowerCase();
+    const sCountry = (s.country ?? "").trim().toLowerCase();
+    if (city && sCity && city !== sCity) return false;
+    if (country && sCountry && country !== sCountry) return false;
+    return true;
+  });
+
+  // Prefer the store in the same city; a city-less scrape only matches when unambiguous
+  const sameCity = city ? matches.find((s) => (s.city ?? "").trim().toLowerCase() === city) : undefined;
+  if (sameCity) return sameCity;
+  if (matches.length === 1) return matches[0];
+
+  return env.DB.prepare(`SELECT id FROM stores WHERE slug = ?`).bind(slug).first<{ id: number }>();
 }
 
 // ─────────────────────────────────────────────────────────────
