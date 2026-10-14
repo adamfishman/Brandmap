@@ -1,7 +1,7 @@
 /**
  * Brandmap Scraper
  * Supports three strategies per brand:
- *   html_static  — fetch URL, pass HTML to Claude, extract structured JSON
+ *   html_static  — fetch URL; parse known list markup directly, else pass HTML to Claude
  *   stockist_api — hit a known JSON endpoint directly (e.g. Stockist.app for Naked & Famous)
  *   manual       — skip, admin manages data
  */
@@ -142,6 +142,10 @@ function getStockistKey(slug: string): string | null {
 async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<ScrapedStore[]> {
   const html = await fetchPageHtml(brand.store_locator_url!);
 
+  // Structured lists are parsed directly; they're often longer than the Claude text budget below
+  const listed = parseStockistsList(html);
+  if (listed.length) return listed;
+
   // Strip scripts/styles, keep text
   const cleanHtml = html
     .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
@@ -197,6 +201,75 @@ ${cleanHtml}`;
   const text: string = claudeData.content?.find((b: any) => b.type === "text")?.text ?? "[]";
 
   return parseStoreArray(text);
+}
+
+// ─────────────────────────────────────────────────────────────
+// Server-rendered "stockists__" list (Merz b. Schwanen's Shopify theme):
+//   section.stockists__country[data-country] > details.stockists__group (title is a
+//   city, or a state/province for countries with STATE_COUNTRIES)
+//   > li.stockists__item[data-search] > .stockists__name + .stockists__address
+// ─────────────────────────────────────────────────────────────
+const STATE_COUNTRIES = new Set(["US", "CA", "AU"]);
+// Sections without a real country: online shops are skipped, flagships take
+// their country from the end of the item's data-search text
+const ONLINE_SECTION = "Online";
+const FLAGSHIP_SECTION = "Flagship Stores";
+
+export function parseStockistsList(html: string): ScrapedStore[] {
+  const sectionRe = /<section class="stockists__country"[^>]*data-country="([^"]*)"/g;
+  const sections = [...html.matchAll(sectionRe)].map((m) => ({ index: m.index!, country: decodeEntities(m[1]) }));
+  if (!sections.length) return [];
+  const countryNames = sections.map((s) => s.country).filter((c) => c !== ONLINE_SECTION && c !== FLAGSHIP_SECTION);
+
+  const stores: ScrapedStore[] = [];
+  sections.forEach((section, i) => {
+    if (section.country === ONLINE_SECTION) return;
+    const body = html.slice(section.index, sections[i + 1]?.index ?? html.length);
+
+    // Items follow their group title, so track the latest title seen
+    const tokenRe = /stockists__group-title">([^<]*)<|<li class="stockists__item"[^>]*data-search="([^"]*)"[^>]*>([\s\S]*?)<\/li>/g;
+    let group: string | undefined;
+    for (const m of body.matchAll(tokenRe)) {
+      if (m[1] !== undefined) { group = decodeEntities(m[1]).trim(); continue; }
+      const name = decodeEntities(m[3].match(/stockists__name">([^<]*)</)?.[1] ?? "").trim();
+      const address = decodeEntities(m[3].match(/stockists__address">([^<]*)</)?.[1] ?? "").trim();
+      if (!name) continue;
+
+      let countryName = section.country;
+      if (countryName === FLAGSHIP_SECTION) {
+        const search = decodeEntities(m[2]).toLowerCase();
+        countryName = countryNames.find((c) => search.endsWith(` ${c.toLowerCase()}`)) ?? "";
+        if (!countryName) continue;
+      }
+      const country = normalizeCountry(countryName) ?? countryName;
+      stores.push({ name, address: address || undefined, country, ...cityAndRegion(country, address, group) });
+    }
+  });
+  return stores;
+}
+
+function cityAndRegion(country: string, address: string, group?: string): { city?: string; state_region?: string } {
+  const parts = address.split(",").map((p) => p.trim()).filter(Boolean);
+  if (STATE_COUNTRIES.has(country)) {
+    // "..., Portland, OR 97209" / "..., Calgary, AB T2N 3P6" / "..., Newtown, NSW 2042"
+    const code = parts.at(-1)?.match(/^([A-Z]{2,3})\s+[A-Z0-9]/)?.[1];
+    return {
+      city: parts.length >= 2 ? parts.at(-2) : undefined,
+      state_region: code ?? group,
+    };
+  }
+  // Group titles are cities, sometimes with a ward first ("Chuo-ku, Tokyo"). Without
+  // one, take the address's last part minus postal-code tokens ("10119 Berlin").
+  const city = group?.split(",").at(-1)?.trim()
+    || parts.at(-1)?.split(/\s+/).filter((w) => !/\d/.test(w)).join(" ");
+  return { city: city || undefined };
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 
 // Claude sometimes wraps the array in code fences or a sentence despite instructions

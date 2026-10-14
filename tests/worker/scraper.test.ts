@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { scrapeBrand, runAllScrapers, upsertStore, slugify } from '../../worker/scraper';
+import { scrapeBrand, runAllScrapers, upsertStore, slugify, parseStockistsList } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA = path.resolve(__dirname, '../../schema.sql');
@@ -131,6 +131,90 @@ describe('scrapeBrand — html_static', () => {
 
     const stores = await db.prepare(`SELECT * FROM stores`).all<{ slug: string }>();
     expect(stores.results.length).toBeGreaterThan(0);
+  });
+});
+
+// ─── parseStockistsList ───────────────────────────────────────
+
+// Trimmed from merzbschwanen.com/pages/store-locator
+const STOCKISTS_HTML = `
+<section class="stockists__country" id="stockists-germany" data-country="Germany">
+  <h4 class="stockists__group-title">Aachen</h4><svg></svg></summary>
+  <ul class="stockists__list" role="list">
+    <li class="stockists__item" data-search="dreist wirichsbongardstr. 12, 52062 aachen germany">
+      <span class="stockists__name">Dreist</span>
+      <span class="stockists__address">Wirichsbongardstr. 12, 52062 Aachen</span>
+    </li>
+  </ul>
+</section>
+<section class="stockists__country" id="stockists-united-states" data-country="United States">
+  <h4 class="stockists__group-title">Colorado</h4><svg></svg></summary>
+  <ul class="stockists__list" role="list">
+    <li class="stockists__item" data-search="berkeley supply store 4040 tennyson street, denver, co united states">
+      <span class="stockists__name">Berkeley Supply Store</span>
+      <span class="stockists__address">4040 Tennyson Street, Denver, CO</span>
+    </li>
+    <li class="stockists__item" data-search="cave &amp; post 509 w. mcdowell rd., phoenix, az 85003 united states">
+      <span class="stockists__name">Cave &amp; Post Trading Co.</span>
+      <span class="stockists__address">509 W. McDowell Rd., Phoenix, AZ 85003</span>
+    </li>
+  </ul>
+</section>
+<section class="stockists__country" id="stockists-japan" data-country="Japan">
+  <h4 class="stockists__group-title">Chuo-ku, Tokyo</h4><svg></svg></summary>
+  <ul class="stockists__list" role="list">
+    <li class="stockists__item" data-search="arch tokyo s building 3f, chuo-ku, tokyo 103-000 japan">
+      <span class="stockists__name">ARCH TOKYO</span>
+      <span class="stockists__address">S Building 3F, Chuo-ku, Tokyo 103-000</span>
+    </li>
+  </ul>
+</section>
+<section class="stockists__country" id="stockists-online" data-country="Online">
+  <ul class="stockists__list" role="list">
+    <li class="stockists__item" data-search="ssense">
+      <span class="stockists__name">SSENSE</span>
+    </li>
+  </ul>
+</section>
+<section class="stockists__country" id="stockists-flagship-stores" data-country="Flagship Stores">
+  <ul class="stockists__list" role="list">
+    <li class="stockists__item" data-search="merz b. schwanen berlin (mitte) store gormannstraße 25, 10119 berlin germany">
+      <span class="stockists__name">Merz b. Schwanen Berlin (Mitte) Store</span>
+      <span class="stockists__address">Gormannstraße 25, 10119 Berlin</span>
+    </li>
+  </ul>
+</section>`;
+
+describe('parseStockistsList', () => {
+  it('returns [] for pages without the stockists list', () => {
+    expect(parseStockistsList('<html><body>Green Shop Seattle WA</body></html>')).toEqual([]);
+  });
+
+  it('parses stores by country, taking city and region from the address or group', () => {
+    expect(parseStockistsList(STOCKISTS_HTML)).toEqual([
+      { name: 'Dreist', address: 'Wirichsbongardstr. 12, 52062 Aachen', country: 'DE', city: 'Aachen' },
+      { name: 'Berkeley Supply Store', address: '4040 Tennyson Street, Denver, CO', country: 'US', city: 'Denver', state_region: 'Colorado' },
+      { name: 'Cave & Post Trading Co.', address: '509 W. McDowell Rd., Phoenix, AZ 85003', country: 'US', city: 'Phoenix', state_region: 'AZ' },
+      { name: 'ARCH TOKYO', address: 'S Building 3F, Chuo-ku, Tokyo 103-000', country: 'JP', city: 'Tokyo' },
+      { name: 'Merz b. Schwanen Berlin (Mitte) Store', address: 'Gormannstraße 25, 10119 Berlin', country: 'DE', city: 'Berlin' },
+    ]);
+  });
+
+  it('html_static uses the parsed list without calling Claude', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags) VALUES (1, 'Merz b. Schwanen', 'merz-b-schwanen', 'html_static', 'https://www.merzbschwanen.com/pages/store-locator', '[]')`).run();
+
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, text: async () => STOCKISTS_HTML });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const brand = { id: 1, name: 'Merz b. Schwanen', slug: 'merz-b-schwanen', store_locator_url: 'https://www.merzbschwanen.com/pages/store-locator', scrape_strategy: 'html_static' as const };
+    await scrapeBrand(brand, env);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const log = await db.prepare(`SELECT status, stores_found FROM scrape_logs LIMIT 1`).first<{ status: string; stores_found: number }>();
+    expect(log).toEqual({ status: 'success', stores_found: 5 });
+    const denver = await db.prepare(`SELECT state_region FROM stores WHERE name = 'Berkeley Supply Store'`).first<{ state_region: string }>();
+    expect(denver?.state_region).toBe('CO');
   });
 });
 
