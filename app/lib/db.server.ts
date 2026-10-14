@@ -213,6 +213,52 @@ export async function createStore(context: AppLoadContext, data: Partial<Store>)
 
 // ── Brand<->Store links ──────────────────────────────────────
 
+export const BRAND_LINKED_STORES_PAGE_SIZE = 50;
+
+export async function getLinkedStoresForBrand(
+  context: AppLoadContext,
+  brandId: number,
+  page = 1,
+  pageSize = BRAND_LINKED_STORES_PAGE_SIZE,
+): Promise<{ stores: Store[]; total: number }> {
+  const db = getDB(context);
+  const offset = (Math.max(1, page) - 1) * pageSize;
+  const [result, count] = await Promise.all([
+    db.prepare(`
+      SELECT s.* FROM stores s
+      JOIN brand_stores bs ON bs.store_id = s.id
+      WHERE bs.brand_id = ?
+      ORDER BY s.country, s.state_region, s.city, s.name
+      LIMIT ? OFFSET ?
+    `).bind(brandId, pageSize, offset).all<Store>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM brand_stores WHERE brand_id = ?`)
+      .bind(brandId).first<{ n: number }>(),
+  ]);
+  return { stores: result.results, total: count?.n ?? 0 };
+}
+
+// Active stores matching name or city that are not yet linked to the brand.
+export async function searchStoresToLink(
+  context: AppLoadContext,
+  brandId: number,
+  query: string,
+  limit = 20,
+): Promise<Store[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const db = getDB(context);
+  const like = `%${q}%`;
+  const result = await db.prepare(`
+    SELECT * FROM stores
+    WHERE active = 1
+      AND (name LIKE ? OR city LIKE ?)
+      AND id NOT IN (SELECT store_id FROM brand_stores WHERE brand_id = ?)
+    ORDER BY name
+    LIMIT ?
+  `).bind(like, like, brandId, limit).all<Store>();
+  return result.results;
+}
+
 export async function linkBrandStore(
   context: AppLoadContext,
   brandId: number,
