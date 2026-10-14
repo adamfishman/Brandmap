@@ -98,7 +98,12 @@ export default function StoreDetailPage() {
           <div className="brands-grid">
             {store.brands.map((brand) => (
               <Link key={brand.id} to={`/brands/${brand.slug}`} className="brand-card">
-                <div className="brand-card__name">{brand.name}</div>
+                <div className="brand-card__name">
+                  {brand.name}
+                  {brand.relationship === "own" && (
+                    <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                  )}
+                </div>
                 {brand.sustainability_notes && (
                   <p className="brand-card__notes">{brand.sustainability_notes}</p>
                 )}

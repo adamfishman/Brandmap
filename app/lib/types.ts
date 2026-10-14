@@ -39,7 +39,11 @@ export interface BrandStore {
   store_id: number;
   confirmed: number;
   source: string;
+  relationship: BrandStoreRelationship;
 }
+
+// 'own' marks a brand's own shop (e.g. a flagship) rather than an independent stockist.
+export type BrandStoreRelationship = "stockist" | "own";
 
 export interface ScrapeLog {
   id: number;
@@ -53,11 +57,11 @@ export interface ScrapeLog {
 }
 
 export interface StoreWithBrands extends Store {
-  brands: Brand[];
+  brands: (Brand & { relationship?: BrandStoreRelationship })[];
 }
 
 export interface BrandWithStores extends Brand {
-  stores: Store[];
+  stores: (Store & { relationship?: BrandStoreRelationship })[];
   parsedTags: string[];
 }
 
