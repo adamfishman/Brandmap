@@ -5,9 +5,17 @@ import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
 
 // Prevent the scraper from running actual network/DB operations
-vi.mock('../../worker/scraper', () => ({
-  runAllScrapers: vi.fn().mockResolvedValue(undefined),
-}));
+vi.mock('../../worker/scraper', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../worker/scraper')>();
+  return {
+    getScrapableBrands: actual.getScrapableBrands,
+    scrapeBrand: vi.fn(async (brand: { id: number }, env: { DB: D1Database }) => {
+      await env.DB.prepare(
+        `INSERT INTO scrape_logs (brand_id, status, stores_found, stores_added, message) VALUES (?, 'success', 4, 2, 'ok')`
+      ).bind(brand.id).run();
+    }),
+  };
+});
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA = path.resolve(__dirname, '../../schema.sql');
@@ -17,7 +25,7 @@ async function setup() {
   const ctx = makeContext(db);
 
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy) VALUES ('A', 'a', '[]', 1, 'manual')`).run();
-  await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy) VALUES ('B', 'b', '[]', 1, 'manual')`).run();
+  await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy, store_locator_url) VALUES ('B', 'b', '[]', 1, 'html_static', 'https://b.example.com')`).run();
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy) VALUES ('C', 'c', '[]', 0, 'manual')`).run();
   await db.prepare(`INSERT INTO stores (name, slug, city, country, active) VALUES ('S1', 's1', 'Portland', 'US', 1)`).run();
   await db.prepare(`INSERT INTO scrape_logs (status, stores_found, stores_added) VALUES ('success', 3, 1)`).run();
@@ -38,6 +46,7 @@ describe('admin dashboard loader', () => {
     expect(data.storeCount).toBe(1);
     expect(data.lastScrape).not.toBeNull();
     expect(data.lastScrape.status).toBe('success');
+    expect(data.scrapableBrands).toEqual([{ id: 2, name: 'B' }]); // active, non-manual only
   });
 
   it('returns lastScrape=null when no logs exist', async () => {
@@ -54,24 +63,39 @@ describe('admin dashboard loader', () => {
   });
 });
 
-describe('admin dashboard action', () => {
-  it('calls ctx.waitUntil and returns { started: true }', async () => {
-    const db = makeD1(SCHEMA);
-    const waitUntil = vi.fn();
-    const ctx = {
-      cloudflare: {
-        env: { DB: db, ANTHROPIC_API_KEY: 'test', ADMIN_SECRET: 'test', ENVIRONMENT: 'test' },
-        ctx: { waitUntil, passThroughOnException: vi.fn() },
-      },
-    } as any;
+describe('admin scrape action', () => {
+  it('scrapes one brand and returns its latest log', async () => {
+    const { ctx } = await setup();
+    const { action } = await import('~/routes/admin.scrape.$id');
 
-    const { action } = await import('~/routes/_admin.admin._index');
-
-    const req = new Request('http://localhost/admin', { method: 'POST' });
-    const res = await action({ request: req, context: ctx, params: {} });
+    const req = new Request('http://localhost/admin/scrape/2', {
+      method: 'POST',
+      headers: { 'CF-Access-Jwt-Assertion': 'jwt' },
+    });
+    const res = await action({ request: req, context: ctx, params: { id: '2' } });
     const data = await (res as Response).json() as any;
 
-    expect(data.started).toBe(true);
-    expect(waitUntil).toHaveBeenCalledOnce();
+    expect(data).toMatchObject({ id: 2, name: 'B', status: 'success', stores_found: 4, stores_added: 2 });
+  });
+
+  it('throws 404 for an unknown brand', async () => {
+    const { ctx } = await setup();
+    const { action } = await import('~/routes/admin.scrape.$id');
+
+    const req = new Request('http://localhost/admin/scrape/999', {
+      method: 'POST',
+      headers: { 'CF-Access-Jwt-Assertion': 'jwt' },
+    });
+    await expect(action({ request: req, context: ctx, params: { id: '999' } }))
+      .rejects.toMatchObject({ status: 404 });
+  });
+
+  it('throws 401 without an Access JWT', async () => {
+    const { ctx } = await setup();
+    const { action } = await import('~/routes/admin.scrape.$id');
+
+    const req = new Request('http://localhost/admin/scrape/2', { method: 'POST' });
+    await expect(action({ request: req, context: ctx, params: { id: '2' } }))
+      .rejects.toMatchObject({ status: 401 });
   });
 });
