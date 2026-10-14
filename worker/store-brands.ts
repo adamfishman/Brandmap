@@ -183,23 +183,24 @@ async function fetchHtml(url: string): Promise<string> {
 }
 
 // Brand names compare by slug, ignoring trailing words brands drop inconsistently
-// ("Naked & Famous Denim" vs "Naked & Famous", "UES Mfg" vs "UES")
+// ("Naked & Famous Denim" vs "Naked & Famous", "UES Mfg" vs "UES") and spacing
+// ("FULLCOUNT" vs "Full Count", "F E R A" vs "FERA")
 export function brandKey(name: string): string {
   return slugify(name)
     .replace(/^the-/, "")
-    .replace(/-(denim|clothing|apparel|co|company|mfg|inc|ltd|official|studio|japan|usa)$/, "");
+    .replace(/-(denim|clothing|apparel|co|company|mfg|inc|ltd|official|studio|japan|usa)$/, "")
+    .replace(/-/g, "");
 }
 
 export function cleanBrandNames(names: string[], storeName: string): string[] {
-  // Compare without separators so "F E R A" still matches the store "FERA"
-  const storeKey = brandKey(storeName).replace(/-/g, "");
+  const storeKey = brandKey(storeName);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of names) {
     const name = raw.replace(/\s+/g, " ").trim();
     const key = brandKey(name);
     if (name.length < 2 || name.length > 60 || !key) continue;
-    if (JUNK_NAMES.has(key) || key.replace(/-/g, "") === storeKey || seen.has(key)) continue;
+    if (JUNK_NAMES.has(slugify(name)) || key === storeKey || seen.has(key)) continue;
     seen.add(key);
     out.push(name);
     if (out.length >= MAX_BRANDS_PER_STORE) break;

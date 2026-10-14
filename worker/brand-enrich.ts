@@ -72,9 +72,14 @@ Search the web, then reply with ONLY a JSON object and nothing else:
   "fit_reason": "one short sentence on why it does or doesn't fit"
 }
 Prefer these existing tags where they fit: ${vocabulary.join(", ") || "denim, workwear, footwear, japanese, made-in-usa"}.
-Set "is_brand": false if this isn't a product brand (for example the retailer's own store name, a gift card, or a product category). Use null for anything you can't verify; don't guess URLs.
+Set "is_brand": false if this isn't a product brand (for example the retailer's own store name, a gift card, or a product category). Use null for anything you can't verify; don't guess URLs. For "store_locator_url", give only a page that lists the brand's stockists or store locations, not an about or contact page.
 
-"fits" is whether the brand belongs in Brandmap. It fits if it shows real care in how things are made: independent or family-run labels, heritage makers, small-batch or specialist production (Japanese denim mills, loopwheel knits, Goodyear-welted boots), named domestic or ethical factories, durable materials, or credible sustainability practice. It does not fit if it is fast fashion (Zara, H&M, Shein, Uniqlo-style volume), a mass-market or mall brand, a trend-driven label with no evidence of quality or responsible production, a dropshipped or generic private label, or a merch/novelty line. Judge from what you find, not the price.`;
+"fits" is whether the brand belongs in Brandmap. Be strict; when in doubt it does not fit.
+It fits only if ALL of these hold:
+- It makes clothing, footwear, or wearable accessories (bags, belts, hats, socks, jewellery). Candles, incense, home goods, objects, cosmetics and food do not fit.
+- It is independent: founder-, family- or maker-run, not owned by a larger group or conglomerate, and not a large brand sold mainly through department stores and wide wholesale.
+- You found concrete evidence of care in how things are made: specialist or small-batch production, named mills or factories, domestic or ethical manufacturing, durable materials, or credible sustainability practice.
+It does not fit if it is fast fashion (Zara, H&M, Shein), mass-market, a trend- or hype-driven label, a licensed or merch-led line, a generic private label, or if you couldn't find enough about it to verify the points above. Judge from what you find, not the price.`;
 
   const answerText = await callClaude(env, {
     model: "claude-haiku-5-5",
@@ -111,7 +116,7 @@ export async function applyEnrichment(
 
   const website = safeHttpUrl(answer.website_url?.trim());
   const instagram = instagramUrl(answer.instagram_url);
-  const locator = safeHttpUrl(answer.store_locator_url?.trim());
+  const locator = stockistUrl(answer.store_locator_url);
   const description = answer.description?.trim() || null;
   const tags = cleanTags(answer.tags);
 
@@ -137,9 +142,11 @@ export async function applyEnrichment(
     return { outcome: "updated", detail: "left as is (search says not a brand)" };
   }
 
-  // A discovered brand with the same website as one we have is the same brand ("MATiAS 2" / "Matias")
-  if (discovered && website) {
-    const twin = await findBrandByWebsite(env, website, brand.id);
+  // A discovered brand with the same website or name as one we have is the same brand
+  // ("MATiAS 2" / "Matias", "FULLCOUNT" / "Full Count")
+  if (discovered) {
+    const twin = (website && await findBrandByWebsite(env, website, brand.id))
+      || await findBrandByName(env, [brand.name, answer.name ?? ""], brand.id);
     if (twin) {
       await env.DB.prepare(`
         INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship)
@@ -152,8 +159,8 @@ export async function applyEnrichment(
   }
 
   // Retailers often list brands in caps; take the brand's own spelling if it's the same name
-  const name = discovered && answer.name?.trim() && brandKey(answer.name) === brandKey(brand.name)
-    ? answer.name.trim()
+  const name = discovered
+    ? displayName(answer.name?.trim() && brandKey(answer.name) === brandKey(brand.name) ? answer.name.trim() : brand.name)
     : brand.name;
 
   await env.DB.prepare(`
@@ -177,6 +184,30 @@ export async function applyEnrichment(
   const found = [website && "website", instagram && "instagram", locator && "locator", description && "description", tags.length && "tags"]
     .filter(Boolean).join(", ");
   return { outcome: discovered ? "published" : "updated", detail: found || "nothing found" };
+}
+
+// Locator answers sometimes point at an about or contact page; keep only stockist-looking pages
+export function stockistUrl(url: string | null | undefined): string | null {
+  const safe = safeHttpUrl(url?.trim());
+  if (!safe) return null;
+  const { pathname, hash } = new URL(safe);
+  return /stockist|retailer|store|shop-?list|location|where-?to-?buy|dealer|find-?us|points?-of-sale/i.test(pathname + hash)
+    ? safe
+    : null;
+}
+
+// All-caps retailer listings ("JAPAN BLUE") become "Japan Blue"; short one-word names stay
+// as acronyms ("GRP", "UES") and mixed-case names ("orSlow", "3sixteen") are left alone
+export function displayName(name: string): string {
+  if (name !== name.toUpperCase() || !/[A-Z]{4}/.test(name)) return name;
+  const small = new Set(["and", "of", "the", "for"]);
+  const words = name.split(" ");
+  return words.map((word, i) => {
+    const lower = word.toLowerCase();
+    if (i > 0 && small.has(lower)) return lower;
+    if (words.length === 1 && word.replace(/[^A-Z]/g, "").length <= 3) return word;
+    return lower.replace(/(^|[/+&.-])([a-z])/g, (_, sep, c) => sep + c.toUpperCase());
+  }).join(" ");
 }
 
 function instagramUrl(url: string | null | undefined): string | null {
@@ -213,6 +244,17 @@ async function findBrandByWebsite(
     const url = safeHttpUrl(b.website_url);
     return url !== null && hostOf(url) === host;
   }) ?? null;
+}
+
+async function findBrandByName(
+  env: Pick<Env, "DB">, names: string[], excludeId: number,
+): Promise<{ id: number; name: string } | null> {
+  const keys = new Set(names.map(brandKey).filter(Boolean));
+  const { results } = await env.DB.prepare(`
+    SELECT id, name, slug FROM brands WHERE id != ? AND (review_status IS NULL OR review_status = 'pending') ORDER BY id
+  `).bind(excludeId).all<{ id: number; name: string; slug: string }>();
+  // Prefer curated brands (no review_status) by taking the lowest id
+  return results.find((b) => keys.has(brandKey(b.name)) || keys.has(brandKey(b.slug))) ?? null;
 }
 
 async function seenAtStores(env: Pick<Env, "DB">, brandId: number): Promise<string[]> {

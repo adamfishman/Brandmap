@@ -7,7 +7,7 @@ import { geocodeStore } from '../../worker/geocode';
 import { brandKey, cleanBrandNames, findBrandPageUrl, scrapeStoreBrands } from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
-import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
+import { applyEnrichment, cleanTags, displayName, enrichBrand, stockistUrl } from '../../worker/brand-enrich';
 import {
   acceptSuggestedWebsite, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
 } from '~/lib/db.server';
@@ -399,3 +399,61 @@ describe('enrichment', () => {
 function env0(db: D1Database) {
   return { DB: db } as any;
 }
+
+describe('enrichment cleanup rules', () => {
+  it('fixes all-caps retailer names but keeps acronyms and stylized names', () => {
+    expect(displayName('JAPAN BLUE')).toBe('Japan Blue');
+    expect(displayName('NICHOLSON AND NICHOLSON')).toBe('Nicholson and Nicholson');
+    expect(displayName('RE/DONE')).toBe('Re/Done');
+    expect(displayName("HOWLIN'")).toBe("Howlin'");
+    expect(displayName('3SIXTEEN')).toBe('3sixteen');
+    expect(displayName('GRP')).toBe('GRP');
+    expect(displayName("KATO'")).toBe("Kato'");
+    expect(displayName('orSlow')).toBe('orSlow');
+    expect(displayName('INDI + ASH')).toBe('Indi + Ash');
+  });
+
+  it('keeps only stockist-looking locator pages', () => {
+    expect(stockistUrl('https://a.com/pages/stockists')).toBe('https://a.com/pages/stockists');
+    expect(stockistUrl('https://a.com/en/store-locator.html')).toBe('https://a.com/en/store-locator.html');
+    expect(stockistUrl('https://a.com/retailers/')).toBe('https://a.com/retailers/');
+    expect(stockistUrl('https://a.com/en/pages/about')).toBeNull();
+    expect(stockistUrl('https://a.com/en/pages/aboutus')).toBeNull();
+    expect(stockistUrl('https://a.com/')).toBeNull();
+  });
+
+  it('merges a discovered brand into a curated brand with the same name regardless of spacing', async () => {
+    const { db } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (1, 'S', 's')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (18, 'Full Count', 'full-count', '[]')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (66, 'FULLCOUNT', 'fullcount', '[]', 0, 'pending')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (66, 1, 0, 'store_site')`).run();
+
+    const brand = await db.prepare(`SELECT * FROM brands WHERE id = 66`).first<any>();
+    const r = await applyEnrichment({ DB: db } as any, brand, { is_brand: true, fits: true, name: 'FULLCOUNT' });
+    expect(r).toEqual({ outcome: 'merged', detail: 'merged into Full Count' });
+    const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
+    expect(links.results).toEqual([{ brand_id: 18 }]);
+  });
+
+  it('links store-site vendors to brands regardless of spacing', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (18, 'Full Count', 'full-count', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, 'Shop', 'shop', 'https://shop.example')`).run();
+    stubFetch([['/products.json', () => json({ products: [{ vendor: 'FULLCOUNT' }] })]]);
+    const r = await scrapeStoreBrands({ id: 10, name: 'Shop', website_url: 'https://shop.example' }, env);
+    expect(r).toMatchObject({ linked: 1, newBrands: 0 });
+  });
+
+  it('asks the model to reject non-apparel, non-independent and unverifiable brands', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (1, 'X', 'x', '[]', 0, 'pending')`).run();
+    const fetchMock = stubFetch([['api.anthropic.com', () => claudeText('{"is_brand": true, "fits": false, "fit_reason": "Candles"}')]]);
+    const r = await enrichBrand((await db.prepare(`SELECT * FROM brands WHERE id = 1`).first<any>())!, env);
+    expect(r).toEqual({ outcome: 'rejected', detail: "Doesn't fit: Candles" });
+    const prompt = JSON.parse(fetchMock.mock.calls[0][1].body).messages[0].content;
+    expect(prompt).toMatch(/Candles, incense, home goods/);
+    expect(prompt).toMatch(/not owned by a larger group/);
+    expect(prompt).toMatch(/couldn't find enough about it/);
+  });
+});
