@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NavLink, Outlet, useNavigate } from "@remix-run/react";
+import { NavLink, Outlet, useNavigate } from "react-router";
 
 export default function PublicLayout() {
   const [menuOpen, setMenuOpen] = useState(false);

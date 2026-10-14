@@ -1,4 +1,4 @@
-import type { AppLoadContext } from "@remix-run/cloudflare";
+import type { AppLoadContext } from "react-router";
 import type { Brand, BrandWithStores, Store, StoreWithBrands } from "./types";
 import { parseTags } from "./types";
 

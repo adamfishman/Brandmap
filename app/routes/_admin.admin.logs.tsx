@@ -1,13 +1,12 @@
-import { json } from "@remix-run/cloudflare";
-import { useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getRecentScrapeLogs } from "~/lib/db.server";
 
 export const meta: MetaFunction = () => [{ title: "Scrape Logs — Admin" }];
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const logs = await getRecentScrapeLogs(context, 50);
-  return json({ logs: logs.results });
+  return { logs: logs.results };
 }
 
 export default function AdminLogsPage() {

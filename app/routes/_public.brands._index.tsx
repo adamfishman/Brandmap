@@ -1,6 +1,5 @@
-import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData, useSearchParams } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Link, useLoaderData, useSearchParams } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands } from "~/lib/db.server";
 import type { BrandWithStores } from "~/lib/types";
 
@@ -12,7 +11,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
   const allTags = Array.from(
     new Set(brands.flatMap(b => b.parsedTags))
   ).sort();
-  return json({ brands, allTags });
+  return { brands, allTags };
 }
 
 export default function BrandsPage() {

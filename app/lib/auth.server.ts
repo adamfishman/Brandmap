@@ -1,4 +1,4 @@
-import type { AppLoadContext } from "@remix-run/cloudflare";
+import type { AppLoadContext } from "react-router";
 
 /**
  * Cloudflare Access injects a signed JWT in the CF-Access-Jwt-Assertion header.
