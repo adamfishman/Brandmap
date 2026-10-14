@@ -1,4 +1,4 @@
-import { createRequestHandler } from "@remix-run/cloudflare";
+import { createRequestHandler } from "react-router";
 import { requireAdminForEnv } from "../app/lib/auth.server";
 // @ts-ignore
 import * as build from "../build/server/index.js";

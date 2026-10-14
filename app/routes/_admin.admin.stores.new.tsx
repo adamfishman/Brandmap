@@ -1,7 +1,6 @@
-import { redirect } from "@remix-run/cloudflare";
+import { redirect, Form, Link, useActionData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
-import { Form, Link, useActionData } from "@remix-run/react";
-import type { ActionFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import type { ActionFunctionArgs, MetaFunction } from "react-router";
 import { createStore } from "~/lib/db.server";
 
 export const meta: MetaFunction = () => [{ title: "New Store — Admin" }];

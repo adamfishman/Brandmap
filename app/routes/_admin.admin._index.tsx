@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { json } from "@remix-run/cloudflare";
+
+import { Link, useLoaderData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs } from "@remix-run/cloudflare";
+import type { LoaderFunctionArgs } from "react-router";
 import { getScrapableBrands } from "../../worker/scraper";
 
 // Matches the gap runAllScrapers leaves between brands
@@ -21,12 +21,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     getScrapableBrands({ DB: db }),
   ]);
 
-  return json({
+  return {
     brandCount: brandsRow?.count ?? 0,
     storeCount: storesRow?.count ?? 0,
     lastScrape: logsRow ?? null,
     scrapableBrands: scrapable.map((b) => ({ id: b.id, name: b.name })),
-  });
+  };
 }
 
 export default function AdminDashboard() {

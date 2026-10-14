@@ -1,7 +1,6 @@
-import { json, redirect } from "@remix-run/cloudflare";
+import { redirect, Form, Link, useLoaderData, useActionData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
-import { Form, Link, useLoaderData, useActionData } from "@remix-run/react";
-import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoreById, updateStore, deleteStore } from "~/lib/db.server";
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
@@ -12,7 +11,7 @@ export async function loader({ params, context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
   const store = await getStoreById(context, Number(params.id));
   if (!store) throw new Response("Not Found", { status: 404 });
-  return json({ store });
+  return { store };
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
@@ -44,7 +43,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     active: form.get("active") === "1" ? 1 : 0,
   });
 
-  return json({ ok: true });
+  return { ok: true };
 }
 
 export default function EditStorePage() {

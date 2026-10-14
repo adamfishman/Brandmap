@@ -1,14 +1,13 @@
-import { json, redirect } from "@remix-run/cloudflare";
+import { redirect, Form, Link, useLoaderData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
-import { Form, Link, useLoaderData } from "@remix-run/react";
-import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/cloudflare";
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getAllBrandsAdmin, setBrandActive } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
   const brands = await getAllBrandsAdmin(context);
-  return json({ brands });
+  return { brands };
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {

@@ -1,10 +1,8 @@
-import { json } from "@remix-run/cloudflare";
-import { Form, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Form, useLoaderData, Link } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoresNearCity } from "~/lib/db.server";
 import type { StoreWithBrands } from "~/lib/types";
 import StoreMap from "~/components/StoreMap";
-import { Link } from "@remix-run/react";
 
 export const meta: MetaFunction = () => [
   { title: "Travel — Brandmap" },
@@ -14,10 +12,10 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const city = url.searchParams.get("city")?.trim() ?? "";
 
-  if (!city) return json({ stores: [], city: "" });
+  if (!city) return { stores: [], city: "" };
 
   const stores = await getStoresNearCity(context, city);
-  return json({ stores, city });
+  return { stores, city };
 }
 
 export default function TravelPage() {

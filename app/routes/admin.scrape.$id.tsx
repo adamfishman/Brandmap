@@ -1,5 +1,4 @@
-import { json } from "@remix-run/cloudflare";
-import type { ActionFunctionArgs } from "@remix-run/cloudflare";
+import type { ActionFunctionArgs } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import { getBrandById } from "~/lib/db.server";
 import { scrapeBrand } from "../../worker/scraper";
@@ -26,5 +25,5 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
      FROM scrape_logs WHERE brand_id = ? ORDER BY id DESC LIMIT 1`
   ).bind(id).first<{ status: string; stores_found: number; stores_added: number; message: string }>();
 
-  return json({ id, name: brand.name, ...log });
+  return { id, name: brand.name, ...log };
 }

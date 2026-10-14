@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { makeContext } from '../mocks/context';
+import { makeContext, routeArgs } from '../mocks/context';
 import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
 
 // Prevent the scraper from running actual network/DB operations
@@ -54,8 +54,8 @@ describe('admin dashboard loader', () => {
     const { loader } = await import('~/routes/_admin.admin._index');
 
     const req = await adminRequest('http://localhost/admin');
-    const res = await loader({ request: req, context: ctx, params: {} });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: {} }));
+    const data = res as any;
 
     expect(data.brandCount).toBe(2); // only active brands
     expect(data.storeCount).toBe(1);
@@ -70,8 +70,8 @@ describe('admin dashboard loader', () => {
     const { loader } = await import('~/routes/_admin.admin._index');
 
     const req = await adminRequest('http://localhost/admin');
-    const res = await loader({ request: req, context: ctx, params: {} });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: {} }));
+    const data = res as any;
 
     expect(data.brandCount).toBe(0);
     expect(data.lastScrape).toBeNull();
@@ -84,8 +84,8 @@ describe('admin scrape action', () => {
     const { action } = await import('~/routes/admin.scrape.$id');
 
     const req = await adminRequest('http://localhost/admin/scrape/2', { method: 'POST' });
-    const res = await action({ request: req, context: ctx, params: { id: '2' } });
-    const data = await (res as Response).json() as any;
+    const res = await action(routeArgs({ request: req, context: ctx, params: { id: '2' } }));
+    const data = res as any;
 
     expect(data).toMatchObject({ id: 2, name: 'B', status: 'success', stores_found: 4, stores_added: 2 });
   });
@@ -95,7 +95,7 @@ describe('admin scrape action', () => {
     const { action } = await import('~/routes/admin.scrape.$id');
 
     const req = await adminRequest('http://localhost/admin/scrape/999', { method: 'POST' });
-    await expect(action({ request: req, context: ctx, params: { id: '999' } }))
+    await expect(action(routeArgs({ request: req, context: ctx, params: { id: '999' } })))
       .rejects.toMatchObject({ status: 404 });
   });
 
@@ -104,7 +104,7 @@ describe('admin scrape action', () => {
     const { action } = await import('~/routes/admin.scrape.$id');
 
     const req = new Request('http://localhost/admin/scrape/2', { method: 'POST' });
-    await expect(action({ request: req, context: ctx, params: { id: '2' } }))
+    await expect(action(routeArgs({ request: req, context: ctx, params: { id: '2' } })))
       .rejects.toMatchObject({ status: 401 });
   });
 });

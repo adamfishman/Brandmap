@@ -1,6 +1,5 @@
-import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoreBySlug } from "~/lib/db.server";
 import { safeHttpUrl } from "~/lib/url";
 import StoreMap from "~/components/StoreMap";
@@ -12,7 +11,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 export async function loader({ params, context }: LoaderFunctionArgs) {
   const store = await getStoreBySlug(context, params.slug!);
   if (!store) throw new Response("Not Found", { status: 404 });
-  return json({ store });
+  return { store };
 }
 
 export default function StoreDetailPage() {

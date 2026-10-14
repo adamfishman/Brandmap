@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { makeContext } from '../mocks/context';
+import { makeContext, routeArgs } from '../mocks/context';
 
 vi.mock('~/components/StoreMap', () => ({ default: () => null }));
 
@@ -27,8 +27,8 @@ describe('stores index loader', () => {
     const { loader } = await import('~/routes/_public.stores._index');
 
     const req = new Request('http://localhost/stores');
-    const res = await loader({ request: req, context: ctx, params: {} });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: {} }));
+    const data = res as any;
 
     expect(data.stores).toHaveLength(1);
     expect(data.stores[0].slug).toBe('active-store');
@@ -41,8 +41,8 @@ describe('store slug loader', () => {
     const { loader } = await import('~/routes/_public.stores.$slug');
 
     const req = new Request('http://localhost/stores/active-store');
-    const res = await loader({ request: req, context: ctx, params: { slug: 'active-store' } });
-    const data = await (res as Response).json() as any;
+    const res = await loader(routeArgs({ request: req, context: ctx, params: { slug: 'active-store' } }));
+    const data = res as any;
 
     expect(data.store.slug).toBe('active-store');
     expect(data.store.brands).toHaveLength(1);
@@ -56,7 +56,7 @@ describe('store slug loader', () => {
     const req = new Request('http://localhost/stores/nope');
     let thrown: unknown;
     try {
-      await loader({ request: req, context: ctx, params: { slug: 'nope' } });
+      await loader(routeArgs({ request: req, context: ctx, params: { slug: 'nope' } }));
     } catch (e) {
       thrown = e;
     }
@@ -71,7 +71,7 @@ describe('store slug loader', () => {
     const req = new Request('http://localhost/stores/inactive-store');
     let thrown: unknown;
     try {
-      await loader({ request: req, context: ctx, params: { slug: 'inactive-store' } });
+      await loader(routeArgs({ request: req, context: ctx, params: { slug: 'inactive-store' } }));
     } catch (e) {
       thrown = e;
     }

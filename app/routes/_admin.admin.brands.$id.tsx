@@ -1,7 +1,6 @@
-import { json, redirect } from "@remix-run/cloudflare";
+import { redirect, Form, Link, useLoaderData, useActionData } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
-import { Form, Link, useLoaderData, useActionData } from "@remix-run/react";
-import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import {
   getBrandById,
   updateBrand,
@@ -34,10 +33,10 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
   if (!brand) throw new Response("Not Found", { status: 404 });
 
   const pageCount = Math.max(1, Math.ceil(linked.total / BRAND_LINKED_STORES_PAGE_SIZE));
-  return json({
+  return {
     brand, q, matches, page, pageCount,
     linkedStores: linked.stores, linkedTotal: linked.total,
-  });
+  };
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
@@ -71,7 +70,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
       store_locator_url: brand.store_locator_url,
       scrape_strategy: brand.scrape_strategy,
     }, env));
-    return json({ scraped: true });
+    return { scraped: true };
   }
 
   // Update
@@ -92,7 +91,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     include_in_global,
   });
 
-  return json({ ok: true });
+  return { ok: true };
 }
 
 export default function EditBrandPage() {

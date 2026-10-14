@@ -1,6 +1,5 @@
-import { json } from "@remix-run/cloudflare";
-import { Link, useLoaderData } from "@remix-run/react";
-import type { LoaderFunctionArgs, MetaFunction } from "@remix-run/cloudflare";
+import { Link, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getBrandBySlug } from "~/lib/db.server";
 import { safeHttpUrl } from "~/lib/url";
 import { parseHours } from "~/lib/types";
@@ -13,7 +12,7 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
 export async function loader({ params, context }: LoaderFunctionArgs) {
   const brand = await getBrandBySlug(context, params.slug!);
   if (!brand) throw new Response("Not Found", { status: 404 });
-  return json({ brand });
+  return { brand };
 }
 
 export default function BrandPage() {
