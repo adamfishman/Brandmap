@@ -21,6 +21,8 @@ import {
   updateStore,
   deleteStore,
   linkBrandStore,
+  getLinkedStoresForBrand,
+  searchStoresToLink,
   unlinkBrandStore,
   getRecentScrapeLogs,
 } from '~/lib/db.server';
@@ -321,6 +323,41 @@ describe('getAllStoresAdmin', () => {
     expect(p1.stores).toHaveLength(2);
     expect(p3.stores).toHaveLength(1);
     expect(p1.total).toBe(5);
+  });
+});
+
+describe('getLinkedStoresForBrand', () => {
+  it('pages only the brand\'s linked stores and reports the total', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    for (let i = 1; i <= 5; i++) await insertStore(db, { id: i, slug: `s${i}` });
+    for (const sid of [1, 2, 3]) await linkBrandStore(ctx, 1, sid);
+
+    const p1 = await getLinkedStoresForBrand(ctx, 1, 1, 2);
+    const p2 = await getLinkedStoresForBrand(ctx, 1, 2, 2);
+    expect(p1.stores).toHaveLength(2);
+    expect(p2.stores).toHaveLength(1);
+    expect(p1.total).toBe(3);
+  });
+});
+
+describe('searchStoresToLink', () => {
+  it('matches name or city, skipping linked and inactive stores', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    await insertStore(db, { id: 1, slug: 's1', city: 'Portland' });
+    await insertStore(db, { id: 2, slug: 's2', city: 'Portland' });
+    await insertStore(db, { id: 3, slug: 's3', city: 'Portland', active: 0 });
+    await insertStore(db, { id: 4, slug: 's4', city: 'Seattle' });
+    await linkBrandStore(ctx, 1, 1);
+
+    const matches = await searchStoresToLink(ctx, 1, 'portland');
+    expect(matches.map((s) => s.id)).toEqual([2]);
+  });
+
+  it('returns nothing for a blank query', async () => {
+    const { ctx } = fresh();
+    expect(await searchStoresToLink(ctx, 1, '  ')).toEqual([]);
   });
 });
 
