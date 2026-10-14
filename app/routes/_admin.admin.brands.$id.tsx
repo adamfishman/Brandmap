@@ -10,6 +10,7 @@ import {
   BRAND_LINKED_STORES_PAGE_SIZE,
   linkBrandStore,
   unlinkBrandStore,
+  setBrandStoreRelationship,
 } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
 import { scrapeBrand } from "../../worker/scraper";
@@ -57,6 +58,12 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
 
   if (_action === "unlink") {
     await unlinkBrandStore(context, id, Number(form.get("store_id")));
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+  }
+
+  if (_action === "set_relationship") {
+    const relationship = form.get("relationship") === "own" ? "own" : "stockist";
+    await setBrandStoreRelationship(context, id, Number(form.get("store_id")), relationship);
     return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
   }
 
@@ -202,7 +209,19 @@ export default function EditBrandPage() {
                   <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
                     {[store.city, store.state_region].filter(Boolean).join(", ")}
                   </span>
+                  {store.relationship === "own" && (
+                    <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                  )}
                 </span>
+                <span style={{ display: "flex", gap: "0.5rem" }}>
+                <Form method="post" style={{ display: "inline" }}>
+                  <input type="hidden" name="_action" value="set_relationship" />
+                  <input type="hidden" name="store_id" value={store.id} />
+                  <input type="hidden" name="relationship" value={store.relationship === "own" ? "stockist" : "own"} />
+                  <button type="submit" className="btn btn--outline btn--small">
+                    {store.relationship === "own" ? "Mark stockist" : "Mark brand store"}
+                  </button>
+                </Form>
                 <Form method="post" style={{ display: "inline" }}>
                   <input type="hidden" name="_action" value="unlink" />
                   <input type="hidden" name="store_id" value={store.id} />
@@ -210,6 +229,7 @@ export default function EditBrandPage() {
                     Remove
                   </button>
                 </Form>
+                </span>
               </div>
             ))}
             {linkedTotal === 0 && (

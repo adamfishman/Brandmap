@@ -1,5 +1,5 @@
 import type { AppLoadContext } from "react-router";
-import type { Brand, BrandWithStores, Store, StoreWithBrands } from "./types";
+import type { Brand, BrandStoreRelationship, BrandWithStores, Store, StoreWithBrands } from "./types";
 import { parseTags } from "./types";
 
 function getDB(context: AppLoadContext) {
@@ -30,11 +30,11 @@ export async function getBrandBySlug(context: AppLoadContext, slug: string): Pro
   if (!brand) return null;
 
   const stores = await db.prepare(`
-    SELECT s.* FROM stores s
+    SELECT s.*, bs.relationship FROM stores s
     JOIN brand_stores bs ON bs.store_id = s.id
     WHERE bs.brand_id = ? AND s.active = 1
-    ORDER BY s.country, s.state_region, s.city
-  `).bind(brand.id).all<Store>();
+    ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city
+  `).bind(brand.id).all<Store & { relationship: BrandStoreRelationship }>();
 
   return {
     ...brand,
@@ -119,11 +119,11 @@ export async function getStoreBySlug(context: AppLoadContext, slug: string): Pro
   if (!store) return null;
 
   const brands = await db.prepare(`
-    SELECT b.* FROM brands b
+    SELECT b.*, bs.relationship FROM brands b
     JOIN brand_stores bs ON bs.brand_id = b.id
     WHERE bs.store_id = ? AND b.active = 1
-    ORDER BY b.name
-  `).bind(store.id).all<Brand>();
+    ORDER BY bs.relationship = 'own' DESC, b.name
+  `).bind(store.id).all<Brand & { relationship: BrandStoreRelationship }>();
 
   return { ...store, brands: brands.results };
 }
@@ -262,17 +262,17 @@ export async function getLinkedStoresForBrand(
   brandId: number,
   page = 1,
   pageSize = BRAND_LINKED_STORES_PAGE_SIZE,
-): Promise<{ stores: Store[]; total: number }> {
+): Promise<{ stores: (Store & { relationship: BrandStoreRelationship })[]; total: number }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
   const [result, count] = await Promise.all([
     db.prepare(`
-      SELECT s.* FROM stores s
+      SELECT s.*, bs.relationship FROM stores s
       JOIN brand_stores bs ON bs.store_id = s.id
       WHERE bs.brand_id = ?
-      ORDER BY s.country, s.state_region, s.city, s.name
+      ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city, s.name
       LIMIT ? OFFSET ?
-    `).bind(brandId, pageSize, offset).all<Store>(),
+    `).bind(brandId, pageSize, offset).all<Store & { relationship: BrandStoreRelationship }>(),
     db.prepare(`SELECT COUNT(*) AS n FROM brand_stores WHERE brand_id = ?`)
       .bind(brandId).first<{ n: number }>(),
   ]);
@@ -310,6 +310,18 @@ export async function linkBrandStore(
   await db.prepare(
     `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 1, 'manual')`
   ).bind(brandId, storeId).run();
+}
+
+export async function setBrandStoreRelationship(
+  context: AppLoadContext,
+  brandId: number,
+  storeId: number,
+  relationship: BrandStoreRelationship
+): Promise<void> {
+  const db = getDB(context);
+  await db.prepare(
+    `UPDATE brand_stores SET relationship = ? WHERE brand_id = ? AND store_id = ?`
+  ).bind(relationship, brandId, storeId).run();
 }
 
 export async function unlinkBrandStore(

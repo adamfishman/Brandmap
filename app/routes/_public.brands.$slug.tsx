@@ -88,7 +88,12 @@ export default function BrandPage() {
                       className="store-row"
                     >
                       <div>
-                        <div className="store-row__name">{store.name}</div>
+                        <div className="store-row__name">
+                          {store.name}
+                          {store.relationship === "own" && (
+                            <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                          )}
+                        </div>
                         <div className="store-row__location">
                           {[store.city, store.state_region, store.country !== "US" ? store.country : null]
                             .filter(Boolean).join(", ")}

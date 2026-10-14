@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS brand_stores (
   store_id   INTEGER NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
   confirmed  INTEGER NOT NULL DEFAULT 1, -- 0 = scraped/unverified, 1 = confirmed
   source     TEXT DEFAULT 'manual',      -- 'manual' | 'scraped' | 'seed'
+  relationship TEXT NOT NULL DEFAULT 'stockist', -- 'stockist' | 'own' (brand's own shop)
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(brand_id, store_id)
 );
