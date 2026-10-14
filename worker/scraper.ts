@@ -7,6 +7,7 @@
  */
 
 import type { Env } from "./index";
+import { safeHttpUrl } from "../app/lib/url";
 
 interface Brand {
   id: number;
@@ -226,7 +227,7 @@ export async function upsertStore(env: Env, brandId: number, store: ScrapedStore
     `).bind(
       store.name, slug, store.address ?? null, store.city ?? null,
       store.state_region ?? null, store.country ?? "US", store.postal_code ?? null,
-      store.lat ?? null, store.lng ?? null, store.website_url ?? null, store.phone ?? null
+      store.lat ?? null, store.lng ?? null, safeHttpUrl(store.website_url), store.phone ?? null
     ).run();
 
     storeId = result.meta.last_row_id as number;

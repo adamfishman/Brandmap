@@ -1,4 +1,5 @@
 import { redirect, Form, Link, useActionData } from "react-router";
+import { requireAdmin } from "~/lib/auth.server";
 import type { ActionFunctionArgs, MetaFunction } from "react-router";
 import { createStore } from "~/lib/db.server";
 
@@ -12,6 +13,7 @@ function toSlug(name: string) {
 }
 
 export async function action({ request, context }: ActionFunctionArgs) {
+  await requireAdmin(request, context);
   const form = await request.formData();
   const name = String(form.get("name") ?? "").trim();
   const slug = String(form.get("slug") ?? "").trim() || toSlug(name);

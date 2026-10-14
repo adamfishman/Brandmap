@@ -1,4 +1,5 @@
 import { Form, Link, useLoaderData, useSearchParams, useSubmit } from "react-router";
+import { requireAdmin } from "~/lib/auth.server";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import {
   ADMIN_STORES_PAGE_SIZE,
@@ -11,6 +12,7 @@ import type { AdminStoreSort } from "~/lib/db.server";
 export const meta: MetaFunction = () => [{ title: "Stores — Admin" }];
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const params = new URL(request.url).searchParams;
   const page = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
   const sortParam = params.get("sort");

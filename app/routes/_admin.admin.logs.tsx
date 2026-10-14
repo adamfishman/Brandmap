@@ -1,10 +1,12 @@
 import { useLoaderData } from "react-router";
+import { requireAdmin } from "~/lib/auth.server";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getRecentScrapeLogs } from "~/lib/db.server";
 
 export const meta: MetaFunction = () => [{ title: "Scrape Logs — Admin" }];
 
-export async function loader({ context }: LoaderFunctionArgs) {
+export async function loader({ context, request }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const logs = await getRecentScrapeLogs(context, 50);
   return { logs: logs.results };
 }

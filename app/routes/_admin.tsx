@@ -5,6 +5,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   requireAdmin(request, context);
   return {};
 }

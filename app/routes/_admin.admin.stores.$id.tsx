@@ -1,4 +1,5 @@
 import { redirect, Form, Link, useLoaderData, useActionData } from "react-router";
+import { requireAdmin } from "~/lib/auth.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoreById, updateStore, deleteStore } from "~/lib/db.server";
 
@@ -6,13 +7,15 @@ export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `Edit ${data.store.name} — Admin` : "Edit Store — Admin" },
 ];
 
-export async function loader({ params, context }: LoaderFunctionArgs) {
+export async function loader({ params, context, request }: LoaderFunctionArgs) {
+  await requireAdmin(request, context);
   const store = await getStoreById(context, Number(params.id));
   if (!store) throw new Response("Not Found", { status: 404 });
   return { store };
 }
 
 export async function action({ params, request, context }: ActionFunctionArgs) {
+  await requireAdmin(request, context);
   const id = Number(params.id);
   const form = await request.formData();
   const _action = form.get("_action");

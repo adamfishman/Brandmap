@@ -7,7 +7,7 @@ import { scrapeBrand } from "../../worker/scraper";
 // request at a time instead of one long background job that outlives waitUntil's limit.
 // Lives under /admin/ so Cloudflare Access covers it.
 export async function action({ params, request, context }: ActionFunctionArgs) {
-  requireAdmin(request, context);
+  await requireAdmin(request, context);
 
   const id = Number(params.id);
   const brand = await getBrandById(context, id);
