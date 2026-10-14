@@ -108,8 +108,8 @@ INSERT OR IGNORE INTO brands (name, slug, website_url, store_locator_url, scrape
   'Sugar Cane',
   'sugar-cane',
   'https://www.sugarcane.jp',
-  NULL,
-  'manual',
+  'https://www.toyo-enterprise.co.jp/shoplist/',
+  'html_static',
   'Flagship denim label of Toyo Enterprise (Tokyo, est. 1965), launched for the Japanese market in the 1970s. Known for blending sugar cane fiber with cotton in its denim. Vintage reproduction workwear made in Japan on shuttle looms.',
   '["denim","workwear","japanese","repro"]'
 ),
@@ -330,3 +330,25 @@ SELECT b.id, s.id, 1, 'seed'
 FROM brands b, stores s
 WHERE b.slug IN ('dehen-1920','gitman-vintage','merz-b-schwanen','yuketen')
   AND s.slug = 'stag-provisions-austin';
+
+-- ─────────────────────────────────────────
+-- ONI Denim / Sugar Cane retailers
+-- ─────────────────────────────────────────
+INSERT OR IGNORE INTO stores (name, slug, address, city, state_region, country, postal_code, lat, lng, website_url, phone, is_online_only) VALUES
+('Urahara', 'urahara-melbourne', '78 Smith St', 'Collingwood', 'VIC', 'AU', '3066', -37.8045, 144.9837, 'https://urahara-store.com', NULL, 0),
+('Hinoya', 'hinoya-ueno-tokyo', '6-10-14 Ueno, Taito-ku', 'Tokyo', 'Tokyo', 'JP', '110-0005', 35.7098, 139.7742, 'https://hinoya.shop', NULL, 0),
+('Self Edge', 'self-edge-new-york', '157 Orchard St', 'New York', 'NY', 'US', '10002', 40.7212, -73.9887, 'https://www.selfedge.com', '+1 212-388-0079', 0);
+
+-- Urahara (exclusive AU stockist) and Hinoya Ueno carry ONI
+INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source)
+SELECT b.id, s.id, 1, 'seed'
+FROM brands b, stores s
+WHERE b.slug = 'oni-denim'
+  AND s.slug IN ('urahara-melbourne','hinoya-ueno-tokyo');
+
+-- Hinoya Ueno and Self Edge NYC carry Sugar Cane
+INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source)
+SELECT b.id, s.id, 1, 'seed'
+FROM brands b, stores s
+WHERE b.slug = 'sugar-cane'
+  AND s.slug IN ('hinoya-ueno-tokyo','self-edge-new-york');
