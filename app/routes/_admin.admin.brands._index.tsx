@@ -1,7 +1,7 @@
 import { json, redirect } from "@remix-run/cloudflare";
 import { Form, Link, useLoaderData } from "@remix-run/react";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "@remix-run/cloudflare";
-import { getAllBrandsAdmin, updateBrand } from "~/lib/db.server";
+import { getAllBrandsAdmin, setBrandActive } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
 
 export async function loader({ context }: LoaderFunctionArgs) {
@@ -12,8 +12,7 @@ export async function loader({ context }: LoaderFunctionArgs) {
 export async function action({ request, context }: ActionFunctionArgs) {
   const form = await request.formData();
   const id = Number(form.get("id"));
-  const active = Number(form.get("active"));
-  await updateBrand(context, id, { active } as any);
+  await setBrandActive(context, id, form.get("active") === "1");
   return redirect("/admin/brands");
 }
 
