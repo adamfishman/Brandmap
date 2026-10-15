@@ -122,17 +122,37 @@ export default function StoreDetailPage() {
           </h3>
           <div className="brands-grid">
             {store.brands.map((brand) => (
-              <Link key={brand.id} to={`/brands/${brand.slug}`} className="brand-card">
+              // A div, not a Link, so partner names can link to their own brand pages;
+              // the name link stretches over the whole card
+              <div key={brand.id} className="brand-card">
                 <div className="brand-card__name">
-                  {brand.name}
+                  <Link to={`/brands/${brand.slug}`} className="brand-card__link">{brand.name}</Link>
                   {brand.relationship === "own" && (
                     <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
                   )}
+                  {brand.mainline === 0 && (
+                    <span className="badge badge--skipped" style={{ marginLeft: "0.5rem" }}>Collabs only</span>
+                  )}
                 </div>
+                {brand.collabs && brand.collabs.length > 0 && (
+                  <p className="brand-card__collabs">
+                    {brand.mainline === 0 ? "" : "also: "}
+                    {brand.collabs.map((c, i) => (
+                      <span key={c.id}>
+                        {i > 0 && ", "}
+                        {c.store_exclusive
+                          ? "store exclusive"
+                          : c.partner_slug
+                            ? <>x <Link to={`/brands/${c.partner_slug}`}>{c.partner_name}</Link></>
+                            : `x ${c.partner_name}`}
+                      </span>
+                    ))}
+                  </p>
+                )}
                 {brand.sustainability_notes && (
                   <p className="brand-card__notes">{brand.sustainability_notes}</p>
                 )}
-              </Link>
+              </div>
             ))}
           </div>
         </div>
