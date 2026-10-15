@@ -11,6 +11,9 @@ import {
   linkBrandStore,
   unlinkBrandStore,
   setBrandStoreRelationship,
+  setBrandStoreMainline,
+  addBrandStoreCollab,
+  removeBrandStoreCollab,
 } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
 import { scrapeBrand } from "../../worker/scraper";
@@ -65,6 +68,22 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   if (_action === "set_relationship") {
     const relationship = form.get("relationship") === "own" ? "own" : "stockist";
     await setBrandStoreRelationship(context, id, Number(form.get("store_id")), relationship);
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+  }
+
+  if (_action === "set_mainline") {
+    await setBrandStoreMainline(context, id, Number(form.get("store_id")), form.get("mainline") === "1");
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+  }
+
+  if (_action === "add_collab") {
+    await addBrandStoreCollab(context, id, Number(form.get("store_id")),
+      String(form.get("partner_name") ?? ""), form.get("store_exclusive") === "1");
+    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+  }
+
+  if (_action === "remove_collab") {
+    await removeBrandStoreCollab(context, id, Number(form.get("collab_id")));
     return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
   }
 
@@ -244,7 +263,8 @@ export default function EditBrandPage() {
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginBottom: "1.5rem" }}>
             {linkedStores.map((store) => (
-              <div key={store.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--line)" }}>
+              <div key={store.id} style={{ padding: "0.5rem 0", borderBottom: "1px solid var(--line)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontSize: "0.9rem" }}>
                   {store.name}
                   <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
@@ -253,8 +273,19 @@ export default function EditBrandPage() {
                   {store.relationship === "own" && (
                     <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
                   )}
+                  {store.mainline === 0 && (
+                    <span className="badge badge--skipped" style={{ marginLeft: "0.5rem" }}>Collabs only</span>
+                  )}
                 </span>
                 <span style={{ display: "flex", gap: "0.5rem" }}>
+                <Form method="post" style={{ display: "inline" }}>
+                  <input type="hidden" name="_action" value="set_mainline" />
+                  <input type="hidden" name="store_id" value={store.id} />
+                  <input type="hidden" name="mainline" value={store.mainline === 0 ? "1" : "0"} />
+                  <button type="submit" className="btn btn--outline btn--small">
+                    {store.mainline === 0 ? "Mark main line" : "Mark collabs only"}
+                  </button>
+                </Form>
                 <Form method="post" style={{ display: "inline" }}>
                   <input type="hidden" name="_action" value="set_relationship" />
                   <input type="hidden" name="store_id" value={store.id} />
@@ -271,6 +302,29 @@ export default function EditBrandPage() {
                   </button>
                 </Form>
                 </span>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center", marginTop: "0.4rem", fontSize: "0.75rem" }}>
+                {store.collabs.map((c) => (
+                  <Form key={c.id} method="post" className="tag" style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}
+                    title={c.source_label ?? undefined}>
+                    <input type="hidden" name="_action" value="remove_collab" />
+                    <input type="hidden" name="collab_id" value={c.id} />
+                    {c.store_exclusive ? "store exclusive" : `x ${c.partner_name}`}
+                    {!c.store_exclusive && c.partner_brand_id == null && <span style={{ opacity: 0.6 }}>(untracked)</span>}
+                    <button type="submit" aria-label={`Remove collab with ${c.partner_name}`}
+                      style={{ background: "none", border: 0, color: "var(--danger)", cursor: "pointer", padding: 0 }}>×</button>
+                  </Form>
+                ))}
+                <Form method="post" style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}>
+                  <input type="hidden" name="_action" value="add_collab" />
+                  <input type="hidden" name="store_id" value={store.id} />
+                  <input name="partner_name" placeholder="Collab partner" className="input" style={{ width: "10rem", padding: "0.2rem 0.4rem", fontSize: "0.75rem" }} />
+                  <label style={{ display: "inline-flex", gap: "0.2rem", alignItems: "center" }}>
+                    <input type="checkbox" name="store_exclusive" value="1" /> store exclusive
+                  </label>
+                  <button type="submit" className="btn btn--outline btn--small">Add collab</button>
+                </Form>
+              </div>
               </div>
             ))}
             {linkedTotal === 0 && (

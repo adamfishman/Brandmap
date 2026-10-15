@@ -25,6 +25,9 @@ import {
   getLinkedStoresForBrand,
   searchStoresToLink,
   unlinkBrandStore,
+  setBrandStoreMainline,
+  addBrandStoreCollab,
+  removeBrandStoreCollab,
   getRecentScrapeLogs,
 } from '~/lib/db.server';
 
@@ -416,6 +419,52 @@ describe('getLinkedStoresForBrand', () => {
     expect(p1.stores).toHaveLength(2);
     expect(p2.stores).toHaveLength(1);
     expect(p1.total).toBe(3);
+  });
+});
+
+describe('admin collab editing', () => {
+  async function setup() {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'sacai', slug: 'sacai' });
+    await insertBrand(db, { id: 2, name: 'Carhartt WIP', slug: 'carhartt-wip' });
+    await insertStore(db, { id: 1, name: '10 Corso Como', slug: 'corso' });
+    await linkBrandStore(ctx, 1, 1);
+    await linkBrandStore(ctx, 2, 1);
+    return { db, ctx };
+  }
+
+  it('toggles mainline on one link', async () => {
+    const { ctx } = await setup();
+    await setBrandStoreMainline(ctx, 1, 1, false);
+    expect((await getLinkedStoresForBrand(ctx, 1)).stores[0].mainline).toBe(0);
+    expect((await getLinkedStoresForBrand(ctx, 2)).stores[0].mainline).toBe(1);
+    await setBrandStoreMainline(ctx, 1, 1, true);
+    expect((await getLinkedStoresForBrand(ctx, 1)).stores[0].mainline).toBe(1);
+  });
+
+  it('adds collabs, matching tracked partners by slug or name, and ignores repeats', async () => {
+    const { ctx } = await setup();
+    await addBrandStoreCollab(ctx, 1, 1, 'carhartt wip', false);
+    await addBrandStoreCollab(ctx, 1, 1, "Levi's", false);
+    await addBrandStoreCollab(ctx, 1, 1, '', true);
+    await addBrandStoreCollab(ctx, 1, 1, '', true); // already there
+    await addBrandStoreCollab(ctx, 1, 1, '   ', false); // blank partner: nothing
+    await addBrandStoreCollab(ctx, 1, 99, 'Nobody', false); // not linked: nothing
+
+    const collabs = (await getLinkedStoresForBrand(ctx, 1)).stores[0].collabs;
+    expect(collabs.map(c => [c.partner_name, c.partner_brand_id, c.store_exclusive])).toEqual([
+      ['Carhartt WIP', 2, 0], ["Levi's", null, 0], ['10 Corso Como', null, 1],
+    ]);
+  });
+
+  it('removes a collab only through its own brand', async () => {
+    const { ctx } = await setup();
+    await addBrandStoreCollab(ctx, 1, 1, 'Carhartt WIP', false);
+    const [c] = (await getLinkedStoresForBrand(ctx, 1)).stores[0].collabs;
+    await removeBrandStoreCollab(ctx, 2, c.id); // wrong brand
+    expect((await getLinkedStoresForBrand(ctx, 1)).stores[0].collabs).toHaveLength(1);
+    await removeBrandStoreCollab(ctx, 1, c.id);
+    expect((await getLinkedStoresForBrand(ctx, 1)).stores[0].collabs).toHaveLength(0);
   });
 });
 

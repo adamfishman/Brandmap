@@ -246,6 +246,9 @@ describe('scrapeStoreBrands — collabs', () => {
 
     const brands = await db.prepare(`SELECT name FROM brands ORDER BY id`).all<any>();
     expect(brands.results.map((b: any) => b.name)).toEqual(['sacai', 'Carhartt WIP', 'Clarks', 'MM6 Maison Margiela', 'ROSSIGNOLI']);
+    // A brand first seen in a collab waits in review like any other discovered brand
+    const rossignoli = await db.prepare(`SELECT active, review_status FROM brands WHERE id = 5`).first<any>();
+    expect(rossignoli).toEqual({ active: 0, review_status: 'pending' });
 
     const links = await db.prepare(`SELECT brand_id, mainline FROM brand_stores ORDER BY brand_id`).all<any>();
     expect(links.results).toEqual([
