@@ -1,9 +1,11 @@
-import { createRequestHandler } from "react-router";
+import { createRequestHandler, RouterContextProvider } from "react-router";
 import { requireAdminForEnv } from "../app/lib/auth.server";
-// @ts-ignore
-import * as build from "../build/server/index.js";
+import { cloudflareContext } from "../app/load-context";
 
-const handler = createRequestHandler(build as any);
+const handler = createRequestHandler(
+  () => import("virtual:react-router/server-build"),
+  import.meta.env.MODE,
+);
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
@@ -17,7 +19,9 @@ export default {
         throw res;
       }
     }
-    return handler(request, { cloudflare: { env, ctx } });
+    const context = new RouterContextProvider();
+    context.set(cloudflareContext, { env, ctx });
+    return handler(request, context);
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {

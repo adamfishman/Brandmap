@@ -12,9 +12,9 @@ import { countryName } from "~/lib/geo.server";
 
 export const meta: MetaFunction = () => [{ title: "Stores — Admin" }];
 
-export async function loader({ request, context }: LoaderFunctionArgs) {
+export async function loader({ request, url, context }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
-  const params = new URL(request.url).searchParams;
+  const params = url.searchParams;
   const page = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
   const sortParam = params.get("sort");
   const sort = isAdminStoreSort(sortParam) ? sortParam : undefined;

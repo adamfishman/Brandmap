@@ -15,15 +15,15 @@ import {
 import { parseTags } from "~/lib/types";
 import { scrapeBrand } from "../../worker/scraper";
 import { enrichBrand } from "../../worker/brand-enrich";
+import { getEnv, cloudflareContext } from "~/load-context";
 
-export const meta: MetaFunction<typeof loader> = ({ data }) => [
-  { title: data ? `Edit ${data.brand.name} — Admin` : "Edit Brand — Admin" },
+export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
+  { title: loaderData ? `Edit ${loaderData.brand.name} — Admin` : "Edit Brand — Admin" },
 ];
 
-export async function loader({ params, request, context }: LoaderFunctionArgs) {
+export async function loader({ params, request, url, context }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
   const id = Number(params.id);
-  const url = new URL(request.url);
   const q = url.searchParams.get("q") ?? "";
   const page = Math.max(1, Math.floor(Number(url.searchParams.get("page"))) || 1);
 
@@ -41,7 +41,7 @@ export async function loader({ params, request, context }: LoaderFunctionArgs) {
   };
 }
 
-export async function action({ params, request, context }: ActionFunctionArgs) {
+export async function action({ params, request, url, context }: ActionFunctionArgs) {
   await requireAdmin(request, context);
   const id = Number(params.id);
   const form = await request.formData();
@@ -54,25 +54,25 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
 
   if (_action === "link") {
     await linkBrandStore(context, id, Number(form.get("store_id")));
-    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+    return redirect(`/admin/brands/${id}${url.search}`);
   }
 
   if (_action === "unlink") {
     await unlinkBrandStore(context, id, Number(form.get("store_id")));
-    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+    return redirect(`/admin/brands/${id}${url.search}`);
   }
 
   if (_action === "set_relationship") {
     const relationship = form.get("relationship") === "own" ? "own" : "stockist";
     await setBrandStoreRelationship(context, id, Number(form.get("store_id")), relationship);
-    return redirect(`/admin/brands/${id}${new URL(request.url).search}`);
+    return redirect(`/admin/brands/${id}${url.search}`);
   }
 
   if (_action === "scrape") {
     const brand = await getBrandById(context, id);
     if (!brand) throw new Response("Not Found", { status: 404 });
-    const env = (context.cloudflare as any).env;
-    const ctx = (context.cloudflare as any).ctx as ExecutionContext;
+    const env = getEnv(context);
+    const ctx = context.get(cloudflareContext).ctx;
     ctx.waitUntil(scrapeBrand({
       id: brand.id, name: brand.name, slug: brand.slug,
       store_locator_url: brand.store_locator_url,
@@ -85,7 +85,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     const brand = await getBrandById(context, id);
     if (!brand) throw new Response("Not Found", { status: 404 });
     try {
-      const r = await enrichBrand(brand, (context.cloudflare as any).env);
+      const r = await enrichBrand(brand, getEnv(context));
       if (r.outcome === "merged") return redirect("/admin/brands");
       return { enriched: `${r.outcome}: ${r.detail}` };
     } catch (err) {

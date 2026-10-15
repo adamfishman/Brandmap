@@ -1,5 +1,5 @@
 {
-  "include": ["**/*.ts", "**/*.tsx", ".server/**/*.ts", ".server/**/*.tsx"],
+  "include": ["**/*.ts", "**/*.tsx", ".server/**/*.ts", ".server/**/*.tsx", ".react-router/types/+server-build.d.ts"],
   "exclude": ["node_modules", "build"],
   "compilerOptions": {
     "lib": ["DOM", "DOM.Iterable", "ES2022"],

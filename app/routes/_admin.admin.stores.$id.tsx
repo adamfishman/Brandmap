@@ -5,9 +5,10 @@ import { getStoreById, updateStore, deleteStore, acceptSuggestedWebsite, dismiss
 import { runOne, type MaintenanceTask } from "../../worker/maintenance";
 import { countryOptions, normalizeCountry, parseLocationForm, withGeoLabels } from "~/lib/geo.server";
 import CountrySelect from "~/components/CountrySelect";
+import { getEnv } from "~/load-context";
 
-export const meta: MetaFunction<typeof loader> = ({ data }) => [
-  { title: data ? `Edit ${data.store.name} — Admin` : "Edit Store — Admin" },
+export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
+  { title: loaderData ? `Edit ${loaderData.store.name} — Admin` : "Edit Store — Admin" },
 ];
 
 export async function loader({ params, context, request }: LoaderFunctionArgs) {
@@ -47,7 +48,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   if (typeof _action === "string" && _action in tasks) {
     const store = await getStoreById(context, id);
     if (!store) throw new Response("Not Found", { status: 404 });
-    const result = await runOne((context.cloudflare as any).env, tasks[_action], store);
+    const result = await runOne(getEnv(context), tasks[_action], store);
     return result.ok ? { message: result.detail } : { error: result.detail };
   }
 

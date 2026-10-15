@@ -4,12 +4,13 @@ import { requireAdmin } from "~/lib/auth.server";
 import {
   acceptSuggestedWebsite, dismissSuggestedWebsite, getRejectedBrands, getWebsiteSuggestions, publishRejectedBrand,
 } from "~/lib/db.server";
+import { getEnv } from "~/load-context";
 
 export const meta: MetaFunction = () => [{ title: "Review — Admin" }];
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
-  const db = (context.cloudflare as any).env.DB as D1Database;
+  const db = getEnv(context).DB;
   const [rejected, websites, awaitingEnrichment] = await Promise.all([
     getRejectedBrands(context),
     getWebsiteSuggestions(context),

@@ -1,5 +1,5 @@
 import { reactRouter } from "@react-router/dev/vite";
-import { cloudflareDevProxy } from "@react-router/dev/vite/cloudflare";
+import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig } from "vite";
 import { fileURLToPath } from "url";
 import path from "path";
@@ -12,5 +12,10 @@ export default defineConfig({
       "~": path.resolve(__dirname, "app"),
     },
   },
-  plugins: [cloudflareDevProxy(), reactRouter()],
+  environments: {
+    // The Cloudflare plugin defaults to worker sourcemaps; wrangler never built them
+    ssr: { build: { sourcemap: false } },
+  },
+  // Runs the worker (worker/index.ts, per wrangler.toml) as the SSR environment
+  plugins: [cloudflare({ viteEnvironment: { name: "ssr" } }), reactRouter()],
 });
