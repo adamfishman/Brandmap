@@ -1,0 +1,9 @@
+# Gitleaks config for the Security workflow: default rules plus allowlists
+# for values that look like keys but are not secrets.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Cloudflare Access audience tag: public, sent in every Access JWT's aud claim"
+regexTarget = "line"
+regexes = ['''CF_ACCESS_AUD\s*=''']
