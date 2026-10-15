@@ -9,7 +9,7 @@
 
 import type { Env } from "./index";
 import { callClaude } from "./claude";
-import { fetchWithRetry, slugify } from "./scraper";
+import { fetchWithRetry, slugify, stripTags } from "./scraper";
 
 export interface StoreForBrandScrape {
   id: number;
@@ -166,12 +166,10 @@ function linkTexts(html: string): string[] {
 }
 
 function htmlToText(html: string): string {
-  return html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
+  // &amp; decodes last so "&amp;nbsp;" stays the literal text "&nbsp;"
+  return stripTags(html)
     .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
     .replace(/\s{2,}/g, " ")
     .trim();
 }

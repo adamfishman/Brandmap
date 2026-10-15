@@ -136,6 +136,18 @@ function getStockistKey(slug: string): string | null {
   return keys[slug] ?? null;
 }
 
+// Removes script/style blocks and tags. Block removal repeats until stable so it
+// can't splice a new block together (e.g. "<scr<script></script>ipt>")
+export function stripTags(html: string): string {
+  let text = html;
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
+  } while (text !== previous);
+  return text.replace(/<[^>]+>/g, " ");
+}
+
 // ─────────────────────────────────────────────────────────────
 // STRATEGY: HTML Static → Claude extraction
 // ─────────────────────────────────────────────────────────────
@@ -147,10 +159,7 @@ async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<ScrapedStore[]>
   if (listed.length) return listed;
 
   // Strip scripts/styles, keep text
-  const cleanHtml = html
-    .replace(/<script[^>]*>[\s\S]*?<\/script>/gi, "")
-    .replace(/<style[^>]*>[\s\S]*?<\/style>/gi, "")
-    .replace(/<[^>]+>/g, " ")
+  const cleanHtml = stripTags(html)
     .replace(/\s{2,}/g, " ")
     .trim()
     .slice(0, 12000); // Stay within Claude's context window budget

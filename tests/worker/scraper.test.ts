@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { scrapeBrand, runAllScrapers, upsertStore, slugify, parseStockistsList } from '../../worker/scraper';
+import { scrapeBrand, runAllScrapers, upsertStore, slugify, parseStockistsList, stripTags } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCHEMA = path.resolve(__dirname, '../../schema.sql');
@@ -47,6 +47,17 @@ describe('slugify', () => {
 
   it('removes non-ascii characters', () => {
     expect(slugify('Café Store')).toBe('caf-store');
+  });
+});
+
+describe('stripTags', () => {
+  it('drops script and style blocks with their contents', () => {
+    expect(stripTags('<p>Shop</p><script>var x = 1;</script ><style>p{}</style>Paris').trim())
+      .toBe('Shop Paris');
+  });
+
+  it('removes blocks spliced together by an earlier removal', () => {
+    expect(stripTags('a<scr<script></script>ipt>evil()</script>b')).toBe('ab');
   });
 });
 
