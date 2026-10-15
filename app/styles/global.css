@@ -879,9 +879,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
 }
 
 /* ── Leaflet overrides ──────────────────────────────────── */
-/* Dark basemap pulled toward raw indigo */
+/* Light OSM tiles inverted to dark, then pulled toward raw indigo */
 .leaflet-container { background: var(--raw); font-family: var(--font-body); }
-.leaflet-tile-pane { filter: sepia(1) hue-rotate(180deg) saturate(1.8) brightness(0.85); }
+.leaflet-tile-pane { filter: grayscale(1) invert(1) contrast(0.7) sepia(1) hue-rotate(180deg) saturate(2.2) brightness(0.8); }
 
 /* Copper rivet marker (L.divIcon) */
 .rivet-pin {

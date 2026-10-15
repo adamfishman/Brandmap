@@ -1,9 +1,10 @@
 import L from "leaflet";
 
-// Dark basemap, tinted toward raw indigo in global.css (.leaflet-tile-pane).
-export const TILE_URL = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
+// Standard OpenStreetMap tiles (no API key), turned dark and tinted toward
+// raw indigo in global.css (.leaflet-tile-pane).
+export const TILE_URL = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
 export const TILE_ATTRIBUTION =
-  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>';
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
 // Copper rivet pin, drawn entirely in CSS (.rivet-pin)
 export const rivetIcon = L.divIcon({
