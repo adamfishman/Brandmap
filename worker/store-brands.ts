@@ -5,6 +5,8 @@
  *      Claude list the brand names on that page.
  * Known brands are linked as unconfirmed; unknown ones are created as pending brands,
  * which brand-enrich.ts fills in and then publishes or rejects.
+ * Collab listings ("SACAI X CARHARTT WIP") are not brands: the first-named brand gets the
+ * link and the rest become brand_store_collabs rows on it (see splitCollabLabel).
  */
 
 import type { Env } from "./index";
@@ -22,6 +24,7 @@ export interface StoreBrandScrapeResult {
   found: number;
   linked: number;
   newBrands: number;
+  collabs: number; // names parsed as collabs rather than brands
 }
 
 const BROWSER_HEADERS = {
@@ -56,14 +59,14 @@ export async function scrapeStoreBrands(
     }
 
     const cleaned = cleanBrandNames(names, store.name);
-    const { linked, newBrands } = await linkBrandsToStore(env, store.id, cleaned);
+    const { linked, newBrands, collabs } = await linkBrandsToStore(env, store, cleaned);
 
     await env.DB.prepare(`UPDATE stores SET brands_scraped_at = datetime('now') WHERE id = ?`)
       .bind(store.id).run();
     await logStoreScrape(env, store.id, "success", cleaned.length, linked,
-      `${method}: ${cleaned.length} brands, ${linked} new links, ${newBrands} new pending brands`);
+      `${method}: ${cleaned.length} brands, ${linked} new links, ${newBrands} new pending brands, ${collabs} collabs parsed`);
 
-    return { method, found: cleaned.length, linked, newBrands };
+    return { method, found: cleaned.length, linked, newBrands, collabs };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // Record the attempt so the batch moves on instead of retrying a broken site every run
@@ -205,44 +208,123 @@ export function cleanBrandNames(names: string[], storeName: string): string[] {
   return out;
 }
 
+// Collab separators only count with a space on each side, so "Y-3", "K-Way" and
+// "Love & Stones" stay whole
+const COLLAB_SEP = / (?:x|X|×|AND|-) /;
+
+// Real brand names that contain a separator (compared by brandKey). Tracked brands are
+// never split either, so this only needs names that might show up before they're tracked.
+const NOT_COLLABS = new Set([
+  "dolce-and-gabbana", "marks-and-spencer", "abercrombie-and-fitch", "salt-and-stone", "nicholson-and-nicholson",
+]);
+
+export interface CollabLabel {
+  owner: string;     // first-named brand; it owns the brand_stores link
+  partners: string[];
+}
+
+// Returns null when the name isn't a collab. `isTracked` says whether the whole name is
+// already a tracked brand, which is never split.
+export function splitCollabLabel(name: string, isTracked: (name: string) => boolean): CollabLabel | null {
+  if (NOT_COLLABS.has(brandKey(name)) || isTracked(name)) return null;
+  const parts = name.split(COLLAB_SEP).map(p => p.trim());
+  if (parts.length < 2 || parts.some(p => !brandKey(p))) return null;
+  return { owner: parts[0], partners: parts.slice(1) };
+}
+
+interface KnownBrand { id: number; name: string; review_status: string | null }
+
+// Finds the designer brand named first in a collab: exactly, or by word prefix in either
+// direction ("BE@RBRICK AROMA ORNAMENT" -> Be@rbrick, "MM6" -> MM6 Maison Margiela when unambiguous)
+export function resolveBrandPart<T>(part: string, byKey: Map<string, T>): T | undefined {
+  const key = brandKey(part);
+  const exact = byKey.get(key);
+  if (exact) return exact;
+  let best: { len: number; brand: T } | undefined;
+  const longer: T[] = [];
+  for (const [k, brand] of byKey) {
+    if (key.startsWith(`${k}-`) && (!best || k.length > best.len)) best = { len: k.length, brand };
+    if (k.startsWith(`${key}-`) && !longer.includes(brand)) longer.push(brand);
+  }
+  return best?.brand ?? (longer.length === 1 ? longer[0] : undefined);
+}
+
 async function linkBrandsToStore(
-  env: Pick<Env, "DB">, storeId: number, names: string[],
-): Promise<{ linked: number; newBrands: number }> {
+  env: Pick<Env, "DB">, store: StoreForBrandScrape, names: string[],
+): Promise<{ linked: number; newBrands: number; collabs: number }> {
+  const storeId = store.id;
   const { results: brands } = await env.DB.prepare(
     `SELECT id, name, slug, review_status FROM brands`
   ).all<{ id: number; name: string; slug: string; review_status: string | null }>();
 
-  const byKey = new Map<string, { id: number; review_status: string | null }>();
+  const byKey = new Map<string, KnownBrand>();
   for (const b of brands) {
     for (const key of [brandKey(b.name), brandKey(b.slug)]) {
       if (key && !byKey.has(key)) byKey.set(key, b);
     }
   }
+  const storeKey = brandKey(store.name).replace(/-/g, "");
+  const isStore = (part: string) => brandKey(part).replace(/-/g, "") === storeKey;
+  const isTracked = (name: string) => byKey.has(brandKey(name));
 
   let linked = 0;
   let newBrands = 0;
-  for (const name of names) {
-    const key = brandKey(name);
-    let brand = byKey.get(key);
 
+  const findOrCreate = async (name: string, resolve: boolean): Promise<KnownBrand> => {
+    const key = brandKey(name);
+    let brand = resolve ? resolveBrandPart(name, byKey) : byKey.get(key);
     if (!brand) {
       const slug = await uniqueBrandSlug(env, slugify(name));
       const res = await env.DB.prepare(`
         INSERT INTO brands (name, slug, scrape_strategy, tags, active, include_in_global, review_status)
         VALUES (?, ?, 'manual', '[]', 0, 0, 'pending')
       `).bind(name, slug).run();
-      brand = { id: res.meta.last_row_id as number, review_status: "pending" };
+      brand = { id: res.meta.last_row_id as number, name, review_status: "pending" };
       byKey.set(key, brand);
       newBrands++;
     }
+    return brand;
+  };
 
-    // Rejected brands are still linked (they're hidden anyway) so "Publish anyway" restores them
-    const link = await env.DB.prepare(
-      `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 0, 'store_site')`
-    ).bind(brand.id, storeId).run();
-    if ((link.meta.changes ?? 0) > 0) linked++;
+  // Rejected brands are still linked (they're hidden anyway) so "Publish anyway" restores them.
+  // A new link made only for collabs is mainline = 0 (existing links are left as they are);
+  // listing the brand on its own upgrades it to 1.
+  const link = async (brandId: number, mainline: 0 | 1) => {
+    const res = await env.DB.prepare(
+      `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, mainline) VALUES (?, ?, 0, 'store_site', ?)`
+    ).bind(brandId, storeId, mainline).run();
+    if ((res.meta.changes ?? 0) > 0) linked++;
+    else if (mainline) {
+      await env.DB.prepare(`UPDATE brand_stores SET mainline = 1 WHERE brand_id = ? AND store_id = ? AND mainline = 0`)
+        .bind(brandId, storeId).run();
+    }
+  };
+
+  // Plain brands first, so a brand listed both alone and in a collab is linked as mainline
+  const collabs: { label: string; parsed: CollabLabel }[] = [];
+  for (const name of names) {
+    const parsed = splitCollabLabel(name, isTracked);
+    if (parsed) collabs.push({ label: name, parsed });
+    else await link((await findOrCreate(name, false)).id, 1);
   }
-  return { linked, newBrands };
+
+  for (const { label, parsed } of collabs) {
+    const owner = await findOrCreate(parsed.owner, true);
+    await link(owner.id, 0);
+    const bs = await env.DB.prepare(`SELECT id FROM brand_stores WHERE brand_id = ? AND store_id = ?`)
+      .bind(owner.id, storeId).first<{ id: number }>();
+    if (!bs) continue;
+    for (const partner of parsed.partners) {
+      const exclusive = isStore(partner);
+      // Partners are looked up by slug only; an untracked partner keeps just its name
+      const known = exclusive ? undefined : byKey.get(brandKey(partner));
+      await env.DB.prepare(`
+        INSERT OR IGNORE INTO brand_store_collabs (brand_store_id, partner_name, partner_brand_id, store_exclusive, source_label)
+        VALUES (?, ?, ?, ?, ?)
+      `).bind(bs.id, exclusive ? store.name : known?.name ?? partner, known?.id ?? null, exclusive ? 1 : 0, label).run();
+    }
+  }
+  return { linked, newBrands, collabs: collabs.length };
 }
 
 async function uniqueBrandSlug(env: Pick<Env, "DB">, base: string): Promise<string> {

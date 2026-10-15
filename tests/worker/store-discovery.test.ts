@@ -4,7 +4,9 @@ import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
 import { geocodeStore } from '../../worker/geocode';
-import { brandKey, cleanBrandNames, findBrandPageUrl, scrapeStoreBrands } from '../../worker/store-brands';
+import {
+  brandKey, cleanBrandNames, findBrandPageUrl, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
+} from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
 import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
@@ -155,7 +157,7 @@ describe('scrapeStoreBrands — Shopify', () => {
       : json({ products: [] })]]);
 
     const r = await scrapeStoreBrands({ id: 10, name: 'Lost & Found', website_url: 'https://lostandfound.example/shop' }, env);
-    expect(r).toEqual({ method: 'shopify', found: 3, linked: 3, newBrands: 1 });
+    expect(r).toEqual({ method: 'shopify', found: 3, linked: 3, newBrands: 1, collabs: 0 });
 
     const links = await db.prepare(`SELECT brand_id, confirmed, source FROM brand_stores ORDER BY brand_id`).all<any>();
     expect(links.results).toEqual([
@@ -174,6 +176,107 @@ describe('scrapeStoreBrands — Shopify', () => {
     // A second scrape adds nothing new
     const again = await scrapeStoreBrands({ id: 10, name: 'Lost & Found', website_url: 'https://lostandfound.example' }, env);
     expect(again).toMatchObject({ linked: 0, newBrands: 0 });
+  });
+});
+
+describe('splitCollabLabel', () => {
+  const tracked = new Set(['sacai', 'tom-and-teddy']);
+  const isKnown = (s: string) => tracked.has(brandKey(s));
+
+  it('splits on x, X and ×, first-named brand first', () => {
+    expect(splitCollabLabel('SACAI X CARHARTT WIP', isKnown)).toEqual({ owner: 'SACAI', partners: ['CARHARTT WIP'] });
+    expect(splitCollabLabel('sacai x Levi\'s', isKnown)).toEqual({ owner: 'sacai', partners: ["Levi's"] });
+    expect(splitCollabLabel('Moon Boot × Guest in Residence', isKnown)).toEqual({ owner: 'Moon Boot', partners: ['Guest in Residence'] });
+    expect(splitCollabLabel('A X B X C', isKnown)).toEqual({ owner: 'A', partners: ['B', 'C'] });
+  });
+
+  it('splits on " AND " and " - "', () => {
+    expect(splitCollabLabel('GIORGIO ARMANI - 10 CORSO COMO', isKnown)).toEqual({ owner: 'GIORGIO ARMANI', partners: ['10 CORSO COMO'] });
+    expect(splitCollabLabel('VALENTINO GARAVANI AND VANS', isKnown)).toEqual({ owner: 'VALENTINO GARAVANI', partners: ['VANS'] });
+  });
+
+  it('only splits on separators with spaces around them', () => {
+    expect(splitCollabLabel('Y-3', isKnown)).toBeNull();
+    expect(splitCollabLabel('K-Way', isKnown)).toBeNull();
+    expect(splitCollabLabel('Love & Stones', isKnown)).toBeNull();
+    expect(splitCollabLabel('Malcolm X', isKnown)).toBeNull();
+    expect(splitCollabLabel('Andersen-Andersen', isKnown)).toBeNull();
+  });
+
+  it('never splits denylisted names or tracked brands', () => {
+    expect(splitCollabLabel('NICHOLSON AND NICHOLSON', isKnown)).toBeNull();
+    expect(splitCollabLabel('Dolce and Gabbana', isKnown)).toBeNull();
+    expect(splitCollabLabel('TOM AND TEDDY', isKnown)).toBeNull();
+  });
+});
+
+describe('resolveBrandPart', () => {
+  const byKey = new Map([
+    ['be-rbrick', 'Be@rbrick'], ['mm6-maison-margiela', 'MM6 Maison Margiela'],
+    ['junya-watanabe', 'Junya Watanabe'], ['junya-watanabe-man', 'Junya Watanabe Man'],
+  ]);
+  it('matches exactly or by unambiguous word prefix', () => {
+    expect(resolveBrandPart('BE@RBRICK AROMA ORNAMENT', byKey)).toBe('Be@rbrick');
+    expect(resolveBrandPart('MM6', byKey)).toBe('MM6 Maison Margiela');
+    expect(resolveBrandPart('JUNYA WATANABE MAN', byKey)).toBe('Junya Watanabe Man');
+    expect(resolveBrandPart('JUNYA', byKey)).toBeUndefined(); // two candidates
+    expect(resolveBrandPart('Kapital', byKey)).toBeUndefined();
+  });
+});
+
+describe('scrapeStoreBrands — collabs', () => {
+  it('links the first-named brand and records partners instead of creating collab brands', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES
+      (1, 'sacai', 'sacai', '[]'), (2, 'Carhartt WIP', 'carhartt-wip', '[]'), (3, 'Clarks', 'clarks', '[]'),
+      (4, 'MM6 Maison Margiela', 'mm6-maison-margiela', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, '10 Corso Como', '10-corso-como', 'https://10corsocomo.example')`).run();
+    // Clarks is already stocked as a main line from an earlier scrape
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (3, 10, 1, 'manual')`).run();
+
+    stubFetch([['/products.json', (url) => url.includes('page=1')
+      ? json({ products: [
+          { vendor: 'SACAI X CARHARTT WIP' }, { vendor: "SACAI X LEVI'S" }, { vendor: 'SACAI X 10 CORSO COMO' },
+          { vendor: 'CLARKS X 10 CORSO COMO' }, { vendor: 'MM6 X SALOMON' }, { vendor: 'ROSSIGNOLI X 10 CORSO COMO' },
+        ] })
+      : json({ products: [] })]]);
+
+    const r = await scrapeStoreBrands({ id: 10, name: '10 Corso Como', website_url: 'https://10corsocomo.example' }, env);
+    expect(r).toMatchObject({ found: 6, linked: 3, newBrands: 1, collabs: 6 }); // sacai, MM6, new pending Rossignoli
+
+    const brands = await db.prepare(`SELECT name FROM brands ORDER BY id`).all<any>();
+    expect(brands.results.map((b: any) => b.name)).toEqual(['sacai', 'Carhartt WIP', 'Clarks', 'MM6 Maison Margiela', 'ROSSIGNOLI']);
+
+    const links = await db.prepare(`SELECT brand_id, mainline FROM brand_stores ORDER BY brand_id`).all<any>();
+    expect(links.results).toEqual([
+      { brand_id: 1, mainline: 0 }, { brand_id: 3, mainline: 1 }, { brand_id: 4, mainline: 0 }, { brand_id: 5, mainline: 0 },
+    ]);
+
+    const collabs = await db.prepare(`
+      SELECT bs.brand_id, c.partner_name, c.partner_brand_id, c.store_exclusive, c.source_label
+      FROM brand_store_collabs c JOIN brand_stores bs ON bs.id = c.brand_store_id
+      ORDER BY bs.brand_id, c.partner_name`).all<any>();
+    expect(collabs.results).toEqual([
+      { brand_id: 1, partner_name: '10 Corso Como', partner_brand_id: null, store_exclusive: 1, source_label: 'SACAI X 10 CORSO COMO' },
+      { brand_id: 1, partner_name: 'Carhartt WIP', partner_brand_id: 2, store_exclusive: 0, source_label: 'SACAI X CARHARTT WIP' },
+      { brand_id: 1, partner_name: "LEVI'S", partner_brand_id: null, store_exclusive: 0, source_label: "SACAI X LEVI'S" },
+      { brand_id: 3, partner_name: '10 Corso Como', partner_brand_id: null, store_exclusive: 1, source_label: 'CLARKS X 10 CORSO COMO' },
+      { brand_id: 4, partner_name: 'SALOMON', partner_brand_id: null, store_exclusive: 0, source_label: 'MM6 X SALOMON' },
+      { brand_id: 5, partner_name: '10 Corso Como', partner_brand_id: null, store_exclusive: 1, source_label: 'ROSSIGNOLI X 10 CORSO COMO' },
+    ]);
+
+    // Listing sacai on its own later upgrades the link to main line; nothing is duplicated
+    stubFetch([['/products.json', (url) => url.includes('page=1')
+      ? json({ products: [{ vendor: 'sacai' }, { vendor: 'SACAI X CARHARTT WIP' }] })
+      : json({ products: [] })]]);
+    const again = await scrapeStoreBrands({ id: 10, name: '10 Corso Como', website_url: 'https://10corsocomo.example' }, env);
+    expect(again).toMatchObject({ linked: 0, newBrands: 0 });
+    const log = await db.prepare(`SELECT message FROM scrape_logs ORDER BY id LIMIT 1`).first<any>();
+    expect(log.message).toContain('6 collabs parsed');
+    const sacai = await db.prepare(`SELECT mainline FROM brand_stores WHERE brand_id = 1`).first<any>();
+    expect(sacai.mainline).toBe(1);
+    const n = await db.prepare(`SELECT COUNT(*) AS n FROM brand_store_collabs`).first<any>();
+    expect(n.n).toBe(6);
   });
 });
 
@@ -366,6 +469,35 @@ describe('enrichment', () => {
     expect(await row(db, 2)).toBeNull();
     const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
     expect(links.results).toEqual([{ brand_id: 1 }]);
+  });
+
+  it('keeps collabs, mainline and partner links when merging', async () => {
+    const { db } = await setup();
+    await discovered(db, 2, 'MATiAS 2');
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (2, 'Other', 'other')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (3, 'Partner Co', 'partner-co', '[]')`).run();
+    // Only the duplicate is at store 1 (collabs only); store 2 has a link from each
+    await db.prepare(`UPDATE brand_stores SET mainline = 0 WHERE brand_id = 2`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, mainline) VALUES (1, 2, 0), (2, 2, 1), (3, 1, 1)`).run();
+    const linkId = (b: number, s: number) => db.prepare(`SELECT id FROM brand_stores WHERE brand_id = ? AND store_id = ?`)
+      .bind(b, s).first<any>().then((r: any) => r.id);
+    await db.prepare(`INSERT INTO brand_store_collabs (brand_store_id, partner_name, partner_brand_id) VALUES (?, 'Partner Co', 3), (?, 'MATiAS 2', 2)`)
+      .bind(await linkId(2, 1), await linkId(3, 1)).run();
+
+    const r = await applyEnrichment(env0(db), (await row(db, 2))!, { is_brand: true, fits: true, website_url: 'https://matias.com' });
+    expect(r.outcome).toBe('merged');
+
+    const links = await db.prepare(`SELECT brand_id, store_id, mainline FROM brand_stores ORDER BY brand_id, store_id`).all<any>();
+    expect(links.results).toEqual([
+      { brand_id: 1, store_id: 1, mainline: 0 }, { brand_id: 1, store_id: 2, mainline: 1 }, { brand_id: 3, store_id: 1, mainline: 1 },
+    ]);
+    const collabs = await db.prepare(`
+      SELECT bs.brand_id, c.partner_name, c.partner_brand_id FROM brand_store_collabs c
+      JOIN brand_stores bs ON bs.id = c.brand_store_id ORDER BY c.id`).all<any>();
+    expect(collabs.results).toEqual([
+      { brand_id: 1, partner_name: 'Partner Co', partner_brand_id: 3 },
+      { brand_id: 3, partner_name: 'MATiAS 2', partner_brand_id: 1 },
+    ]);
   });
 
   it('only fills blanks on curated brands and never rejects them', async () => {

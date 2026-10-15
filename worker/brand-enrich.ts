@@ -142,9 +142,26 @@ export async function applyEnrichment(
     const twin = await findBrandByWebsite(env, website, brand.id);
     if (twin) {
       await env.DB.prepare(`
-        INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship)
-        SELECT ?, store_id, confirmed, source, relationship FROM brand_stores WHERE brand_id = ?
+        INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship, mainline)
+        SELECT ?, store_id, confirmed, source, relationship, mainline FROM brand_stores WHERE brand_id = ?
       `).bind(twin.id, brand.id).run();
+      // Where both had the store, the twin carries the main line if either did
+      await env.DB.prepare(`
+        UPDATE brand_stores SET mainline = 1
+        WHERE brand_id = ? AND mainline = 0
+          AND store_id IN (SELECT store_id FROM brand_stores WHERE brand_id = ? AND mainline = 1)
+      `).bind(twin.id, brand.id).run();
+      // Move collabs onto the twin's links before the delete below cascades them away,
+      // and repoint collabs naming this brand as partner (the brand delete would null them)
+      await env.DB.prepare(`
+        UPDATE OR IGNORE brand_store_collabs SET brand_store_id = (
+          SELECT t.id FROM brand_stores t JOIN brand_stores d ON d.store_id = t.store_id
+          WHERE d.id = brand_store_collabs.brand_store_id AND t.brand_id = ?
+        )
+        WHERE brand_store_id IN (SELECT id FROM brand_stores WHERE brand_id = ?)
+      `).bind(twin.id, brand.id).run();
+      await env.DB.prepare(`UPDATE brand_store_collabs SET partner_brand_id = ? WHERE partner_brand_id = ?`)
+        .bind(twin.id, brand.id).run();
       await env.DB.prepare(`DELETE FROM brand_stores WHERE brand_id = ?`).bind(brand.id).run();
       await env.DB.prepare(`DELETE FROM brands WHERE id = ?`).bind(brand.id).run();
       return { outcome: "merged", detail: `merged into ${twin.name}` };
