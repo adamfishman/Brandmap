@@ -19,6 +19,15 @@ jobs:
 
       - run: npm run build
 
+      # Schema first, so the new code never runs against an old database.
+      # A failed migration stops the deploy.
+      - name: Apply D1 migrations
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: d1 migrations apply brandmap --remote
+
       - name: Deploy to Cloudflare Workers
         uses: cloudflare/wrangler-action@v4
         with:

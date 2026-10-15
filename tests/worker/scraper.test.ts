@@ -5,10 +5,10 @@ import { makeD1 } from '../mocks/d1';
 import { scrapeBrand, runAllScrapers, upsertStore, slugify, parseStockistsList, stripTags } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
 function freshEnv() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1(MIGRATIONS);
   return { db, env: { DB: db, ANTHROPIC_API_KEY: 'test-key', ADMIN_SECRET: 'test', ENVIRONMENT: 'test' } as any };
 }
 

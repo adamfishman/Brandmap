@@ -9,7 +9,9 @@
     "dev": "react-router dev",
     "typecheck": "tsc",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply brandmap --local",
+    "db:migrate:remote": "wrangler d1 migrations apply brandmap --remote"
   },
   "dependencies": {
     "@react-router/cloudflare": "^7.18.4",

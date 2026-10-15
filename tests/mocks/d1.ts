@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
+import path from 'path';
 
 class MockD1Statement {
   private db: Database.Database;
@@ -91,10 +92,12 @@ class MockD1Database {
   }
 }
 
-export function makeD1(schemaPath: string): D1Database {
+// Applies every migration in the directory in filename order, as wrangler does
+export function makeD1(migrationsDir: string): D1Database {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
-  const schema = readFileSync(schemaPath, 'utf-8');
-  db.exec(schema);
+  for (const file of readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()) {
+    db.exec(readFileSync(path.join(migrationsDir, file), 'utf-8'));
+  }
   return new MockD1Database(db) as unknown as D1Database;
 }

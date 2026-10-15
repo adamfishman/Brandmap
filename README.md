@@ -28,7 +28,7 @@ app/
 worker/
   index.ts        # Worker entry point (fetch + scheduled handlers)
   scraper.ts      # Scraping logic for all brands
-schema.sql        # D1 table definitions
+migrations/       # D1 schema migrations, applied in filename order
 seed.sql          # Initial brands, stores, and links
 wrangler.toml     # Cloudflare config (D1 binding, cron, env vars)
 ```
@@ -44,19 +44,25 @@ For local D1 access, Wrangler provides a local SQLite instance automatically via
 
 ## Database setup
 
-Run against your D1 instance (remote):
-
-```bash
-wrangler d1 execute brandmap --file=schema.sql
-wrangler d1 execute brandmap --file=seed.sql
-```
+The schema lives in `migrations/` and is managed with [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/). Wrangler records applied files in the database's `d1_migrations` table and only runs new ones.
 
 For local dev:
 
 ```bash
-wrangler d1 execute brandmap --local --file=schema.sql
+npm run db:migrate:local
 wrangler d1 execute brandmap --local --file=seed.sql
 ```
+
+Production migrations run automatically on deploy (`.github/workflows/deploy.yml` applies them before `wrangler deploy`). To run them by hand: `npm run db:migrate:remote`.
+
+To change the schema, add a migration rather than editing an existing one:
+
+```bash
+npx wrangler d1 migrations create brandmap add_something   # creates migrations/000N_add_something.sql
+npm run db:migrate:local
+```
+
+Migrations run before the new code goes live, so keep them compatible with the code that's already deployed (add columns with defaults; drop old ones in a later release). Tests build their database from the same migrations (`tests/mocks/d1.ts`).
 
 ## Environment variables
 
@@ -131,13 +137,6 @@ A daily cron (4am UTC) works through three backlogs in time-boxed batches (`work
 | Enrich brands | Claude with web search fills in a brand's website, Instagram, store locator, description and tags (`worker/brand-enrich.ts`). Discovered brands are then published automatically, or rejected with a reason in `review_note` if they aren't a brand or don't fit Brandmap (fast fashion, mass-market, no evidence of quality). A discovered brand whose website matches an existing brand is merged into it. Curated brands only get empty fields filled and are never rejected. Each brand is enriched once; "Fill in from web" on a brand's admin page runs it again. |
 
 Auto-rejected brands are listed on `/admin/review` with their reason; "Publish anyway" (or switching the brand to active) overrides it. Store scrapes keep linking rejected brands, hidden, so an override restores all their stores. Enrichment saves a brand's store locator URL but leaves `scrape_strategy` as `manual`; set it in admin to add the brand to the weekly stockist scrape.
-
-Migrations for these features:
-
-```bash
-wrangler d1 execute brandmap --remote --file=migrations/004_store_discovery.sql
-wrangler d1 execute brandmap --remote --file=migrations/005_brand_enrichment.sql
-```
 
 ## Data model
 
