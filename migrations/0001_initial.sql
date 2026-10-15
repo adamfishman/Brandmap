@@ -1,5 +1,8 @@
--- Brandmap Schema
--- Run: wrangler d1 execute brandmap --file=schema.sql
+-- Baseline schema. Production already had all of this when D1 migrations were
+-- adopted, so it was marked applied there by hand rather than run. That includes
+-- brand_stores.mainline and brand_store_collabs, which were added to prod directly
+-- (mainline via ALTER TABLE, which can't be guarded) before this file existed.
+-- Add schema changes as new files: wrangler d1 migrations create brandmap <name>
 
 PRAGMA foreign_keys=ON;
 
@@ -76,12 +79,30 @@ CREATE TABLE IF NOT EXISTS brand_stores (
   confirmed  INTEGER NOT NULL DEFAULT 1, -- 0 = scraped/unverified, 1 = confirmed
   source     TEXT DEFAULT 'manual',      -- 'manual' | 'scraped' | 'seed' | 'store_site'
   relationship TEXT NOT NULL DEFAULT 'stockist', -- 'stockist' | 'own' (brand's own shop)
+  mainline   INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(brand_id, store_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_brand_stores_brand ON brand_stores(brand_id);
 CREATE INDEX IF NOT EXISTS idx_brand_stores_store ON brand_stores(store_id);
+
+-- ─────────────────────────────────────────
+-- BRAND COLLABS AT A STORE
+-- ─────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS brand_store_collabs (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  brand_store_id   INTEGER NOT NULL REFERENCES brand_stores(id) ON DELETE CASCADE,
+  partner_name     TEXT NOT NULL,
+  partner_brand_id INTEGER REFERENCES brands(id) ON DELETE SET NULL,
+  store_exclusive  INTEGER NOT NULL DEFAULT 0,
+  source_label     TEXT,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(brand_store_id, partner_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_brand_store_collabs_link ON brand_store_collabs(brand_store_id);
+CREATE INDEX IF NOT EXISTS idx_brand_store_collabs_partner ON brand_store_collabs(partner_brand_id);
 
 -- ─────────────────────────────────────────
 -- SCRAPE LOG

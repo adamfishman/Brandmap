@@ -13,10 +13,10 @@ import {
 } from '~/lib/db.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
 function freshEnv() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1(MIGRATIONS);
   return { db, env: { DB: db, ANTHROPIC_API_KEY: 'test-key', ENVIRONMENT: 'test' } as any };
 }
 

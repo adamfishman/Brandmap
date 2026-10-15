@@ -1,5 +1,5 @@
 -- Brandmap Seed Data
--- Run: wrangler d1 execute brandmap --file=seed.sql
+-- Run after migrations: wrangler d1 execute brandmap --local --file=seed.sql
 
 -- ─────────────────────────────────────────
 -- BRANDS

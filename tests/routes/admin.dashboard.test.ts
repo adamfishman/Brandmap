@@ -19,7 +19,7 @@ vi.mock('../../worker/scraper', async (importOriginal) => {
 });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
 beforeEach(() => stubAccessCerts());
 afterEach(() => vi.unstubAllGlobals());
@@ -34,7 +34,7 @@ async function adminRequest(url: string, init: RequestInit = {}) {
 }
 
 async function setup() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1(MIGRATIONS);
   const ctx = adminContext(db);
 
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy) VALUES ('A', 'a', '[]', 1, 'manual')`).run();
@@ -63,7 +63,7 @@ describe('admin dashboard loader', () => {
   });
 
   it('returns lastScrape=null when no logs exist', async () => {
-    const db = makeD1(SCHEMA);
+    const db = makeD1(MIGRATIONS);
     const ctx = adminContext(db);
     const { loader } = await import('~/routes/_admin.admin._index');
 

@@ -9,7 +9,9 @@
     "dev": "react-router dev",
     "typecheck": "react-router typegen && tsc",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply brandmap --local",
+    "db:migrate:remote": "wrangler d1 migrations apply brandmap --remote"
   },
   "dependencies": {
     "isbot": "^5.2.2",

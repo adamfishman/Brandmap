@@ -29,10 +29,10 @@ import {
 } from '~/lib/db.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
 function fresh() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1(MIGRATIONS);
   return { db, ctx: makeContext(db) };
 }
 

@@ -7,10 +7,10 @@ import { makeContext, routeArgs } from '../mocks/context';
 vi.mock('~/components/StoreMap', () => ({ default: () => null }));
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SCHEMA = path.resolve(__dirname, '../../schema.sql');
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
 async function setup() {
-  const db = makeD1(SCHEMA);
+  const db = makeD1(MIGRATIONS);
   const ctx = makeContext(db);
 
   await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, scrape_strategy) VALUES (1, 'Cool Brand', 'cool-brand', '[]', 1, 'manual')`).run();
