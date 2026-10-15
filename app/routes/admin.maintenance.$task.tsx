@@ -1,6 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import { isMaintenanceTask, runMaintenanceBatch, type BatchLimits, type MaintenanceTask } from "../../worker/maintenance";
+import { getEnv } from "~/load-context";
 
 // One small batch per request so the dashboard can loop until the backlog is empty
 // without any single request running long. Lives under /admin/ so Cloudflare Access covers it.
@@ -16,6 +17,6 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   const task = params.task;
   if (!isMaintenanceTask(task)) throw new Response("Not Found", { status: 404 });
 
-  const env = (context.cloudflare as any).env;
+  const env = getEnv(context);
   return runMaintenanceBatch(env, task, LIMITS[task]);
 }

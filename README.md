@@ -37,10 +37,10 @@ wrangler.toml     # Cloudflare config (D1 binding, cron, env vars)
 
 ```bash
 npm install
-npm run dev       # Remix dev server at http://localhost:5173
+npm run dev       # Vite dev server at http://localhost:5173
 ```
 
-For local D1 access, Wrangler provides a local SQLite instance automatically via `remix vite:dev`.
+The dev server runs the worker in Cloudflare's local runtime (`@cloudflare/vite-plugin`), with a local SQLite-backed D1.
 
 ## Database setup
 

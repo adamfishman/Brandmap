@@ -1,4 +1,4 @@
-import type { AppLoadContext } from "react-router";
+import { type AppContext, getEnv } from "../load-context";
 
 /**
  * Admin auth via Cloudflare Access.
@@ -27,8 +27,8 @@ interface AccessEnv {
   CF_ACCESS_AUD?: string;
 }
 
-export async function requireAdmin(request: Request, context: AppLoadContext): Promise<void> {
-  const env = (context.cloudflare as any).env as AccessEnv;
+export async function requireAdmin(request: Request, context: AppContext): Promise<void> {
+  const env = getEnv(context);
   await requireAdminForEnv(request, env);
 }
 
@@ -50,8 +50,8 @@ export async function requireAdminForEnv(request: Request, env: AccessEnv): Prom
 
 // For showing admin affordances on public pages. Never use this to gate an action:
 // anything that changes data lives under /admin/ and goes through requireAdmin.
-export async function isAdmin(request: Request, context: AppLoadContext): Promise<boolean> {
-  const env = (context.cloudflare as any).env as AccessEnv;
+export async function isAdmin(request: Request, context: AppContext): Promise<boolean> {
+  const env = getEnv(context);
   if (env.ENVIRONMENT === "development") return true;
   if (!env.CF_ACCESS_TEAM_DOMAIN || !env.CF_ACCESS_AUD) return false;
 

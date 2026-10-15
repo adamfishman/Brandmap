@@ -14,8 +14,8 @@ export interface AdminHandle {
 
 export default function AdminBar() {
   const matches = useMatches();
-  const match = [...matches].reverse().find(m => (m.handle as AdminHandle | undefined)?.admin && m.data);
-  const links = match ? (match.handle as AdminHandle).admin!(match.data) : null;
+  const match = [...matches].reverse().find(m => (m.handle as AdminHandle | undefined)?.admin && m.loaderData);
+  const links = match ? (match.handle as AdminHandle).admin!(match.loaderData) : null;
 
   return (
     <div className="admin-bar">

@@ -8,8 +8,7 @@ export const meta: MetaFunction = () => [
   { title: "Travel — Brandmap" },
 ];
 
-export async function loader({ request, context }: LoaderFunctionArgs) {
-  const url = new URL(request.url);
+export async function loader({ url, context }: LoaderFunctionArgs) {
   const city = url.searchParams.get("city")?.trim() ?? "";
 
   if (!city) return { stores: [], city: "" };

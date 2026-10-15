@@ -1,13 +1,12 @@
+import { createContext, type RouterContextProvider } from "react-router";
 import type { Env } from "../worker/index";
 
-// The worker passes { cloudflare: { env, ctx } } as the load context
-declare module "react-router" {
-  interface AppLoadContext {
-    cloudflare: {
-      env: Env;
-      ctx: ExecutionContext;
-    };
-  }
-}
+// The worker sets this on every request's context (see worker/index.ts)
+export const cloudflareContext = createContext<{ env: Env; ctx: ExecutionContext }>();
 
-export {};
+// The context loaders and actions receive
+export type AppContext = Readonly<RouterContextProvider>;
+
+export function getEnv(context: AppContext): Env {
+  return context.get(cloudflareContext).env;
+}

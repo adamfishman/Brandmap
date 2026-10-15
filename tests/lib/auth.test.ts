@@ -1,17 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { requireAdmin, isAdmin } from '~/lib/auth.server';
 import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
+import { contextWithEnv } from '../mocks/context';
 
 function makeRequest(headers: Record<string, string> = {}): Request {
   return new Request('http://localhost/admin', { headers });
 }
 
-function makeCtx(env: string, extra: Record<string, string> = ACCESS_ENV): any {
-  return {
-    cloudflare: {
-      env: { ENVIRONMENT: env, ...extra },
-    },
-  };
+function makeCtx(env: string, extra: Record<string, string> = ACCESS_ENV) {
+  return contextWithEnv({ ENVIRONMENT: env, ...extra });
 }
 
 async function withJwt(claims: Record<string, unknown> = {}, header: Record<string, unknown> = {}) {
