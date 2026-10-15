@@ -133,6 +133,28 @@ describe('getBrandBySlug', () => {
     await insertBrand(db, { slug: 'inactive-brand', active: 0 });
     expect(await getBrandBySlug(ctx, 'inactive-brand')).toBeNull();
   });
+  it('includes mainline and collabs where the brand is the partner', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Cecilie Bahnsen', slug: 'cecilie-bahnsen' });
+    await insertBrand(db, { id: 2, name: 'Alpha Industries', slug: 'alpha-industries' });
+    await insertBrand(db, { id: 3, name: 'The North Face', slug: 'tnf', active: 0 });
+    await insertStore(db, { id: 1, name: '10 Corso Como', slug: 'corso' });
+    await insertStore(db, { id: 2, name: 'Gone', slug: 'gone', active: 0 });
+    await insertLink(db, 1, 1);
+    await insertLink(db, 2, 1); // id 2
+    await insertLink(db, 3, 1); // id 3
+    await insertLink(db, 2, 2); // id 4, inactive store
+    await db.prepare(`UPDATE brand_stores SET mainline = 0 WHERE brand_id = 1`).run();
+    await db.prepare(`INSERT INTO brand_store_collabs (brand_store_id, partner_name, partner_brand_id) VALUES
+      (2, 'Cecilie Bahnsen', 1), (3, 'Cecilie Bahnsen', 1), (4, 'Cecilie Bahnsen', 1)`).run();
+
+    const brand = await getBrandBySlug(ctx, 'cecilie-bahnsen');
+    expect(brand!.stores[0].mainline).toBe(0);
+    expect(brand!.partnerCollabs!.map(c => [c.owner_name, c.owner_slug, c.store_name])).toEqual([
+      ['Alpha Industries', 'alpha-industries', '10 Corso Como'],
+      ['The North Face', null, '10 Corso Como'], // hidden owner shown without a link
+    ]);
+  });
 });
 
 describe('getBrandById', () => {
@@ -285,6 +307,27 @@ describe('getStoreBySlug', () => {
   it('returns null for unknown slug', async () => {
     const { db, ctx } = fresh();
     expect(await getStoreBySlug(ctx, 'nope')).toBeNull();
+  });
+
+  it('attaches each brand\'s collabs, linking active partner brands', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'sacai', slug: 'sacai' });
+    await insertBrand(db, { id: 2, name: 'Carhartt WIP', slug: 'carhartt-wip' });
+    await insertBrand(db, { id: 3, name: 'Hidden', slug: 'hidden', active: 0 });
+    await insertStore(db, { id: 1, name: '10 Corso Como', slug: 'my-store' });
+    await insertLink(db, 1, 1);
+    await insertLink(db, 2, 1);
+    await db.prepare(`UPDATE brand_stores SET mainline = 0 WHERE brand_id = 2`).run();
+    await db.prepare(`INSERT INTO brand_store_collabs (brand_store_id, partner_name, partner_brand_id, store_exclusive) VALUES
+      (1, 'Carhartt WIP', 2, 0), (1, 'Hidden', 3, 0), (1, '10 Corso Como', NULL, 1)`).run();
+
+    const store = await getStoreBySlug(ctx, 'my-store');
+    const [carhartt, sacai] = store!.brands;
+    expect(carhartt).toMatchObject({ name: 'Carhartt WIP', mainline: 0, collabs: [] });
+    expect(sacai.mainline).toBe(1);
+    expect(sacai.collabs!.map(c => [c.partner_name, c.partner_slug ?? null, c.store_exclusive])).toEqual([
+      ['Carhartt WIP', 'carhartt-wip', 0], ['Hidden', null, 0], ['10 Corso Como', null, 1],
+    ]);
   });
 
   it('returns null for inactive store', async () => {
