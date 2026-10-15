@@ -124,12 +124,12 @@ export default function EditBrandPage() {
   return (
     <div>
       <div style={{ marginBottom: "1.5rem" }}>
-        <Link to="/admin/brands" style={{ fontSize: "0.8rem", color: "var(--slate)" }}>
+        <Link to="/admin/brands" style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
           ← Back to brands
         </Link>
       </div>
       <h1 style={{ marginBottom: "0.5rem" }}>{brand.name}</h1>
-      <p className="mono" style={{ fontSize: "0.75rem", color: "var(--slate)", marginBottom: "2rem" }}>
+      <p className="mono" style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: "2rem" }}>
         {brand.active === 1 ? (
           <Link to={`/brands/${brand.slug}`}>/brands/{brand.slug} — view on site →</Link>
         ) : (
@@ -138,10 +138,10 @@ export default function EditBrandPage() {
       </p>
 
       {"ok" in (actionData ?? {}) && (
-        <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>Saved.</p>
+        <p style={{ color: "var(--success)", marginBottom: "1rem" }}>Saved.</p>
       )}
       {brand.review_note && (
-        <p style={{ fontSize: "0.85rem", color: brand.review_status === "rejected" ? "var(--rust)" : "var(--slate)", marginBottom: "1rem" }}>
+        <p style={{ fontSize: "0.85rem", color: brand.review_status === "rejected" ? "var(--danger)" : "var(--text-muted)", marginBottom: "1rem" }}>
           {brand.review_status === "rejected" ? "Auto-rejected" : "Found on a store site"}: {brand.review_note}
         </p>
       )}
@@ -213,7 +213,7 @@ export default function EditBrandPage() {
             <input type="hidden" name="_action" value="enrich" />
             <button type="submit" className="btn btn--outline btn--small">Fill in from web</button>
           </Form>
-          <small style={{ color: "var(--slate)", display: "block", marginTop: "0.25rem" }}>
+          <small style={{ color: "var(--text-muted)", display: "block", marginTop: "0.25rem" }}>
             Searches for the website, Instagram, store locator, description and tags. Only empty fields are filled.
           </small>
           {actionData && "enriched" in actionData && (
@@ -230,7 +230,7 @@ export default function EditBrandPage() {
               </button>
             </Form>
             {"scraped" in (actionData ?? {}) && (
-              <p style={{ marginTop: "0.5rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--sage)" }}>
+              <p style={{ marginTop: "0.5rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--success)" }}>
                 Scrape started. <Link to="/admin/logs">Check logs →</Link>
               </p>
             )}
@@ -240,14 +240,14 @@ export default function EditBrandPage() {
 
         <div>
           <h3 style={{ marginBottom: "1rem" }}>
-            Linked Stores <span style={{ fontSize: "0.85rem", color: "var(--slate)" }}>({linkedTotal})</span>
+            Linked Stores <span style={{ fontSize: "0.85rem", color: "var(--text-muted)" }}>({linkedTotal})</span>
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginBottom: "1.5rem" }}>
             {linkedStores.map((store) => (
-              <div key={store.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--parchment)" }}>
+              <div key={store.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--line)" }}>
                 <span style={{ fontSize: "0.9rem" }}>
                   {store.name}
-                  <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
+                  <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
                     {[store.city, store.region_label ?? store.state_region].filter(Boolean).join(", ")}
                   </span>
                   {store.relationship === "own" && (
@@ -266,7 +266,7 @@ export default function EditBrandPage() {
                 <Form method="post" style={{ display: "inline" }}>
                   <input type="hidden" name="_action" value="unlink" />
                   <input type="hidden" name="store_id" value={store.id} />
-                  <button type="submit" className="btn btn--outline btn--small" style={{ color: "var(--rust)" }}>
+                  <button type="submit" className="btn btn--outline btn--small" style={{ color: "var(--danger)" }}>
                     Remove
                   </button>
                 </Form>
@@ -274,7 +274,7 @@ export default function EditBrandPage() {
               </div>
             ))}
             {linkedTotal === 0 && (
-              <p style={{ color: "var(--slate)", fontSize: "0.85rem" }}>No stores linked yet.</p>
+              <p style={{ color: "var(--text-muted)", fontSize: "0.85rem" }}>No stores linked yet.</p>
             )}
             {pageCount > 1 && (
               <div style={{ display: "flex", gap: "1rem", alignItems: "center", marginTop: "0.5rem" }}>
@@ -285,7 +285,7 @@ export default function EditBrandPage() {
             )}
           </div>
 
-          <h4 style={{ marginBottom: "0.75rem", fontSize: "0.8rem", fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--slate)" }}>
+          <h4 style={{ marginBottom: "0.75rem", fontSize: "0.8rem", fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--text-muted)" }}>
             Add a store
           </h4>
           <Form method="get" style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem" }}>
@@ -295,10 +295,10 @@ export default function EditBrandPage() {
           {q && (
             <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
               {matches.map((s) => (
-                <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--parchment)" }}>
+                <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--line)" }}>
                   <span style={{ fontSize: "0.9rem" }}>
                     {s.name}
-                    <span style={{ color: "var(--slate)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
+                    <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
                       {[s.city, s.region_label ?? s.state_region].filter(Boolean).join(", ")}
                     </span>
                   </span>
@@ -310,18 +310,18 @@ export default function EditBrandPage() {
                 </div>
               ))}
               {matches.length === 0 && (
-                <p style={{ color: "var(--slate)", fontSize: "0.85rem" }}>
+                <p style={{ color: "var(--text-muted)", fontSize: "0.85rem" }}>
                   No unlinked stores match “{q}”. <Link to="/admin/stores/new" className="admin-link">Create a store →</Link>
                 </p>
               )}
             </div>
           )}
 
-          <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--parchment)" }}>
-            <h4 style={{ marginBottom: "0.75rem", color: "var(--rust)" }}>Danger Zone</h4>
+          <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--line)" }}>
+            <h4 style={{ marginBottom: "0.75rem", color: "var(--danger)" }}>Danger Zone</h4>
             <Form method="post" onSubmit={(e) => { if (!confirm("Deactivate this brand?")) e.preventDefault(); }}>
               <input type="hidden" name="_action" value="delete" />
-              <button type="submit" className="btn btn--outline" style={{ color: "var(--rust)", borderColor: "var(--rust)" }}>
+              <button type="submit" className="btn btn--outline" style={{ color: "var(--danger)", borderColor: "var(--danger)" }}>
                 Deactivate Brand
               </button>
             </Form>

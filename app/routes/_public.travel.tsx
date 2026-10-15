@@ -49,7 +49,7 @@ export default function TravelPage() {
 
       {city && (
         <>
-          <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--slate)", marginBottom: "1.5rem" }}>
+          <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.5rem" }}>
             {stores.length === 0
               ? `No stores found near "${city}"`
               : `${stores.length} store${stores.length !== 1 ? "s" : ""} near "${city}"`}
@@ -91,11 +91,11 @@ export default function TravelPage() {
 
       {!city && (
         <div style={{ paddingBottom: "4rem" }}>
-          <p style={{ color: "var(--slate)", marginBottom: "2rem" }}>
+          <p style={{ color: "var(--text-muted)", marginBottom: "2rem" }}>
             Try searching for cities like <strong>Chicago</strong>, <strong>Austin</strong>,{" "}
             <strong>Berkeley</strong>, or states like <strong>CA</strong>, <strong>OH</strong>.
           </p>
-          <h3 style={{ marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--slate)" }}>
+          <h3 style={{ marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)" }}>
             All tracked locations
           </h3>
           <Link to="/stores" className="btn btn--outline">Browse all stores</Link>

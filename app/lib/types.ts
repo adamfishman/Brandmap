@@ -82,6 +82,11 @@ export interface BrandWithStores extends Brand {
   parsedTags: string[];
 }
 
+export interface BrandListItem extends BrandWithStores {
+  store_count: number;
+  country_count: number;
+}
+
 export function parseTags(tags: string): string[] {
   try {
     return JSON.parse(tags);

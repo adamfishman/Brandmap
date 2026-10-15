@@ -2,13 +2,7 @@ import { useState, useMemo } from "react";
 import { MapContainer, TileLayer, Marker, CircleMarker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import type { Brand, StoreWithBrands } from "~/lib/types";
-
-delete (L.Icon.Default.prototype as any)._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png",
-  iconUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png",
-  shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
-});
+import { TILE_ATTRIBUTION, TILE_URL, approxPathOptions, rivetIcon } from "./mapStyle";
 
 function FitBounds({ stores }: { stores: StoreWithBrands[] }) {
   const map = useMap();
@@ -131,8 +125,8 @@ export default function MapExplorerInner({ stores, brands }: Props) {
       <div className="map-explorer__map">
         <MapContainer center={center} zoom={4} style={{ height: "100%", width: "100%" }}>
           <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+            attribution={TILE_ATTRIBUTION}
+            url={TILE_URL}
           />
           <FitBounds stores={filteredStores} />
           {filteredStores.map(store => {
@@ -167,12 +161,12 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                 key={store.id}
                 center={displayPosition(store)}
                 radius={7}
-                pathOptions={{ color: "#2B3A5C", weight: 2, dashArray: "3 3", fillColor: "#FDFAF5", fillOpacity: 0.9 }}
+                pathOptions={approxPathOptions}
               >
                 {popup}
               </CircleMarker>
             ) : (
-              <Marker key={store.id} position={displayPosition(store)}>
+              <Marker key={store.id} position={displayPosition(store)} icon={rivetIcon}>
                 {popup}
               </Marker>
             );

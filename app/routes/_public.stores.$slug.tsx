@@ -31,7 +31,7 @@ export default function StoreDetailPage() {
           className="mono"
           style={{
             fontSize: "0.75rem",
-            color: "var(--slate)",
+            color: "var(--text-muted)",
             marginBottom: "1.5rem",
             display: "block",
           }}
@@ -46,7 +46,7 @@ export default function StoreDetailPage() {
             marginTop: "1rem",
             fontFamily: "var(--font-mono)",
             fontSize: "0.8rem",
-            color: "var(--slate)",
+            color: "var(--text-muted)",
             lineHeight: 1.7,
           }}
         >
@@ -114,7 +114,7 @@ export default function StoreDetailPage() {
               fontSize: "0.75rem",
               letterSpacing: "0.1em",
               textTransform: "uppercase",
-              color: "var(--slate)",
+              color: "var(--text-muted)",
               marginBottom: "1rem",
             }}
           >

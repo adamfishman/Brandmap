@@ -34,7 +34,7 @@ export default function BrandPage() {
         <Link
           to="/brands"
           className="mono"
-          style={{ fontSize: "0.75rem", color: "var(--slate)", marginBottom: "1.5rem", display: "block" }}
+          style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: "1.5rem", display: "block" }}
         >
           ← All brands
         </Link>
@@ -83,7 +83,7 @@ export default function BrandPage() {
 
           {physicalStores.length > 0 && (
             <>
-              <h3 style={{ marginTop: "2rem", marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--slate)" }}>
+              <h3 style={{ marginTop: "2rem", marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)" }}>
                 All stockists ({physicalStores.length})
               </h3>
               <div className="stores-list">
@@ -145,7 +145,7 @@ export default function BrandPage() {
               {brand.scrape_strategy === "manual" && "Manually curated"}
             </p>
             {brand.last_scraped_at && (
-              <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.65rem", color: "var(--slate)", marginTop: "0.4rem" }}>
+              <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.65rem", color: "var(--text-muted)", marginTop: "0.4rem" }}>
                 Last synced: {new Date(brand.last_scraped_at).toLocaleDateString()}
               </p>
             )}
@@ -153,7 +153,7 @@ export default function BrandPage() {
 
           <div style={{ marginTop: "1.5rem" }}>
             <h3>Stores tracked</h3>
-            <p style={{ fontFamily: "var(--font-display)", fontSize: "2rem", color: "var(--rust)", marginTop: "0.25rem" }}>
+            <p style={{ fontFamily: "var(--font-display)", fontSize: "2.4rem", fontWeight: 800, color: "var(--accent)", marginTop: "0.25rem" }}>
               {physicalStores.length}
             </p>
           </div>

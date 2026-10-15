@@ -50,14 +50,14 @@ export default function NewBrandPage() {
   return (
     <div style={{ maxWidth: 640 }}>
       <div style={{ marginBottom: "1.5rem" }}>
-        <Link to="/admin/brands" style={{ fontSize: "0.8rem", color: "var(--slate)" }}>
+        <Link to="/admin/brands" style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
           ← Back to brands
         </Link>
       </div>
       <h1 style={{ marginBottom: "2rem" }}>New Brand</h1>
 
       {actionData?.error && (
-        <p style={{ color: "var(--rust)", marginBottom: "1rem" }}>{actionData.error}</p>
+        <p style={{ color: "var(--danger)", marginBottom: "1rem" }}>{actionData.error}</p>
       )}
 
       <Form method="post" className="admin-form">
