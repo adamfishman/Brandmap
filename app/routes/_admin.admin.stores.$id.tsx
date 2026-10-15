@@ -84,12 +84,12 @@ export default function EditStorePage() {
   return (
     <div style={{ maxWidth: 640 }}>
       <div style={{ marginBottom: "1.5rem" }}>
-        <Link to="/admin/stores" style={{ fontSize: "0.8rem", color: "var(--slate)" }}>
+        <Link to="/admin/stores" style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
           ← Back to stores
         </Link>
       </div>
       <h1 style={{ marginBottom: "0.5rem" }}>{store.name}</h1>
-      <p className="mono" style={{ fontSize: "0.75rem", color: "var(--slate)", marginBottom: "2rem" }}>
+      <p className="mono" style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: "2rem" }}>
         {store.active === 1 ? (
           <Link to={`/stores/${store.slug}`}>/stores/{store.slug} — view on site →</Link>
         ) : (
@@ -98,13 +98,13 @@ export default function EditStorePage() {
       </p>
 
       {"ok" in (actionData ?? {}) && (
-        <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>Saved.</p>
+        <p style={{ color: "var(--success)", marginBottom: "1rem" }}>Saved.</p>
       )}
       {actionData && "message" in actionData && (
-        <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>{actionData.message}</p>
+        <p style={{ color: "var(--success)", marginBottom: "1rem" }}>{actionData.message}</p>
       )}
       {actionData && "error" in actionData && (
-        <p style={{ color: "var(--rust)", marginBottom: "1rem" }}>{actionData.error}</p>
+        <p style={{ color: "var(--danger)", marginBottom: "1rem" }}>{actionData.error}</p>
       )}
 
       <Form method="post" className="admin-form">
@@ -127,8 +127,8 @@ export default function EditStorePage() {
             <label htmlFor="state_region">State / Region</label>
             <input id="state_region" name="state_region" type="text" className="input" defaultValue={store.state_region ?? ""} />
             {store.region_label && store.region_label !== store.state_region
-              ? <small style={{ color: "var(--slate)" }}>{store.region_label}</small>
-              : <small style={{ color: "var(--slate)" }}>Name or ISO 3166-2 code, e.g. NY, Tokyo, Bavaria</small>}
+              ? <small style={{ color: "var(--text-muted)" }}>{store.region_label}</small>
+              : <small style={{ color: "var(--text-muted)" }}>Name or ISO 3166-2 code, e.g. NY, Tokyo, Bavaria</small>}
           </div>
         </div>
 
@@ -193,7 +193,7 @@ export default function EditStorePage() {
         </div>
       </Form>
 
-      <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--parchment)" }}>
+      <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--line)" }}>
         <h4 style={{ marginBottom: "0.75rem" }}>Store Data</h4>
         <dl style={{ display: "grid", gridTemplateColumns: "auto 1fr", gap: "0.25rem 1rem", fontSize: "0.85rem", marginBottom: "1rem" }}>
           <dt>Map location</dt>
@@ -219,16 +219,16 @@ export default function EditStorePage() {
             <button type="submit" name="_action" value="find_website" className="btn btn--outline">Find website</button>
           )}
         </Form>
-        <small style={{ color: "var(--slate)", display: "block", marginTop: "0.5rem" }}>
+        <small style={{ color: "var(--text-muted)", display: "block", marginTop: "0.5rem" }}>
           Save any edits first. Brands found on the site are linked as unconfirmed; new ones wait in Review.
         </small>
       </div>
 
-      <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--parchment)" }}>
-        <h4 style={{ marginBottom: "0.75rem", color: "var(--rust)" }}>Danger Zone</h4>
+      <div style={{ marginTop: "3rem", paddingTop: "1.5rem", borderTop: "1px solid var(--line)" }}>
+        <h4 style={{ marginBottom: "0.75rem", color: "var(--danger)" }}>Danger Zone</h4>
         <Form method="post" onSubmit={(e) => { if (!confirm("Deactivate this store?")) e.preventDefault(); }}>
           <input type="hidden" name="_action" value="delete" />
-          <button type="submit" className="btn btn--outline" style={{ color: "var(--rust)", borderColor: "var(--rust)" }}>
+          <button type="submit" className="btn btn--outline" style={{ color: "var(--danger)", borderColor: "var(--danger)" }}>
             Deactivate Store
           </button>
         </Form>

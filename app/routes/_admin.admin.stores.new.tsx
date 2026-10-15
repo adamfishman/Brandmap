@@ -62,14 +62,14 @@ export default function NewStorePage() {
   return (
     <div style={{ maxWidth: 640 }}>
       <div style={{ marginBottom: "1.5rem" }}>
-        <Link to="/admin/stores" style={{ fontSize: "0.8rem", color: "var(--slate)" }}>
+        <Link to="/admin/stores" style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
           ← Back to stores
         </Link>
       </div>
       <h1 style={{ marginBottom: "2rem" }}>New Store</h1>
 
       {actionData?.error && (
-        <p style={{ color: "var(--rust)", marginBottom: "1rem" }}>{actionData.error}</p>
+        <p style={{ color: "var(--danger)", marginBottom: "1rem" }}>{actionData.error}</p>
       )}
 
       <Form method="post" className="admin-form">
@@ -96,7 +96,7 @@ export default function NewStorePage() {
           <div className="form-field">
             <label htmlFor="state_region">State / Region</label>
             <input id="state_region" name="state_region" type="text" className="input" />
-            <small style={{ color: "var(--slate)" }}>Name or ISO 3166-2 code, e.g. NY, Tokyo, Bavaria</small>
+            <small style={{ color: "var(--text-muted)" }}>Name or ISO 3166-2 code, e.g. NY, Tokyo, Bavaria</small>
           </div>
         </div>
 

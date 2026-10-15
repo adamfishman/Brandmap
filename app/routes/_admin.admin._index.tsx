@@ -128,20 +128,20 @@ export default function AdminDashboard() {
       {rows.length > 0 && (
         <ul style={{ marginTop: "1rem", listStyle: "none", padding: 0, fontFamily: "var(--font-mono)", fontSize: "0.8rem" }}>
           {rows.map((r) => (
-            <li key={r.id} style={{ color: r.state === "failed" ? "var(--rust)" : r.state === "done" ? "var(--sage)" : undefined }}>
+            <li key={r.id} style={{ color: r.state === "failed" ? "var(--danger)" : r.state === "done" ? "var(--success)" : undefined }}>
               {r.name}: {r.state === "running" ? "scraping…" : r.state}{r.detail ? ` — ${r.detail}` : ""}
             </li>
           ))}
           {!isScraping && (
             <li style={{ marginTop: "0.5rem" }}>
-              <Link to="/admin/logs" style={{ color: "var(--indigo)" }}>Check logs →</Link>
+              <Link to="/admin/logs" style={{ color: "var(--link)" }}>Check logs →</Link>
             </li>
           )}
         </ul>
       )}
 
       <h2 style={{ marginTop: "3rem", marginBottom: "0.5rem" }}>Store data</h2>
-      <p style={{ color: "var(--slate)", fontSize: "0.85rem", marginBottom: "1rem" }}>
+      <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", marginBottom: "1rem" }}>
         These also run daily at 4am UTC. Running one here keeps going in small batches until the backlog is empty or you leave the page.
       </p>
       {MAINTENANCE.map((m) => <MaintenanceRunner key={m.task} {...m} initialPending={pending[m.task]} />)}
@@ -188,11 +188,11 @@ function MaintenanceRunner({ task, label, help, initialPending }: {
           <strong className="mono">{remaining}</strong> {help}
         </span>
       </div>
-      {error && <p style={{ color: "var(--rust)", fontSize: "0.8rem", marginTop: "0.5rem" }}>{error}</p>}
+      {error && <p style={{ color: "var(--danger)", fontSize: "0.8rem", marginTop: "0.5rem" }}>{error}</p>}
       {log.length > 0 && (
         <ul style={{ marginTop: "0.5rem", listStyle: "none", padding: 0, fontFamily: "var(--font-mono)", fontSize: "0.75rem", maxHeight: 200, overflowY: "auto" }}>
           {log.map((item, i) => (
-            <li key={`${item.id}-${i}`} style={{ color: item.ok ? "var(--sage)" : "var(--rust)" }}>
+            <li key={`${item.id}-${i}`} style={{ color: item.ok ? "var(--success)" : "var(--danger)" }}>
               <Link to={`/admin/${item.kind}/${item.id}`}>{item.name}</Link>: {item.detail}
             </li>
           ))}

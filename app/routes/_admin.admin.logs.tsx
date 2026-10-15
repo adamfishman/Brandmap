@@ -19,7 +19,7 @@ export default function AdminLogsPage() {
       <h1 style={{ marginBottom: "1.5rem" }}>Scrape Logs</h1>
 
       {logs.length === 0 ? (
-        <p style={{ color: "var(--slate)" }}>No scrape logs yet. Logs appear after the weekly cron runs.</p>
+        <p style={{ color: "var(--text-muted)" }}>No scrape logs yet. Logs appear after the weekly cron runs.</p>
       ) : (
         <div className="admin-table-wrap">
           <table className="admin-table">
@@ -39,8 +39,8 @@ export default function AdminLogsPage() {
                 <tr key={log.id}>
                   <td>
                     {log.brand_name
-                      ?? (log.store_name && <>{log.store_name} <small style={{ color: "var(--slate)" }}>(store site)</small></>)
-                      ?? <em style={{ color: "var(--slate)" }}>—</em>}
+                      ?? (log.store_name && <>{log.store_name} <small style={{ color: "var(--text-muted)" }}>(store site)</small></>)
+                      ?? <em style={{ color: "var(--text-muted)" }}>—</em>}
                   </td>
                   <td>
                     <span className={`status-badge status-badge--${log.status === "success" ? "active" : "inactive"}`}>

@@ -39,13 +39,13 @@ export default function AdminReviewPage() {
       <h1 style={{ marginBottom: "1.5rem" }}>Review</h1>
 
       <h2 style={{ marginBottom: "0.5rem" }}>Auto-rejected brands ({rejected.length})</h2>
-      <p style={{ color: "var(--slate)", fontSize: "0.85rem", marginBottom: "1rem" }}>
+      <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", marginBottom: "1rem" }}>
         Brands found on store websites are researched and published automatically. These were held back as
         fast fashion, mass-market, or not a brand at all. Publishing one overrides that and restores its store links.
         {awaitingEnrichment > 0 && <> {awaitingEnrichment} newly found brands are waiting to be researched (Dashboard → Enrich brands).</>}
       </p>
       {rejected.length === 0 ? (
-        <p style={{ color: "var(--slate)", marginBottom: "3rem" }}>Nothing rejected.</p>
+        <p style={{ color: "var(--text-muted)", marginBottom: "3rem" }}>Nothing rejected.</p>
       ) : (
         <div className="admin-table-wrap" style={{ marginBottom: "3rem" }}>
           <table className="admin-table">
@@ -81,11 +81,11 @@ export default function AdminReviewPage() {
       )}
 
       <h2 style={{ marginBottom: "0.5rem" }}>Suggested store websites ({websites.length})</h2>
-      <p style={{ color: "var(--slate)", fontSize: "0.85rem", marginBottom: "1rem" }}>
+      <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", marginBottom: "1rem" }}>
         Found by web search. Accepted websites are scraped for brands on the next run.
       </p>
       {websites.length === 0 ? (
-        <p style={{ color: "var(--slate)" }}>Nothing to review.</p>
+        <p style={{ color: "var(--text-muted)" }}>Nothing to review.</p>
       ) : (
         <div className="admin-table-wrap">
           <table className="admin-table">

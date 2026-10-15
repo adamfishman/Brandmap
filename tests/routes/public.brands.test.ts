@@ -37,6 +37,27 @@ describe('brands index loader', () => {
     expect(data.allTags).toContain('footwear');
     expect(data.allTags).toContain('denim');
   });
+
+  it('counts each brand\'s active physical stores and countries', async () => {
+    const { db, ctx } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, active) VALUES (2, 'Shop Two', 'shop-two', 'Tokyo', 'JP', 1)`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, active) VALUES (3, 'Closed', 'closed', 'Paris', 'FR', 0)`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, country, is_online_only, active) VALUES (4, 'Webshop', 'webshop', 'US', 1, 1)`).run();
+    for (const storeId of [2, 3, 4]) {
+      await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, ?, 1, 'manual')`).bind(storeId).run();
+    }
+    const { loader } = await import('~/routes/_public.brands._index');
+
+    const req = new Request('http://localhost/brands');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    const alpha = data.brands.find((b: any) => b.slug === 'alpha');
+    const beta = data.brands.find((b: any) => b.slug === 'beta');
+    expect(alpha.store_count).toBe(2);
+    expect(alpha.country_count).toBe(2);
+    expect(beta.store_count).toBe(0);
+    expect(beta.country_count).toBe(0);
+  });
 });
 
 describe('brand slug loader', () => {

@@ -1,7 +1,7 @@
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands } from "~/lib/db.server";
-import type { BrandWithStores } from "~/lib/types";
+import type { BrandListItem } from "~/lib/types";
 
 export const meta: MetaFunction = () => [{ title: "Brands — Brandmap" }];
 
@@ -20,7 +20,7 @@ export default function BrandsPage() {
   const activeTag = searchParams.get("tag");
 
   const filtered = activeTag
-    ? brands.filter((b: BrandWithStores) => b.parsedTags.includes(activeTag))
+    ? brands.filter((b: BrandListItem) => b.parsedTags.includes(activeTag))
     : brands;
 
   function toggleTag(tag: string) {
@@ -50,13 +50,16 @@ export default function BrandsPage() {
       </div>
 
       <div className="brands-grid">
-        {filtered.map((brand: BrandWithStores) => (
+        {filtered.map((brand: BrandListItem) => (
           <Link
             key={brand.id}
             to={`/brands/${brand.slug}`}
             className="brand-card"
           >
-            <div className="brand-card__name">{brand.name}</div>
+            <div className="brand-card__top">
+              <div className="brand-card__name">{brand.name}</div>
+              <span className="brand-card__lot">Lot {String(brand.id).padStart(3, "0")}</span>
+            </div>
             {brand.sustainability_notes && (
               <p className="brand-card__notes">{brand.sustainability_notes}</p>
             )}
@@ -66,10 +69,15 @@ export default function BrandsPage() {
               ))}
             </div>
             <div className="brand-card__meta">
-              <span className="brand-card__store-count">
-                {brand.scrape_strategy === "manual" ? "manual data" : `auto-synced`}
+              <span className="brand-card__field">
+                Stores<b>{brand.store_count}</b>
               </span>
-              <span className="brand-card__store-count">→</span>
+              <span className="brand-card__field">
+                Countries<b>{brand.country_count}</b>
+              </span>
+              <span className="brand-card__field">
+                Data<b className="brand-card__field-text">{brand.scrape_strategy === "manual" ? "Manual" : "Synced"}</b>
+              </span>
             </div>
           </Link>
         ))}

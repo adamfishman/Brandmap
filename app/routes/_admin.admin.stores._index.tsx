@@ -64,7 +64,7 @@ export default function AdminStoresIndex() {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
-        <h1>Stores <span style={{ fontSize: "0.9rem", color: "var(--slate)" }}>({total})</span></h1>
+        <h1>Stores <span style={{ fontSize: "0.9rem", color: "var(--text-muted)" }}>({total})</span></h1>
         <Link to="/admin/stores/new" className="btn">+ New Store</Link>
       </div>
 
@@ -122,7 +122,7 @@ export default function AdminStoresIndex() {
             ))}
             {stores.length === 0 && (
               <tr>
-                <td colSpan={COLUMNS.length + 1} style={{ color: "var(--slate)" }}>No stores match.</td>
+                <td colSpan={COLUMNS.length + 1} style={{ color: "var(--text-muted)" }}>No stores match.</td>
               </tr>
             )}
           </tbody>

@@ -1,5 +1,5 @@
 import type { AppLoadContext } from "react-router";
-import type { Brand, BrandStoreRelationship, BrandWithStores, Store, StoreWithBrands } from "./types";
+import type { Brand, BrandStoreRelationship, BrandListItem, BrandWithStores, Store, StoreWithBrands } from "./types";
 import { parseTags } from "./types";
 import { findRegionsByName, withGeoLabels } from "./geo.server";
 
@@ -9,11 +9,19 @@ function getDB(context: AppLoadContext) {
 
 // ── Brands ──────────────────────────────────────────────────
 
-export async function getAllBrands(context: AppLoadContext): Promise<BrandWithStores[]> {
+export async function getAllBrands(context: AppLoadContext): Promise<BrandListItem[]> {
   const db = getDB(context);
-  const brands = await db.prepare(
-    `SELECT * FROM brands WHERE active = 1 ORDER BY name ASC`
-  ).all<Brand>();
+  const brands = await db.prepare(`
+    SELECT b.*,
+      COUNT(DISTINCT s.id) AS store_count,
+      COUNT(DISTINCT s.country) AS country_count
+    FROM brands b
+    LEFT JOIN brand_stores bs ON bs.brand_id = b.id
+    LEFT JOIN stores s ON s.id = bs.store_id AND s.active = 1 AND s.is_online_only = 0
+    WHERE b.active = 1
+    GROUP BY b.id
+    ORDER BY b.name ASC
+  `).all<Brand & { store_count: number; country_count: number }>();
 
   return brands.results.map(b => ({
     ...b,

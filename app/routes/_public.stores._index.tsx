@@ -46,10 +46,10 @@ export default function StoresIndexPage() {
               fontSize: "0.75rem",
               letterSpacing: "0.12em",
               textTransform: "uppercase",
-              color: "var(--slate)",
+              color: "var(--text-muted)",
               marginBottom: "1rem",
               paddingBottom: "0.5rem",
-              borderBottom: "1px solid var(--parchment)",
+              borderBottom: "1px solid var(--line)",
             }}
           >
             {country}
@@ -61,7 +61,7 @@ export default function StoresIndexPage() {
                   style={{
                     fontFamily: "var(--font-mono)",
                     fontSize: "0.7rem",
-                    color: "var(--tan)",
+                    color: "var(--accent)",
                     marginBottom: "0.5rem",
                     letterSpacing: "0.08em",
                     textTransform: "uppercase",
