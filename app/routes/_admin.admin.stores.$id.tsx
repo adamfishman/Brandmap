@@ -88,7 +88,14 @@ export default function EditStorePage() {
           ← Back to stores
         </Link>
       </div>
-      <h1 style={{ marginBottom: "2rem" }}>{store.name}</h1>
+      <h1 style={{ marginBottom: "0.5rem" }}>{store.name}</h1>
+      <p className="mono" style={{ fontSize: "0.75rem", color: "var(--slate)", marginBottom: "2rem" }}>
+        {store.active === 1 ? (
+          <Link to={`/stores/${store.slug}`}>/stores/{store.slug} — view on site →</Link>
+        ) : (
+          <>/stores/{store.slug} (inactive, not on site)</>
+        )}
+      </p>
 
       {"ok" in (actionData ?? {}) && (
         <p style={{ color: "var(--sage)", marginBottom: "1rem" }}>Saved.</p>

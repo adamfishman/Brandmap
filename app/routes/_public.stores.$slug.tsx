@@ -3,6 +3,11 @@ import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getStoreBySlug } from "~/lib/db.server";
 import { safeHttpUrl } from "~/lib/url";
 import StoreMap from "~/components/StoreMap";
+import type { AdminHandle } from "~/components/AdminBar";
+
+export const handle: AdminHandle = {
+  admin: ({ store }: { store: { id: number } }) => ({ editHref: `/admin/stores/${store.id}` }),
+};
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `${data.store.name} — Brandmap` : "Store — Brandmap" },

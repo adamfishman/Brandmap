@@ -1,12 +1,21 @@
 import { useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router";
+import { NavLink, Outlet, useLoaderData } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
+import { isAdmin } from "~/lib/auth.server";
+import AdminBar from "~/components/AdminBar";
+
+export async function loader({ request, context }: LoaderFunctionArgs) {
+  return { isAdmin: await isAdmin(request, context) };
+}
 
 export default function PublicLayout() {
+  const { isAdmin } = useLoaderData<typeof loader>();
   const [menuOpen, setMenuOpen] = useState(false);
   const close = () => setMenuOpen(false);
 
   return (
     <>
+      {isAdmin && <AdminBar />}
       <nav className="nav">
         <div className="container nav__inner">
           <NavLink to="/" className="nav__logo" onClick={close}>

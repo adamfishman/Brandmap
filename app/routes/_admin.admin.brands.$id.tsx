@@ -130,7 +130,11 @@ export default function EditBrandPage() {
       </div>
       <h1 style={{ marginBottom: "0.5rem" }}>{brand.name}</h1>
       <p className="mono" style={{ fontSize: "0.75rem", color: "var(--slate)", marginBottom: "2rem" }}>
-        /brands/{brand.slug}
+        {brand.active === 1 ? (
+          <Link to={`/brands/${brand.slug}`}>/brands/{brand.slug} — view on site →</Link>
+        ) : (
+          <>/brands/{brand.slug} (inactive, not on site)</>
+        )}
       </p>
 
       {"ok" in (actionData ?? {}) && (

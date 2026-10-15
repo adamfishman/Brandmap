@@ -4,6 +4,14 @@ import { getBrandBySlug } from "~/lib/db.server";
 import { safeHttpUrl } from "~/lib/url";
 import { parseHours } from "~/lib/types";
 import StoreMap from "~/components/StoreMap";
+import type { AdminHandle } from "~/components/AdminBar";
+
+export const handle: AdminHandle = {
+  admin: ({ brand }: { brand: { id: number; scrape_strategy: string } }) => ({
+    editHref: `/admin/brands/${brand.id}`,
+    rescrapeAction: brand.scrape_strategy !== "manual" ? `/admin/brands/${brand.id}` : undefined,
+  }),
+};
 
 export const meta: MetaFunction<typeof loader> = ({ data }) => [
   { title: data ? `${data.brand.name} — Brandmap` : "Brand — Brandmap" },

@@ -407,6 +407,50 @@ code, .mono {
 .admin-header .nav__links a:hover { color: var(--cream); }
 .admin-header .nav__logo { color: var(--cream); }
 
+/* Strip shown above the public nav for a signed-in admin */
+.admin-bar {
+  background: var(--ink);
+  color: var(--cream);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.4rem 0;
+}
+
+.admin-bar__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.admin-bar__label { color: var(--tan); }
+
+.admin-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.admin-bar__actions a,
+.admin-bar__actions button {
+  color: rgba(255,255,255,0.7);
+  background: none;
+  border: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.admin-bar__actions a:hover,
+.admin-bar__actions button:hover:not(:disabled) { color: var(--cream); }
+.admin-bar__actions button:disabled { cursor: default; opacity: 0.6; }
+
 .admin-page {
   padding: 2.5rem 0 4rem;
 }
@@ -508,6 +552,98 @@ code, .mono {
 }
 
 .spacer { margin-bottom: 2rem; }
+
+/* ── Homepage ──────────────────────────────────────────── */
+.home-hero {
+  padding: 5rem 0 1rem;
+  max-width: 680px;
+}
+
+.home-hero h1 { margin-bottom: 1.25rem; }
+
+.home-hero__lede {
+  font-size: 1.1rem;
+  color: var(--slate);
+  line-height: 1.7;
+  margin-bottom: 2.5rem;
+}
+
+.home-search__label {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink);
+  margin-bottom: 0.6rem;
+}
+
+.home-hero__alt {
+  margin-top: 1rem;
+  font-size: 0.9rem;
+  color: var(--slate);
+}
+
+.home-hero__alt a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.home-counts {
+  margin-top: 2.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--rust);
+}
+
+.home-section { padding: 0 0 5rem; }
+
+.home-section__header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.home-section__more {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+.home-section__more:hover { color: var(--ink); }
+
+.home-styles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.home-style {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--parchment);
+  background: var(--white);
+  border-radius: var(--radius);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--bark);
+  transition: border-color var(--transition), color var(--transition);
+}
+
+.home-style:hover { border-color: var(--tan); color: var(--ink); }
+
+.home-style__count { color: var(--slate); font-size: 0.7rem; }
 
 /* ── Hamburger button ───────────────────────────────────── */
 .nav__hamburger {

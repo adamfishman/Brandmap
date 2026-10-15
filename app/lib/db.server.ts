@@ -22,6 +22,41 @@ export async function getAllBrands(context: AppLoadContext): Promise<BrandWithSt
   }));
 }
 
+export interface HomeOverview {
+  brandCount: number;
+  storeCount: number;
+  countryCount: number;
+  // Most common tags across active brands, most-used first
+  topTags: { tag: string; count: number }[];
+}
+
+export async function getHomeOverview(context: AppLoadContext, tagLimit = 12): Promise<HomeOverview> {
+  const db = getDB(context);
+  const [brands, stores] = await Promise.all([
+    db.prepare(`SELECT tags FROM brands WHERE active = 1`).all<{ tags: string }>(),
+    db.prepare(
+      `SELECT COUNT(*) AS stores, COUNT(DISTINCT country) AS countries
+       FROM stores WHERE active = 1 AND is_online_only = 0`
+    ).first<{ stores: number; countries: number }>(),
+  ]);
+
+  const tagCounts = new Map<string, number>();
+  for (const b of brands.results) {
+    for (const tag of parseTags(b.tags)) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+  }
+  const topTags = [...tagCounts]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+    .slice(0, tagLimit);
+
+  return {
+    brandCount: brands.results.length,
+    storeCount: stores?.stores ?? 0,
+    countryCount: stores?.countries ?? 0,
+    topTags,
+  };
+}
+
 export async function getBrandBySlug(context: AppLoadContext, slug: string): Promise<BrandWithStores | null> {
   const db = getDB(context);
   const brand = await db.prepare(
