@@ -317,6 +317,14 @@ code, .mono {
   text-underline-offset: 2px;
 }
 
+.collab-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+}
+
 .brand-card__store-count {
   font-family: var(--font-mono);
   font-size: 0.7rem;
@@ -907,6 +915,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   border-radius: 50%;
   background: radial-gradient(circle at 35% 32%, #F1C59D 0 12%, #C98552 30%, var(--rivet) 55%, #4E2C14 100%);
   box-shadow: 0 0 0 3px rgba(212,154,58,.3), 0 2px 4px rgba(0,0,0,.55);
+}
+
+.rivet-pin--muted {
+  opacity: 0.55;
+  filter: grayscale(0.6);
+  box-shadow: 0 0 0 2px rgba(212,154,58,.15), 0 1px 3px rgba(0,0,0,.45);
 }
 
 /* Popups are loomstate paper with a selvedge-ID top edge */
