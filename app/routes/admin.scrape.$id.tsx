@@ -2,6 +2,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import { getBrandById } from "~/lib/db.server";
 import { scrapeBrand } from "../../worker/scraper";
+import { getEnv } from "~/load-context";
 
 // Scrapes one brand and waits for it to finish, so the dashboard can run brands one
 // request at a time instead of one long background job that outlives waitUntil's limit.
@@ -13,7 +14,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   const brand = await getBrandById(context, id);
   if (!brand) throw new Response("Not Found", { status: 404 });
 
-  const env = (context.cloudflare as any).env;
+  const env = getEnv(context);
   await scrapeBrand({
     id: brand.id, name: brand.name, slug: brand.slug,
     store_locator_url: brand.store_locator_url,

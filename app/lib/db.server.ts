@@ -1,17 +1,17 @@
-import type { AppLoadContext } from "react-router";
 import type {
   Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, PartnerCollab, Store, StoreWithBrands,
 } from "./types";
 import { parseTags } from "./types";
 import { findRegionsByName, withGeoLabels } from "./geo.server";
+import { type AppContext, getEnv } from "../load-context";
 
-function getDB(context: AppLoadContext) {
-  return (context.cloudflare as any).env.DB as D1Database;
+function getDB(context: AppContext) {
+  return getEnv(context).DB;
 }
 
 // ── Brands ──────────────────────────────────────────────────
 
-export async function getAllBrands(context: AppLoadContext): Promise<BrandListItem[]> {
+export async function getAllBrands(context: AppContext): Promise<BrandListItem[]> {
   const db = getDB(context);
   const brands = await db.prepare(`
     SELECT b.*,
@@ -40,7 +40,7 @@ export interface HomeOverview {
   topTags: { tag: string; count: number }[];
 }
 
-export async function getHomeOverview(context: AppLoadContext, tagLimit = 12): Promise<HomeOverview> {
+export async function getHomeOverview(context: AppContext, tagLimit = 12): Promise<HomeOverview> {
   const db = getDB(context);
   const [brands, stores] = await Promise.all([
     db.prepare(`SELECT tags FROM brands WHERE active = 1`).all<{ tags: string }>(),
@@ -67,7 +67,7 @@ export async function getHomeOverview(context: AppLoadContext, tagLimit = 12): P
   };
 }
 
-export async function getBrandBySlug(context: AppLoadContext, slug: string): Promise<BrandWithStores | null> {
+export async function getBrandBySlug(context: AppContext, slug: string): Promise<BrandWithStores | null> {
   const db = getDB(context);
   const brand = await db.prepare(
     `SELECT * FROM brands WHERE slug = ? AND active = 1`
@@ -131,17 +131,17 @@ async function getPartnerCollabs(db: D1Database, brandId: number): Promise<Partn
   return results;
 }
 
-export async function getBrandById(context: AppLoadContext, id: number): Promise<Brand | null> {
+export async function getBrandById(context: AppContext, id: number): Promise<Brand | null> {
   const db = getDB(context);
   return db.prepare(`SELECT * FROM brands WHERE id = ?`).bind(id).first<Brand>();
 }
 
-export async function deleteBrand(context: AppLoadContext, id: number): Promise<void> {
+export async function deleteBrand(context: AppContext, id: number): Promise<void> {
   const db = getDB(context);
   await db.prepare(`UPDATE brands SET active = 0, updated_at = datetime('now') WHERE id = ?`).bind(id).run();
 }
 
-export async function setBrandActive(context: AppLoadContext, id: number, active: boolean): Promise<void> {
+export async function setBrandActive(context: AppContext, id: number, active: boolean): Promise<void> {
   const db = getDB(context);
   // Activating an auto-rejected brand overrides the rejection
   await db.prepare(`
@@ -152,7 +152,7 @@ export async function setBrandActive(context: AppLoadContext, id: number, active
   `).bind(active ? 1 : 0, active ? 1 : 0, id).run();
 }
 
-export async function getAllBrandsAdmin(context: AppLoadContext): Promise<Brand[]> {
+export async function getAllBrandsAdmin(context: AppContext): Promise<Brand[]> {
   const db = getDB(context);
   const result = await db.prepare(
     `SELECT * FROM brands ORDER BY name ASC`
@@ -160,7 +160,7 @@ export async function getAllBrandsAdmin(context: AppLoadContext): Promise<Brand[
   return result.results;
 }
 
-export async function createBrand(context: AppLoadContext, data: Partial<Brand>): Promise<number> {
+export async function createBrand(context: AppContext, data: Partial<Brand>): Promise<number> {
   const db = getDB(context);
   const result = await db.prepare(`
     INSERT INTO brands (name, slug, website_url, store_locator_url, instagram_url, scrape_strategy,
@@ -177,7 +177,7 @@ export async function createBrand(context: AppLoadContext, data: Partial<Brand>)
   return result.meta.last_row_id as number;
 }
 
-export async function updateBrand(context: AppLoadContext, id: number, data: Partial<Brand>): Promise<void> {
+export async function updateBrand(context: AppContext, id: number, data: Partial<Brand>): Promise<void> {
   const db = getDB(context);
   await db.prepare(`
     UPDATE brands SET
@@ -196,7 +196,7 @@ export async function updateBrand(context: AppLoadContext, id: number, data: Par
 
 // ── Stores ───────────────────────────────────────────────────
 
-export async function getAllStores(context: AppLoadContext): Promise<StoreWithBrands[]> {
+export async function getAllStores(context: AppContext): Promise<StoreWithBrands[]> {
   const db = getDB(context);
   const stores = await db.prepare(
     `SELECT * FROM stores WHERE active = 1 ORDER BY country, state_region, city`
@@ -205,7 +205,7 @@ export async function getAllStores(context: AppLoadContext): Promise<StoreWithBr
   return stores.results.map(s => ({ ...withGeoLabels(s), brands: [] }));
 }
 
-export async function getStoreBySlug(context: AppLoadContext, slug: string): Promise<StoreWithBrands | null> {
+export async function getStoreBySlug(context: AppContext, slug: string): Promise<StoreWithBrands | null> {
   const db = getDB(context);
   const store = await db.prepare(
     `SELECT * FROM stores WHERE slug = ? AND active = 1`
@@ -227,7 +227,7 @@ export async function getStoreBySlug(context: AppLoadContext, slug: string): Pro
 }
 
 export async function getStoresNearCity(
-  context: AppLoadContext,
+  context: AppContext,
   city: string,
   radiusKm = 100
 ): Promise<StoreWithBrands[]> {
@@ -249,7 +249,7 @@ export async function getStoresNearCity(
   return stores.results.map(s => ({ ...withGeoLabels(s), brands: [] }));
 }
 
-export async function getStoreById(context: AppLoadContext, id: number): Promise<Store | null> {
+export async function getStoreById(context: AppContext, id: number): Promise<Store | null> {
   const db = getDB(context);
   return db.prepare(`SELECT * FROM stores WHERE id = ?`).bind(id).first<Store>();
 }
@@ -280,7 +280,7 @@ export interface AdminStoresQuery {
 
 // Paged: rendering every store in one request blows the Workers Free plan CPU limit.
 export async function getAllStoresAdmin(
-  context: AppLoadContext,
+  context: AppContext,
   page = 1,
   pageSize = ADMIN_STORES_PAGE_SIZE,
   query: AdminStoresQuery = {},
@@ -307,7 +307,7 @@ export async function getAllStoresAdmin(
   return { stores: result.results, total: count?.n ?? 0 };
 }
 
-export async function getStoreCountries(context: AppLoadContext): Promise<string[]> {
+export async function getStoreCountries(context: AppContext): Promise<string[]> {
   const db = getDB(context);
   const result = await db.prepare(
     `SELECT DISTINCT country FROM stores WHERE country IS NOT NULL AND country != '' ORDER BY country`
@@ -315,7 +315,7 @@ export async function getStoreCountries(context: AppLoadContext): Promise<string
   return result.results.map((r) => r.country);
 }
 
-export async function updateStore(context: AppLoadContext, id: number, data: Partial<Store>): Promise<void> {
+export async function updateStore(context: AppContext, id: number, data: Partial<Store>): Promise<void> {
   const db = getDB(context);
   await db.prepare(`
     UPDATE stores SET
@@ -342,12 +342,12 @@ export async function updateStore(context: AppLoadContext, id: number, data: Par
   ).run();
 }
 
-export async function deleteStore(context: AppLoadContext, id: number): Promise<void> {
+export async function deleteStore(context: AppContext, id: number): Promise<void> {
   const db = getDB(context);
   await db.prepare(`UPDATE stores SET active = 0, updated_at = datetime('now') WHERE id = ?`).bind(id).run();
 }
 
-export async function createStore(context: AppLoadContext, data: Partial<Store>): Promise<number> {
+export async function createStore(context: AppContext, data: Partial<Store>): Promise<number> {
   const db = getDB(context);
   const result = await db.prepare(`
     INSERT INTO stores (name, slug, address, city, state_region, country,
@@ -370,7 +370,7 @@ export async function createStore(context: AppLoadContext, data: Partial<Store>)
 export const BRAND_LINKED_STORES_PAGE_SIZE = 50;
 
 export async function getLinkedStoresForBrand(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   page = 1,
   pageSize = BRAND_LINKED_STORES_PAGE_SIZE,
@@ -404,7 +404,7 @@ export type LinkedStore = Store & {
 
 // Active stores matching name or city that are not yet linked to the brand.
 export async function searchStoresToLink(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   query: string,
   limit = 20,
@@ -425,7 +425,7 @@ export async function searchStoresToLink(
 }
 
 export async function linkBrandStore(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   storeId: number
 ): Promise<void> {
@@ -436,7 +436,7 @@ export async function linkBrandStore(
 }
 
 export async function setBrandStoreRelationship(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   storeId: number,
   relationship: BrandStoreRelationship
@@ -448,7 +448,7 @@ export async function setBrandStoreRelationship(
 }
 
 export async function setBrandStoreMainline(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   storeId: number,
   mainline: boolean
@@ -462,7 +462,7 @@ export async function setBrandStoreMainline(
 // Adds a collab to the brand's link at a store. A store exclusive is recorded with the
 // store as partner; otherwise the partner is matched to a tracked brand by slug or name.
 export async function addBrandStoreCollab(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   storeId: number,
   partnerName: string,
@@ -486,7 +486,7 @@ export async function addBrandStoreCollab(
 }
 
 export async function removeBrandStoreCollab(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   collabId: number,
 ): Promise<void> {
@@ -504,7 +504,7 @@ function slugOf(name: string): string {
 }
 
 export async function unlinkBrandStore(
-  context: AppLoadContext,
+  context: AppContext,
   brandId: number,
   storeId: number
 ): Promise<void> {
@@ -514,7 +514,7 @@ export async function unlinkBrandStore(
   ).bind(brandId, storeId).run();
 }
 
-export async function getAllStoresWithBrands(context: AppLoadContext): Promise<StoreWithBrands[]> {
+export async function getAllStoresWithBrands(context: AppContext): Promise<StoreWithBrands[]> {
   const db = getDB(context);
 
   const stores = await db.prepare(
@@ -548,7 +548,7 @@ export async function getAllStoresWithBrands(context: AppLoadContext): Promise<S
 
 // ── Scrape logs ──────────────────────────────────────────────
 
-export async function getRecentScrapeLogs(context: AppLoadContext, limit = 50) {
+export async function getRecentScrapeLogs(context: AppContext, limit = 50) {
   const db = getDB(context);
   return db.prepare(`
     SELECT sl.*, b.name as brand_name, s.name as store_name
@@ -563,7 +563,7 @@ export async function getRecentScrapeLogs(context: AppLoadContext, limit = 50) {
 // ── Review queue (store-site discovery) ──────────────────────
 
 // Discovered brands that enrichment rejected (not a brand, or not a fit), newest first
-export async function getRejectedBrands(context: AppLoadContext, limit = 300) {
+export async function getRejectedBrands(context: AppContext, limit = 300) {
   const db = getDB(context);
   const result = await db.prepare(`
     SELECT b.id, b.name, b.slug, b.website_url, b.review_note, COUNT(bs.store_id) AS store_count,
@@ -584,7 +584,7 @@ export async function getRejectedBrands(context: AppLoadContext, limit = 300) {
 }
 
 // Overrides an auto-rejection: the brand goes live with the links scrapes kept for it
-export async function publishRejectedBrand(context: AppLoadContext, id: number): Promise<void> {
+export async function publishRejectedBrand(context: AppContext, id: number): Promise<void> {
   const db = getDB(context);
   await db.prepare(`
     UPDATE brands SET active = 1, include_in_global = 1, review_status = NULL, updated_at = datetime('now')
@@ -592,7 +592,7 @@ export async function publishRejectedBrand(context: AppLoadContext, id: number):
   `).bind(id).run();
 }
 
-export async function getWebsiteSuggestions(context: AppLoadContext, limit = 300) {
+export async function getWebsiteSuggestions(context: AppContext, limit = 300) {
   const db = getDB(context);
   const result = await db.prepare(`
     SELECT id, name, city, country, suggested_website_url FROM stores
@@ -603,7 +603,7 @@ export async function getWebsiteSuggestions(context: AppLoadContext, limit = 300
   return result.results;
 }
 
-export async function acceptSuggestedWebsite(context: AppLoadContext, storeId: number): Promise<void> {
+export async function acceptSuggestedWebsite(context: AppContext, storeId: number): Promise<void> {
   const db = getDB(context);
   await db.prepare(`
     UPDATE stores SET website_url = suggested_website_url, suggested_website_url = NULL,
@@ -612,7 +612,7 @@ export async function acceptSuggestedWebsite(context: AppLoadContext, storeId: n
   `).bind(storeId).run();
 }
 
-export async function dismissSuggestedWebsite(context: AppLoadContext, storeId: number): Promise<void> {
+export async function dismissSuggestedWebsite(context: AppContext, storeId: number): Promise<void> {
   const db = getDB(context);
   await db.prepare(`UPDATE stores SET suggested_website_url = NULL WHERE id = ?`).bind(storeId).run();
 }

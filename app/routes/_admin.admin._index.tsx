@@ -5,6 +5,7 @@ import { requireAdmin } from "~/lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { getScrapableBrands } from "../../worker/scraper";
 import { countPending, type BatchResult, type MaintenanceTask } from "../../worker/maintenance";
+import { getEnv } from "~/load-context";
 
 // Matches the gap runAllScrapers leaves between brands
 const BRAND_GAP_MS = 5000;
@@ -13,7 +14,7 @@ type ScrapeRow = { id: number; name: string; state: "pending" | "running" | "don
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
-  const db = (context.cloudflare as any).env.DB as D1Database;
+  const db = getEnv(context).DB;
 
   const env = { DB: db };
   const [brandsRow, storesRow, logsRow, scrapable, mapped, review, geocode, websites, storeBrands, enrich] = await Promise.all([

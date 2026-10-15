@@ -9,8 +9,8 @@ export const handle: AdminHandle = {
   admin: ({ store }: { store: { id: number } }) => ({ editHref: `/admin/stores/${store.id}` }),
 };
 
-export const meta: MetaFunction<typeof loader> = ({ data }) => [
-  { title: data ? `${data.store.name} — Brandmap` : "Store — Brandmap" },
+export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
+  { title: loaderData ? `${loaderData.store.name} — Brandmap` : "Store — Brandmap" },
 ];
 
 export async function loader({ params, context }: LoaderFunctionArgs) {

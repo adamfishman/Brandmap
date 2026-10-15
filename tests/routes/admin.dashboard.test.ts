@@ -26,9 +26,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 // Admin routes need Access configured and a signed JWT on the request.
 function adminContext(db: D1Database) {
-  const ctx = makeContext(db) as any;
-  Object.assign(ctx.cloudflare.env, ACCESS_ENV);
-  return ctx;
+  return makeContext(db, 'test', ACCESS_ENV);
 }
 
 async function adminRequest(url: string, init: RequestInit = {}) {

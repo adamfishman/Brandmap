@@ -14,8 +14,8 @@ export const handle: AdminHandle = {
   }),
 };
 
-export const meta: MetaFunction<typeof loader> = ({ data }) => [
-  { title: data ? `${data.brand.name} — Brandmap` : "Brand — Brandmap" },
+export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
+  { title: loaderData ? `${loaderData.brand.name} — Brandmap` : "Brand — Brandmap" },
 ];
 
 export async function loader({ params, context }: LoaderFunctionArgs) {
