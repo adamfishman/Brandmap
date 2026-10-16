@@ -45,7 +45,10 @@ jobs:
           fi
           "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner $LOG_OPTS .
 
+  # Runs on PRs, the weekly schedule and manual runs. Skipped on pushes to
+  # main: the merged code was already scanned on its PR.
   codeql:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
