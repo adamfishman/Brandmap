@@ -219,7 +219,7 @@ describe('/admin/ai-models', () => {
     await post(ctx, { _action: 'update_model', ...gemma, web_search_tool: 'linkup' });
     expect(await db.prepare(`SELECT web_search_tool, efforts FROM ai_models WHERE id = ?`).bind(gemma.id).first())
       .toEqual({ web_search_tool: 'linkup', efforts: '[]' });
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('api.anthropic.com'))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => new URL(String(url)).hostname === 'api.anthropic.com')).toBe(false);
 
     // A Claude form can't retarget a Workers AI model
     expect((await post(ctx, { _action: 'update_model', ...MODEL_FORM, id: gemma.id, label: 'Gemma' })).error).toBeTruthy();
