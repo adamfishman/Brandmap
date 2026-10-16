@@ -298,6 +298,60 @@ code, .mono {
 
 .brand-card__field .brand-card__field-text { font-size: 1rem; padding-top: 0.2rem; }
 
+/* Brands index at phone widths: slim patches so 6–10 fit on screen */
+.brand-card__summary,
+.brand-card__more-tags { display: none; }
+
+@media (max-width: 600px) {
+  .brands-grid--compact-mobile { gap: 0.6rem; }
+
+  .brands-grid--compact-mobile .brand-card {
+    padding: 0.8rem 1rem 0.75rem;
+    gap: 0.35rem;
+  }
+
+  .brands-grid--compact-mobile .brand-card::before { inset: 4px; }
+
+  .brands-grid--compact-mobile .brand-card__name {
+    font-size: 1.3rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .brands-grid--compact-mobile .brand-card__name { min-width: 0; }
+  .brands-grid--compact-mobile .brand-card__lot { font-size: 0.75rem; }
+
+  .brands-grid--compact-mobile .brand-card__notes,
+  .brands-grid--compact-mobile .brand-card__meta { display: none; }
+
+  .brands-grid--compact-mobile .brand-card__summary {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* One line of tags: first two plus a "+N" count */
+  .brands-grid--compact-mobile .tags {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    gap: 0.35rem;
+  }
+
+  .brands-grid--compact-mobile .tag { font-size: 0.6rem; padding: 0.15rem 0.45rem; }
+  .brands-grid--compact-mobile .tag:nth-child(n + 3) { display: none; }
+
+  .brands-grid--compact-mobile .brand-card__more-tags {
+    display: inline;
+    align-self: center;
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    white-space: nowrap;
+  }
+}
+
 .brand-card__store-count {
   font-family: var(--font-mono);
   font-size: 0.7rem;

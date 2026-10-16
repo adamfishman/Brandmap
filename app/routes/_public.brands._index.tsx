@@ -103,7 +103,7 @@ export default function BrandsPage() {
         <p className="list-filters__empty">No brands match your search.</p>
       )}
 
-      <div className="brands-grid">
+      <div className="brands-grid brands-grid--compact-mobile">
         {filtered.map((brand: BrandListItem) => (
           <Link
             key={brand.id}
@@ -114,6 +114,11 @@ export default function BrandsPage() {
               <div className="brand-card__name">{brand.name}</div>
               <span className="brand-card__lot">Lot {String(brand.id).padStart(3, "0")}</span>
             </div>
+            {/* Phone-width summary; replaces the notes and meta row there */}
+            <p className="brand-card__summary">
+              {brand.store_count} store{brand.store_count !== 1 ? "s" : ""} · {brand.country_count}{" "}
+              countr{brand.country_count !== 1 ? "ies" : "y"}
+            </p>
             {brand.sustainability_notes && (
               <p className="brand-card__notes">{brand.sustainability_notes}</p>
             )}
@@ -121,6 +126,9 @@ export default function BrandsPage() {
               {brand.parsedTags.map((tag: string) => (
                 <span key={tag} className="tag">{tag}</span>
               ))}
+              {brand.parsedTags.length > 2 && (
+                <span className="brand-card__more-tags">+{brand.parsedTags.length - 2}</span>
+              )}
             </div>
             <div className="brand-card__meta">
               <span className="brand-card__field">
