@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getBrandBySlug } from "~/lib/db.server";
@@ -25,8 +26,13 @@ export async function loader({ params, context }: LoaderFunctionArgs) {
 
 export default function BrandPage() {
   const { brand } = useLoaderData<typeof loader>();
+  // Stores carrying only collabs still count as stockists, but can be filtered out
+  const [mainlineOnly, setMainlineOnly] = useState(false);
   const physicalStores = brand.stores.filter(s => !s.is_online_only);
-  const storesWithCoords = physicalStores.filter(s => s.lat && s.lng);
+  const collabOnlyCount = physicalStores.filter(s => s.mainline === 0).length;
+  const shownStores = mainlineOnly ? physicalStores.filter(s => s.mainline !== 0) : physicalStores;
+  const storesWithCoords = shownStores.filter(s => s.lat && s.lng);
+  const partnerCollabs = brand.partnerCollabs ?? [];
 
   return (
     <div className="container" style={{ paddingBottom: "4rem" }}>
@@ -83,11 +89,19 @@ export default function BrandPage() {
 
           {physicalStores.length > 0 && (
             <>
-              <h3 style={{ marginTop: "2rem", marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)" }}>
-                All stockists ({physicalStores.length})
-              </h3>
+              <div style={{ marginTop: "2rem", marginBottom: "1rem", display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: "1rem", flexWrap: "wrap" }}>
+                <h3 style={{ fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)" }}>
+                  All stockists ({physicalStores.length})
+                </h3>
+                {collabOnlyCount > 0 && (
+                  <label className="mono" style={{ fontSize: "0.75rem", color: "var(--text-muted)", display: "flex", gap: "0.4rem", alignItems: "center", cursor: "pointer" }}>
+                    <input type="checkbox" checked={mainlineOnly} onChange={e => setMainlineOnly(e.target.checked)} />
+                    Main line only (hides {collabOnlyCount} collab-only)
+                  </label>
+                )}
+              </div>
               <div className="stores-list">
-                {physicalStores.map(store => {
+                {shownStores.map(store => {
                   const hours = parseHours(store.hours);
                   return (
                     <Link
@@ -100,6 +114,9 @@ export default function BrandPage() {
                           {store.name}
                           {store.relationship === "own" && (
                             <span className="badge badge--manual" style={{ marginLeft: "0.5rem" }}>Brand store</span>
+                          )}
+                          {store.mainline === 0 && (
+                            <span className="badge badge--skipped" style={{ marginLeft: "0.5rem" }}>Collabs only</span>
                           )}
                         </div>
                         <div className="store-row__location">
@@ -114,6 +131,22 @@ export default function BrandPage() {
                   );
                 })}
               </div>
+            </>
+          )}
+
+          {partnerCollabs.length > 0 && (
+            <>
+              <h3 style={{ marginTop: "2rem", marginBottom: "1rem", fontFamily: "var(--font-mono)", fontSize: "0.75rem", letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)" }}>
+                Collabs with other brands ({partnerCollabs.length})
+              </h3>
+              <ul className="collab-list">
+                {partnerCollabs.map(c => (
+                  <li key={c.id}>
+                    {c.owner_slug ? <Link to={`/brands/${c.owner_slug}`}>{c.owner_name}</Link> : c.owner_name}
+                    {" x "}{brand.name} at <Link to={`/stores/${c.store_slug}`}>{c.store_name}</Link>
+                  </li>
+                ))}
+              </ul>
             </>
           )}
         </div>

@@ -1,4 +1,6 @@
-import type { Brand, BrandStoreRelationship, BrandListItem, BrandWithStores, Store, StoreWithBrands } from "./types";
+import type {
+  Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, PartnerCollab, Store, StoreWithBrands,
+} from "./types";
 import { parseTags } from "./types";
 import { findRegionsByName, withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
@@ -73,18 +75,60 @@ export async function getBrandBySlug(context: AppContext, slug: string): Promise
 
   if (!brand) return null;
 
-  const stores = await db.prepare(`
-    SELECT s.*, bs.relationship FROM stores s
-    JOIN brand_stores bs ON bs.store_id = s.id
-    WHERE bs.brand_id = ? AND s.active = 1
-    ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city
-  `).bind(brand.id).all<Store & { relationship: BrandStoreRelationship }>();
+  const [stores, partnerCollabs] = await Promise.all([
+    db.prepare(`
+      SELECT s.*, bs.relationship, bs.mainline FROM stores s
+      JOIN brand_stores bs ON bs.store_id = s.id
+      WHERE bs.brand_id = ? AND s.active = 1
+      ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city
+    `).bind(brand.id).all<Store & { relationship: BrandStoreRelationship; mainline: number }>(),
+    getPartnerCollabs(db, brand.id),
+  ]);
 
   return {
     ...brand,
     stores: stores.results.map(withGeoLabels),
     parsedTags: parseTags(brand.tags),
+    partnerCollabs,
   };
+}
+
+// Collabs for many brand_stores links in one query; the ids go in as a JSON array
+// so the query doesn't hit D1's 100-parameter limit on big stores.
+export async function getCollabsForBrandStores(
+  db: D1Database,
+  brandStoreIds: number[],
+): Promise<Map<number, BrandStoreCollab[]>> {
+  const byLink = new Map<number, BrandStoreCollab[]>();
+  if (brandStoreIds.length === 0) return byLink;
+  const { results } = await db.prepare(`
+    SELECT c.*, p.slug AS partner_slug
+    FROM brand_store_collabs c
+    LEFT JOIN brands p ON p.id = c.partner_brand_id AND p.active = 1
+    WHERE c.brand_store_id IN (SELECT value FROM json_each(?))
+    ORDER BY c.store_exclusive, c.partner_name
+  `).bind(JSON.stringify(brandStoreIds)).all<BrandStoreCollab>();
+  for (const c of results) {
+    const list = byLink.get(c.brand_store_id);
+    if (list) list.push(c);
+    else byLink.set(c.brand_store_id, [c]);
+  }
+  return byLink;
+}
+
+// Collabs where this brand is the partner ("Alpha Industries x Cecilie Bahnsen at 10 Corso Como")
+async function getPartnerCollabs(db: D1Database, brandId: number): Promise<PartnerCollab[]> {
+  const { results } = await db.prepare(`
+    SELECT c.id, o.name AS owner_name, CASE WHEN o.active = 1 THEN o.slug END AS owner_slug,
+      c.partner_name, c.store_exclusive, s.name AS store_name, s.slug AS store_slug
+    FROM brand_store_collabs c
+    JOIN brand_stores bs ON bs.id = c.brand_store_id
+    JOIN brands o ON o.id = bs.brand_id
+    JOIN stores s ON s.id = bs.store_id AND s.active = 1
+    WHERE c.partner_brand_id = ?
+    ORDER BY o.name, s.name
+  `).bind(brandId).all<PartnerCollab>();
+  return results;
 }
 
 export async function getBrandById(context: AppContext, id: number): Promise<Brand | null> {
@@ -168,14 +212,18 @@ export async function getStoreBySlug(context: AppContext, slug: string): Promise
   ).bind(slug).first<Store>();
   if (!store) return null;
 
-  const brands = await db.prepare(`
-    SELECT b.*, bs.relationship FROM brands b
+  const { results: brands } = await db.prepare(`
+    SELECT b.*, bs.relationship, bs.mainline, bs.id AS brand_store_id FROM brands b
     JOIN brand_stores bs ON bs.brand_id = b.id
     WHERE bs.store_id = ? AND b.active = 1
     ORDER BY bs.relationship = 'own' DESC, b.name
-  `).bind(store.id).all<Brand & { relationship: BrandStoreRelationship }>();
+  `).bind(store.id).all<Brand & { relationship: BrandStoreRelationship; mainline: number; brand_store_id: number }>();
 
-  return { ...withGeoLabels(store), brands: brands.results };
+  const collabs = await getCollabsForBrandStores(db, brands.map(b => b.brand_store_id));
+  return {
+    ...withGeoLabels(store),
+    brands: brands.map(({ brand_store_id, ...b }) => ({ ...b, collabs: collabs.get(brand_store_id) ?? [] })),
+  };
 }
 
 export async function getStoresNearCity(
@@ -326,22 +374,33 @@ export async function getLinkedStoresForBrand(
   brandId: number,
   page = 1,
   pageSize = BRAND_LINKED_STORES_PAGE_SIZE,
-): Promise<{ stores: (Store & { relationship: BrandStoreRelationship })[]; total: number }> {
+): Promise<{ stores: LinkedStore[]; total: number }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
   const [result, count] = await Promise.all([
     db.prepare(`
-      SELECT s.*, bs.relationship FROM stores s
+      SELECT s.*, bs.relationship, bs.mainline, bs.id AS brand_store_id FROM stores s
       JOIN brand_stores bs ON bs.store_id = s.id
       WHERE bs.brand_id = ?
       ORDER BY bs.relationship = 'own' DESC, s.country, s.state_region, s.city, s.name
       LIMIT ? OFFSET ?
-    `).bind(brandId, pageSize, offset).all<Store & { relationship: BrandStoreRelationship }>(),
+    `).bind(brandId, pageSize, offset).all<Omit<LinkedStore, "collabs">>(),
     db.prepare(`SELECT COUNT(*) AS n FROM brand_stores WHERE brand_id = ?`)
       .bind(brandId).first<{ n: number }>(),
   ]);
-  return { stores: result.results.map(withGeoLabels), total: count?.n ?? 0 };
+  const collabs = await getCollabsForBrandStores(db, result.results.map(s => s.brand_store_id));
+  return {
+    stores: result.results.map(s => ({ ...withGeoLabels(s), collabs: collabs.get(s.brand_store_id) ?? [] })),
+    total: count?.n ?? 0,
+  };
 }
+
+export type LinkedStore = Store & {
+  relationship: BrandStoreRelationship;
+  mainline: number;
+  brand_store_id: number;
+  collabs: BrandStoreCollab[];
+};
 
 // Active stores matching name or city that are not yet linked to the brand.
 export async function searchStoresToLink(
@@ -386,6 +445,62 @@ export async function setBrandStoreRelationship(
   await db.prepare(
     `UPDATE brand_stores SET relationship = ? WHERE brand_id = ? AND store_id = ?`
   ).bind(relationship, brandId, storeId).run();
+}
+
+export async function setBrandStoreMainline(
+  context: AppContext,
+  brandId: number,
+  storeId: number,
+  mainline: boolean
+): Promise<void> {
+  const db = getDB(context);
+  await db.prepare(
+    `UPDATE brand_stores SET mainline = ? WHERE brand_id = ? AND store_id = ?`
+  ).bind(mainline ? 1 : 0, brandId, storeId).run();
+}
+
+// Adds a collab to the brand's link at a store. A store exclusive is recorded with the
+// store as partner; otherwise the partner is matched to a tracked brand by slug or name.
+export async function addBrandStoreCollab(
+  context: AppContext,
+  brandId: number,
+  storeId: number,
+  partnerName: string,
+  storeExclusive: boolean,
+): Promise<void> {
+  const db = getDB(context);
+  const link = await db.prepare(`
+    SELECT bs.id, s.name AS store_name FROM brand_stores bs JOIN stores s ON s.id = bs.store_id
+    WHERE bs.brand_id = ? AND bs.store_id = ?
+  `).bind(brandId, storeId).first<{ id: number; store_name: string }>();
+  const name = partnerName.trim();
+  if (!link || (!storeExclusive && !name)) return;
+
+  const partner = storeExclusive ? null : await db.prepare(
+    `SELECT id, name FROM brands WHERE slug = ? OR lower(name) = lower(?) ORDER BY slug = ? DESC LIMIT 1`
+  ).bind(slugOf(name), name, slugOf(name)).first<{ id: number; name: string }>();
+  await db.prepare(`
+    INSERT OR IGNORE INTO brand_store_collabs (brand_store_id, partner_name, partner_brand_id, store_exclusive)
+    VALUES (?, ?, ?, ?)
+  `).bind(link.id, storeExclusive ? link.store_name : partner?.name ?? name, partner?.id ?? null, storeExclusive ? 1 : 0).run();
+}
+
+export async function removeBrandStoreCollab(
+  context: AppContext,
+  brandId: number,
+  collabId: number,
+): Promise<void> {
+  const db = getDB(context);
+  // Scoped to the brand so a form can't delete another brand's collab
+  await db.prepare(`
+    DELETE FROM brand_store_collabs
+    WHERE id = ? AND brand_store_id IN (SELECT id FROM brand_stores WHERE brand_id = ?)
+  `).bind(collabId, brandId).run();
+}
+
+// Same shape as brand slugs made by the scrapers (worker/scraper.ts slugify)
+function slugOf(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
 export async function unlinkBrandStore(
