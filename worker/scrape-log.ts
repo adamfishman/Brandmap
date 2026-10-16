@@ -61,6 +61,13 @@ export async function markScrapeRunning(env: Pick<Env, "DB">, id: number): Promi
   `).bind(id).run();
 }
 
+// A started scrape sent back to the queue to try again later, with why
+export async function requeueScrapeLog(env: Pick<Env, "DB">, id: number, message: string): Promise<void> {
+  await env.DB.prepare(`
+    UPDATE scrape_logs SET status = 'queued', ran_at = datetime('now'), message = ? WHERE id = ?
+  `).bind(message, id).run();
+}
+
 export async function finishScrapeLog(
   env: Pick<Env, "DB">, id: number, status: ScrapeStatus, found: number, added: number, message: string,
 ): Promise<void> {

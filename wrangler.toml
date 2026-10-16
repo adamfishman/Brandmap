@@ -37,8 +37,9 @@ queue = "brandmap-scrapes"
 max_batch_size = 1
 max_batch_timeout = 1
 max_concurrency = 1
-# A delivery whose invocation dies (CPU or wall-time limit) is tried twice more
-max_retries = 2
+# Retries a delivery whose invocation dies, and rate-limited scrapes (RATE_LIMIT_DELAYS
+# in worker/scrape-queue.ts sends those back with a delay, up to 3 times)
+max_retries = 3
 
 [triggers]
 # Weekly Monday 2am UTC brand-locator scrape; daily 4am UTC store maintenance

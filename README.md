@@ -113,7 +113,7 @@ Scraped stores are inserted into `brand_stores` with `source='scraped'` and `con
 
 ## Triggering a scrape
 
-Brand scrapes run from a Cloudflare Queue, `brandmap-scrapes` (`worker/scrape-queue.ts`). Starting one sends a message and returns at once; nothing depends on a page staying open. The worker's queue handler then runs each brand as its own invocation, one at a time, with up to 15 minutes and its own 50-subrequest budget on the Workers Free plan. A delivery whose invocation dies is retried twice. Each scrape costs about three queue operations, against the Free plan's 10,000 a day.
+Brand scrapes run from a Cloudflare Queue, `brandmap-scrapes` (`worker/scrape-queue.ts`). Starting one sends a message and returns at once; nothing depends on a page staying open. The worker's queue handler then runs each brand as its own invocation, one at a time, with up to 15 minutes and its own 50-subrequest budget on the Workers Free plan. A delivery whose invocation dies is retried. A site that rate-limits the scrape (429, which Shopify does to Workers in bursts) doesn't fail it: the message goes back to the queue after 5 minutes, then 15, then an hour (honoring a longer `Retry-After`), and the log row stays `queued` with the reason meanwhile. It fails only if the last try is rate-limited too. Each scrape costs about three queue operations, against the Free plan's 10,000 a day.
 
 Three things send scrapes, and a brand that already has one queued or running isn't sent again:
 - **Weekly:** the cron every Monday at 2am UTC (`wrangler.toml`) queues every scrapable brand.
