@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands } from "~/lib/db.server";
@@ -20,6 +21,8 @@ export default function BrandsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTag = searchParams.get("tag");
   const q = searchParams.get("q") ?? "";
+  // Phone widths hide the tag list behind a toggle; desktop always shows it
+  const [tagsOpen, setTagsOpen] = useState(false);
 
   const filtered = filterBrands(brands, { q, tag: activeTag });
 
@@ -39,6 +42,7 @@ export default function BrandsPage() {
 
   function toggleTag(tag: string) {
     setParam("tag", tag === activeTag ? null : tag);
+    setTagsOpen(false);
   }
 
   return (
@@ -62,7 +66,18 @@ export default function BrandsPage() {
         />
       </div>
 
-      <div className="tags spacer">
+      <button
+        type="button"
+        className="tags-toggle"
+        aria-expanded={tagsOpen}
+        aria-controls="brand-tags"
+        onClick={() => setTagsOpen((open) => !open)}
+      >
+        Filter by tag{activeTag ? `: ${activeTag}` : ""}
+        <span aria-hidden="true">{tagsOpen ? " ▲" : " ▼"}</span>
+      </button>
+
+      <div id="brand-tags" className={`tags spacer tags--collapsible ${tagsOpen ? "is-open" : ""}`}>
         {allTags.map((tag: string) => (
           <button
             key={tag}

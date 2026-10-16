@@ -368,6 +368,30 @@ code, .mono {
   text-decoration: underline;
 }
 
+/* Tag list collapses behind a toggle at phone widths */
+.tags-toggle { display: none; }
+
+@media (max-width: 600px) {
+  .tags-toggle {
+    display: block;
+    width: 100%;
+    margin-bottom: 1rem;
+    padding: 0.7rem 1rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: left;
+    color: var(--text);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+
+  .tags--collapsible:not(.is-open) { display: none; }
+}
+
 /* ── Store list ─────────────────────────────────────────── */
 .stores-list {
   display: grid;
