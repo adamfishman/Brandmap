@@ -61,6 +61,16 @@ class MockD1Statement {
     };
   }
 
+  // For batch(): synchronous so it can run inside a better-sqlite3 transaction
+  runSync<T = Record<string, unknown>>(): { results: T[]; success: boolean; meta: any } {
+    const stmt = this.db.prepare(this.sql);
+    if (stmt.reader) {
+      return { results: (stmt as any).all(...this._params) as T[], success: true, meta: { changes: 0 } };
+    }
+    const info = (stmt as any).run(...this._params);
+    return { results: [], success: true, meta: { changes: info.changes, last_row_id: Number(info.lastInsertRowid) } };
+  }
+
   async raw<T extends unknown[] = unknown[]>(): Promise<T[]> {
     const stmt = this.db.prepare(this.sql).raw(true);
     return (stmt as any).all(...this._params) as T[];
@@ -78,8 +88,9 @@ class MockD1Database {
     return new MockD1Statement(this.db, sql);
   }
 
+  // All or nothing, like D1. Statements that don't return rows (INSERT, UPDATE) go through run().
   async batch<T>(statements: MockD1Statement[]): Promise<any[]> {
-    return Promise.all(statements.map(s => s.all<T>()));
+    return this.db.transaction(() => statements.map(s => s.runSync<T>()))();
   }
 
   async dump(): Promise<ArrayBuffer> {

@@ -13,7 +13,7 @@ Brandmap aggregates retailer locations for curated brands (Yuketen, orSlow, Gitm
 - **Cloudflare D1** (SQLite) — database
 - **Vite** — build tool
 - **Leaflet / react-leaflet** — maps
-- **Claude API** (`claude-haiku-5-5`) — HTML store locator extraction
+- **Claude API** — store locator extraction, store-site brand lists, website search and brand enrichment (model per task, set in admin; Claude Haiku 5.5 by default)
 
 ## Project structure
 
@@ -69,7 +69,7 @@ Migrations run before the new code goes live, so keep them compatible with the c
 Set these as Wrangler secrets (not in `wrangler.toml`):
 
 ```bash
-wrangler secret put ANTHROPIC_API_KEY   # Required for html_static scraping
+wrangler secret put ANTHROPIC_API_KEY   # Required for every Claude task (scraping, website search, enrichment)
 ```
 
 `ENVIRONMENT`, `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` are set in `wrangler.toml` under `[vars]`.
@@ -91,6 +91,8 @@ The `/admin` routes are protected by Cloudflare Access. Create an Access applica
 - **Create/edit stores** — `/admin/stores/new` and `/admin/stores/{id}`
 - **Review discoveries** — `/admin/review` — override auto-rejected brands, accept or dismiss suggested store websites
 - **View scrape logs** — `/admin/logs`
+- **Choose AI models** — `/admin/ai-models` — model and effort per AI task, and the list of models to choose from
+- **See AI usage** — `/admin/ai-usage` — tokens, web searches and estimated cost per task and model
 
 ## Scrape strategies
 
@@ -137,6 +139,16 @@ A daily cron (4am UTC) works through three backlogs in time-boxed batches (`work
 | Enrich brands | Claude with web search fills in a brand's website, Instagram, store locator, description and tags (`worker/brand-enrich.ts`). Discovered brands are then published automatically, or rejected with a reason in `review_note` if they aren't a brand or don't fit Brandmap (fast fashion, mass-market, no evidence of quality). A discovered brand whose website matches an existing brand is merged into it. Curated brands only get empty fields filled and are never rejected. Each brand is enriched once; "Fill in from web" on a brand's admin page runs it again. |
 
 Auto-rejected brands are listed on `/admin/review` with their reason; "Publish anyway" (or switching the brand to active) overrides it. Store scrapes keep linking rejected brands, hidden, so an override restores all their stores. Enrichment saves a brand's store locator URL but leaves `scrape_strategy` as `manual`; set it in admin to add the brand to the weekly stockist scrape.
+
+## AI models and usage
+
+Every Claude call goes through `callClaude` in `worker/claude.ts`, which takes an AI task rather than a model. The tasks are fixed in code (`AI_TASKS` in `worker/ai-models.ts`): `websites`, `store_brands`, `enrich_brands` and `brand_stockists`.
+
+- **Picking a model**: `/admin/ai-models` sets the model and effort for each task. The effort list only offers levels the chosen model takes, and a model without effort levels gets no effort setting. The setting is read on every call, so a change applies to the next call without a deploy. A task with no setting, or set to a model that has since been deactivated, runs on the default (Claude Haiku 5.5 at low effort). If the settings lookup fails, the call uses the default rather than failing.
+- **New models**: when Anthropic releases a model, add it on the same page. The model list comes from Anthropic's Models API (`GET /v1/models`, with the worker's `ANTHROPIC_API_KEY`), so the ID can't be mistyped, and the server checks the ID against the API again before saving. The API also supplies the label and the effort levels the model takes; saving an edit refreshes those effort levels. Prices aren't in the API, so enter them from anthropic.com/pricing, and pick the web search tool version (`web_search_20260209` for current Sonnet and Opus models, `web_search_20250305` for Haiku). No migration or deploy is needed. Models live in the `ai_models` table, which migration `0002` seeds with Haiku, Sonnet and Opus 5.5. If the Models API can't be reached, the page still works but adding a model waits until it can.
+- **Cut-off answers**: a response that stops at `max_tokens` throws instead of returning a partial answer, so the daily batch logs it and retries the item later rather than saving it as "nothing found". If one task keeps hitting this, lower its effort or pick a lighter model.
+- **Audit**: task and model changes are logged with the admin's Access email in `ai_setting_changes` and listed on the page.
+- **Usage**: every call saves its usage block (input, output, cache write and cache read tokens, web searches) to `ai_usage_events`, with the brand or store it was for. The cost is estimated when the call is recorded, from the model's prices at that time plus $10 per 1,000 web searches, so editing a price later doesn't change past costs. Refusals are billed, so they're recorded too. A failed insert is logged and never fails the call. `/admin/ai-usage` shows the totals by task and model, by day (by month for ranges over 92 days), and the latest calls.
 
 ## Data model
 

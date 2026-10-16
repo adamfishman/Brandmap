@@ -76,13 +76,11 @@ Set "is_brand": false if this isn't a product brand (for example the retailer's 
 
 "fits" is whether the brand belongs in Brandmap. It fits if it shows real care in how things are made: independent or family-run labels, heritage makers, small-batch or specialist production (Japanese denim mills, loopwheel knits, Goodyear-welted boots), named domestic or ethical factories, durable materials, or credible sustainability practice. It does not fit if it is fast fashion (Zara, H&M, Shein, Uniqlo-style volume), a mass-market or mall brand, a trend-driven label with no evidence of quality or responsible production, a dropshipped or generic private label, or a merch/novelty line. Judge from what you find, not the price.`;
 
-  const answerText = await callClaude(env, {
-    model: "claude-haiku-5-5",
+  const answerText = await callClaude(env, "enrich_brands", {
     max_tokens: 4096,
-    output_config: { effort: "low" },
-    tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 4 }],
+    webSearchMaxUses: 4,
     messages: [{ role: "user", content: prompt }],
-  });
+  }, { brandId: brand.id });
 
   const answer = parseEnrichmentAnswer(answerText);
   if (!answer) {
