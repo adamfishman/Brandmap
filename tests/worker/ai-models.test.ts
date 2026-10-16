@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { callClaude } from '../../worker/claude';
+import { callAi } from '../../worker/ai';
 import { effortsFromCapabilities, estimateCost, getTaskConfig, resolveEffort } from '../../worker/ai-models';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,12 +30,12 @@ const sentBody = (fn: ReturnType<typeof stubClaude>) => JSON.parse(fn.mock.calls
 const setTask = (db: D1Database, task: string, model: string, effort: string) =>
   db.prepare(`INSERT INTO ai_task_settings (task, model, effort) VALUES (?, ?, ?)`).bind(task, model, effort).run();
 
-describe('callClaude model selection', () => {
+describe('callAi model selection', () => {
   it('uses the default model and effort, with the basic web search tool, when a task has no setting', async () => {
     const { env } = freshEnv();
     const fetchMock = stubClaude();
 
-    expect(await callClaude(env, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: [{ role: 'user', content: 'hi' }] })).toBe('answer');
+    expect(await callAi(env, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: [{ role: 'user', content: 'hi' }] })).toBe('answer');
 
     expect(sentBody(fetchMock)).toMatchObject({
       model: 'claude-haiku-5-5', max_tokens: 4096, output_config: { effort: 'low' },
@@ -48,7 +48,7 @@ describe('callClaude model selection', () => {
     await setTask(db, 'enrich_brands', 'claude-sonnet-5-5', 'medium');
     const fetchMock = stubClaude();
 
-    await callClaude(env, 'enrich_brands', { max_tokens: 4096, webSearchMaxUses: 4, messages: [{ role: 'user', content: 'hi' }] });
+    await callAi(env, 'enrich_brands', { max_tokens: 4096, webSearchMaxUses: 4, messages: [{ role: 'user', content: 'hi' }] });
 
     expect(sentBody(fetchMock)).toMatchObject({
       model: 'claude-sonnet-5-5', output_config: { effort: 'medium' },
@@ -59,7 +59,7 @@ describe('callClaude model selection', () => {
   it('sends no tools for tasks that do not search', async () => {
     const { env } = freshEnv();
     const fetchMock = stubClaude();
-    await callClaude(env, 'store_brands', { max_tokens: 16000, messages: [{ role: 'user', content: 'hi' }] });
+    await callAi(env, 'store_brands', { max_tokens: 16000, messages: [{ role: 'user', content: 'hi' }] });
     expect(sentBody(fetchMock).tools).toBeUndefined();
   });
 
@@ -78,7 +78,7 @@ describe('callClaude model selection', () => {
     await setTask(db, 'websites', 'claude-haiku-6', 'medium');
     const fetchMock = stubClaude();
 
-    await callClaude(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] });
+    await callAi(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] });
 
     expect(sentBody(fetchMock)).toMatchObject({ model: 'claude-haiku-6', output_config: { effort: 'medium' } });
   });
@@ -90,7 +90,7 @@ describe('callClaude model selection', () => {
     await setTask(db, 'store_brands', 'claude-tiny-1', 'low');
     const fetchMock = stubClaude();
 
-    await callClaude(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] });
+    await callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] });
 
     expect(sentBody(fetchMock).output_config).toBeUndefined();
   });
@@ -117,7 +117,7 @@ describe('usage recording', () => {
     await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (7, 'Store', 'store')`).run();
     stubClaude();
 
-    await callClaude(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] }, { storeId: 7 });
+    await callAi(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] }, { storeId: 7 });
 
     const row = await db.prepare(`SELECT * FROM ai_usage_events`).first<any>();
     expect(row).toMatchObject({
@@ -132,7 +132,7 @@ describe('usage recording', () => {
     const { db, env } = freshEnv();
     stubClaude({ stop_reason: 'refusal', content: [] });
 
-    await expect(callClaude(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] }))
+    await expect(callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] }))
       .rejects.toThrow('declined');
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_usage_events`).first('n')).toBe(1);
   });
@@ -141,7 +141,7 @@ describe('usage recording', () => {
     const { db, env } = freshEnv();
     stubClaude({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"url": "https://exa' }] });
 
-    await expect(callClaude(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] }))
+    await expect(callAi(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] }))
       .rejects.toThrow('ran out of tokens');
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_usage_events`).first('n')).toBe(1);
   });
@@ -152,7 +152,7 @@ describe('usage recording', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     stubClaude();
 
-    expect(await callClaude(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] })).toBe('answer');
+    expect(await callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] })).toBe('answer');
   });
 
   it('prices cache writes and web searches', () => {

@@ -7,7 +7,7 @@
  */
 
 import type { Env } from "./index";
-import { callClaude } from "./claude";
+import { callAi } from "./ai";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
 
@@ -184,7 +184,7 @@ If no stores are found, return an empty array: []
 PAGE CONTENT:
 ${cleanHtml}`;
 
-  const text = await callClaude(env, "brand_stockists", {
+  const text = await callAi(env, "brand_stockists", {
     max_tokens: 16000,
     messages: [{ role: "user", content: prompt }],
   }, { brandId: brand.id });

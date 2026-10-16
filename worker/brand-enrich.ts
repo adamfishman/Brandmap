@@ -9,7 +9,7 @@
  */
 
 import type { Env } from "./index";
-import { callClaude } from "./claude";
+import { callAi, type AiEnv } from "./ai";
 import { brandKey } from "./store-brands";
 import { safeHttpUrl } from "../app/lib/url";
 import { parseTags } from "../app/lib/types";
@@ -51,7 +51,7 @@ const MAX_TAGS = 6;
 
 export async function enrichBrand(
   brand: BrandToEnrich,
-  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
+  env: AiEnv,
 ): Promise<{ outcome: EnrichOutcome; detail: string }> {
   const [stores, vocabulary] = await Promise.all([seenAtStores(env, brand.id), tagVocabulary(env)]);
 
@@ -76,7 +76,7 @@ Set "is_brand": false if this isn't a product brand (for example the retailer's 
 
 "fits" is whether the brand belongs in Brandmap. It fits if it shows real care in how things are made: independent or family-run labels, heritage makers, small-batch or specialist production (Japanese denim mills, loopwheel knits, Goodyear-welted boots), named domestic or ethical factories, durable materials, or credible sustainability practice. It does not fit if it is fast fashion (Zara, H&M, Shein, Uniqlo-style volume), a mass-market or mall brand, a trend-driven label with no evidence of quality or responsible production, a dropshipped or generic private label, or a merch/novelty line. Judge from what you find, not the price.`;
 
-  const answerText = await callClaude(env, "enrich_brands", {
+  const answerText = await callAi(env, "enrich_brands", {
     max_tokens: 4096,
     webSearchMaxUses: 4,
     messages: [{ role: "user", content: prompt }],

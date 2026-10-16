@@ -10,7 +10,7 @@
  */
 
 import type { Env } from "./index";
-import { callClaude } from "./claude";
+import { callAi, type AiEnv } from "./ai";
 import { fetchWithRetry, slugify, stripTags } from "./scraper";
 
 export interface StoreForBrandScrape {
@@ -45,7 +45,7 @@ const JUNK_NAMES = new Set([
 
 export async function scrapeStoreBrands(
   store: StoreForBrandScrape,
-  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
+  env: AiEnv,
 ): Promise<StoreBrandScrapeResult> {
   try {
     if (!store.website_url) throw new Error("Store has no website URL");
@@ -100,7 +100,7 @@ export async function fetchShopifyVendors(origin: string): Promise<string[] | nu
 
 async function extractBrandsFromHtml(
   store: StoreForBrandScrape,
-  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
+  env: AiEnv,
 ): Promise<string[]> {
   const homeUrl = store.website_url!;
   const home = await fetchHtml(homeUrl);
@@ -118,7 +118,7 @@ Return ONLY a JSON array of strings, e.g. ["orSlow","Gitman Vintage"]. If you ca
 PAGE CONTENT:
 ${text}`;
 
-  const answer = await callClaude(env, "store_brands", {
+  const answer = await callAi(env, "store_brands", {
     max_tokens: 16000,
     messages: [{ role: "user", content: prompt }],
   }, { storeId: store.id });

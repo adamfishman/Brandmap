@@ -1,22 +1,15 @@
-import type { Env } from "./index";
-import { AI_TASKS, getTaskConfig, recordUsage, type AiTask, type UsageSubject } from "./ai-models";
+import type { AiEnv, AiRequest } from "./ai";
+import { AI_TASKS, recordUsage, type AiTask, type AiTaskConfig, type UsageSubject } from "./ai-models";
 
-export interface ClaudeRequest {
-  max_tokens: number;
-  messages: { role: "user" | "assistant"; content: string }[];
-  // Web search uses on tasks that search (AI_TASKS[task].webSearch)
-  webSearchMaxUses?: number;
-}
-
-// Minimal Messages API call over fetch; returns the final text block. The model and
-// effort come from the task's setting (worker/ai-models.ts), and the call's usage is recorded.
+// Minimal Messages API call over fetch; returns the final text block. Called by callAi
+// (worker/ai.ts) for tasks on a Claude model.
 export async function callClaude(
-  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
+  env: AiEnv,
   task: AiTask,
-  request: ClaudeRequest,
+  config: AiTaskConfig,
+  request: AiRequest,
   subject: UsageSubject = {},
 ): Promise<string> {
-  const config = await getTaskConfig(env, task);
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
