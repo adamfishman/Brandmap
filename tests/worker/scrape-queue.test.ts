@@ -1,0 +1,150 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { makeD1 } from '../mocks/d1';
+import { makeContext } from '../mocks/context';
+import { handleScrapeBatch, queueBrandScrapes, type ScrapeMessage } from '../../worker/scrape-queue';
+import { getScrapableBrands } from '../../worker/scraper';
+import worker from '../../worker/index';
+import { getRecentScrapeLogs } from '~/lib/db.server';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
+
+afterEach(() => vi.unstubAllGlobals());
+
+function freshEnv() {
+  const db = makeD1(MIGRATIONS);
+  const queue = { send: vi.fn(async () => {}), sendBatch: vi.fn(async (_m: { body: ScrapeMessage }[]) => {}) };
+  return { db, queue, env: { DB: db, ANTHROPIC_API_KEY: 'test-key', ENVIRONMENT: 'test', SCRAPE_QUEUE: queue } as any };
+}
+
+const insertBrand = (db: D1Database, id: number, extra = `'html_static', 'https://b${id}.example', 1, 1`) =>
+  db.prepare(`INSERT INTO brands (id, name, slug, tags, scrape_strategy, store_locator_url, active, include_in_global)
+    VALUES (${id}, 'Brand ${id}', 'brand-${id}', '[]', ${extra})`).run();
+
+// A one-message batch like the queue delivers, with ack/retry spies
+function batchOf(body: ScrapeMessage) {
+  const message = { id: 'm1', timestamp: new Date(), attempts: 1, body, ack: vi.fn(), retry: vi.fn() };
+  return { batch: { queue: 'brandmap-scrapes', messages: [message], ackAll: vi.fn(), retryAll: vi.fn() } as any, message };
+}
+
+const logs = (db: D1Database) =>
+  db.prepare(`SELECT id, brand_id, status, message, finished_at FROM scrape_logs ORDER BY id`).all<any>().then((r) => r.results);
+
+describe('queueBrandScrapes', () => {
+  it('sends one message per brand, each with a queued log row', async () => {
+    const { db, env, queue } = freshEnv();
+    await insertBrand(db, 1);
+    await insertBrand(db, 2);
+
+    expect(await queueBrandScrapes(env, [{ id: 1 }, { id: 2 }])).toEqual({ queued: 2, alreadyQueued: 0 });
+
+    const rows = await logs(db);
+    expect(rows).toMatchObject([{ brand_id: 1, status: 'queued' }, { brand_id: 2, status: 'queued' }]);
+    expect(queue.sendBatch).toHaveBeenCalledWith([
+      { body: { kind: 'brand', brandId: 1, logId: rows[0].id } },
+      { body: { kind: 'brand', brandId: 2, logId: rows[1].id } },
+    ]);
+  });
+
+  it('skips brands already queued or running, but not ones whose scrape went stale', async () => {
+    const { db, env } = freshEnv();
+    for (const id of [1, 2, 3]) await insertBrand(db, id);
+    await db.prepare(`INSERT INTO scrape_logs (brand_id, status) VALUES (1, 'queued'), (2, 'running')`).run();
+    await db.prepare(`INSERT INTO scrape_logs (brand_id, status, ran_at) VALUES (3, 'running', datetime('now', '-1 hour'))`).run();
+
+    expect(await queueBrandScrapes(env, [{ id: 1 }, { id: 2 }, { id: 3 }])).toEqual({ queued: 1, alreadyQueued: 2 });
+  });
+
+  it('sends in chunks of 100', async () => {
+    const { db, env, queue } = freshEnv();
+    const brands = Array.from({ length: 150 }, (_, i) => ({ id: i + 1 }));
+    for (const b of brands) await insertBrand(db, b.id);
+
+    await queueBrandScrapes(env, brands);
+    expect(queue.sendBatch.mock.calls.map(([m]) => m.length)).toEqual([100, 50]);
+  });
+
+  it('marks the rows as errors when the queue refuses them', async () => {
+    const { db, env, queue } = freshEnv();
+    await insertBrand(db, 1);
+    queue.sendBatch.mockRejectedValueOnce(new Error('Queue brandmap-scrapes does not exist'));
+
+    await expect(queueBrandScrapes(env, [{ id: 1 }])).rejects.toThrow('does not exist');
+    expect(await logs(db)).toMatchObject([{ status: 'error', message: "Couldn't queue the scrape: Queue brandmap-scrapes does not exist" }]);
+  });
+});
+
+describe('handleScrapeBatch', () => {
+  it('runs the brand under its queued row, then acks', async () => {
+    const { db, env } = freshEnv();
+    await insertBrand(db, 1, `'html_static', NULL, 1, 1`);
+    const [{ id: logId }] = await db.prepare(`INSERT INTO scrape_logs (brand_id, status) VALUES (1, 'queued') RETURNING id`).all<any>().then((r) => r.results);
+
+    const { batch, message } = batchOf({ kind: 'brand', brandId: 1, logId });
+    await handleScrapeBatch(batch, env);
+
+    // No store locator URL, so the scrape ends at once, in the same row
+    expect(await logs(db)).toMatchObject([{ id: logId, brand_id: 1, status: 'skipped', message: 'No store locator URL' }]);
+    expect(message.ack).toHaveBeenCalled();
+  });
+
+  it('shows the row as running while the scrape works', async () => {
+    const { db, env } = freshEnv();
+    await insertBrand(db, 1);
+    const [{ id: logId }] = await db.prepare(`INSERT INTO scrape_logs (brand_id, status) VALUES (1, 'queued') RETURNING id`).all<any>().then((r) => r.results);
+    let during: any[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => { during = await logs(db); throw new Error('offline'); }));
+
+    await handleScrapeBatch(batchOf({ kind: 'brand', brandId: 1, logId }).batch, env);
+
+    expect(during).toMatchObject([{ id: logId, status: 'running' }]);
+    expect(await logs(db)).toMatchObject([{ id: logId, status: 'error' }]);
+  });
+
+  it('skips a brand deleted since it was queued', async () => {
+    const { db, env } = freshEnv();
+    const [{ id: logId }] = await db.prepare(`INSERT INTO scrape_logs (status) VALUES ('queued') RETURNING id`).all<any>().then((r) => r.results);
+    const { batch, message } = batchOf({ kind: 'brand', brandId: 99, logId });
+
+    await handleScrapeBatch(batch, env);
+    expect(await logs(db)).toMatchObject([{ status: 'skipped', message: 'Brand no longer exists' }]);
+    expect(message.ack).toHaveBeenCalled();
+  });
+});
+
+describe('weekly cron', () => {
+  it('queues the scrapable brands instead of scraping them', async () => {
+    const { db, env, queue } = freshEnv();
+    await insertBrand(db, 1);                                          // scrapable
+    await insertBrand(db, 2, `'manual', NULL, 1, 1`);                  // manual
+    await insertBrand(db, 3, `'html_static', 'https://x', 0, 1`);      // inactive
+    await insertBrand(db, 4, `'html_static', 'https://x', 1, 0`);      // not in the global map
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const waits: Promise<unknown>[] = [];
+
+    await worker.scheduled({ cron: '0 2 * * 1', scheduledTime: Date.now(), noRetry() {} } as any, env, { waitUntil: (p: Promise<unknown>) => waits.push(p) } as any);
+    await Promise.all(waits);
+
+    expect((await getScrapableBrands(env)).map((b) => b.id)).toEqual([1]);
+    expect(queue.sendBatch.mock.calls[0][0].map((m) => m.body.brandId)).toEqual([1]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('queued rows that never run', () => {
+  it('read as timed out after 24 hours, and are marked so when the next scrape is queued', async () => {
+    const { db, env } = freshEnv();
+    await insertBrand(db, 1);
+    await db.prepare(`INSERT INTO scrape_logs (brand_id, status, ran_at) VALUES (1, 'queued', datetime('now', '-25 hours'))`).run();
+    await db.prepare(`INSERT INTO scrape_logs (brand_id, status, ran_at) VALUES (1, 'queued', datetime('now', '-2 hours'))`).run();
+
+    const { results } = await getRecentScrapeLogs(makeContext(db), 10);
+    expect(results.map((r: any) => r.status).sort()).toEqual(['queued', 'timeout']);
+
+    await queueBrandScrapes(env, [{ id: 1 }]); // already queued, but still expires stale rows first
+    expect((await logs(db))[0]).toMatchObject({ status: 'timeout', message: 'Never ran: the queue dropped it before it started' });
+  });
+});

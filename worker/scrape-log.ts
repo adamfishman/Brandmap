@@ -1,16 +1,21 @@
 /**
  * scrape_logs rows for brand stockist scrapes (worker/scraper.ts) and store-site brand
- * scrapes (worker/store-brands.ts). A row is written as 'running' when a scrape starts
- * and gets its final status when it ends, so the admin can see what's running now.
+ * scrapes (worker/store-brands.ts), so the admin can see what's waiting and running.
+ *   queued  → a brand scrape sent to the scrape queue (worker/scrape-queue.ts), not yet started
+ *   running → started; ran_at is reset to the start time
+ *   success | error | skipped → finished, with finished_at
  *
- * A worker can be stopped mid-scrape (the cron's time limit, a waitUntil cut short), which
- * leaves its row 'running'. Rows running longer than SCRAPE_TIMEOUT_MINUTES read as
- * 'timeout' (scrapeLogStatusSql), and the next scrape to start marks them so in the table.
+ * Some rows never finish: a worker can be stopped mid-scrape, and a queued message can
+ * expire before it runs. Rows running longer than SCRAPE_TIMEOUT_MINUTES, or queued longer
+ * than QUEUED_TIMEOUT_HOURS, read as 'timeout' (scrapeLogStatusSql), and the next scrape to
+ * start or be queued marks them so in the table.
  */
 
 import type { Env } from "./index";
 
 export const SCRAPE_TIMEOUT_MINUTES = 15;
+// Free-plan queues keep messages for 24 hours; one still queued after that never ran
+export const QUEUED_TIMEOUT_HOURS = 24;
 
 export type ScrapeStatus = "success" | "error" | "skipped";
 
@@ -19,22 +24,41 @@ export interface ScrapeLogTarget {
   storeId?: number;
 }
 
-const STALE = `status = 'running' AND ran_at < datetime('now', '-${SCRAPE_TIMEOUT_MINUTES} minutes')`;
+function staleSql(alias: string): string {
+  return `(${alias}.status = 'running' AND ${alias}.ran_at < datetime('now', '-${SCRAPE_TIMEOUT_MINUTES} minutes'))
+    OR (${alias}.status = 'queued' AND ${alias}.ran_at < datetime('now', '-${QUEUED_TIMEOUT_HOURS} hours'))`;
+}
 
-// A row's status with stale 'running' rows read as 'timeout'; `alias` is the table alias
+// A row's status with stale 'running' and 'queued' rows read as 'timeout'; `alias` is the table alias
 export function scrapeLogStatusSql(alias: string): string {
-  return `CASE WHEN ${alias}.status = 'running' AND ${alias}.ran_at < datetime('now', '-${SCRAPE_TIMEOUT_MINUTES} minutes')
-    THEN 'timeout' ELSE ${alias}.status END`;
+  return `CASE WHEN ${staleSql(alias)} THEN 'timeout' ELSE ${alias}.status END`;
 }
 
 // Writes the 'running' row and returns its id
 export async function startScrapeLog(env: Pick<Env, "DB">, target: ScrapeLogTarget): Promise<number> {
-  await expireStaleScrapeLogs(env);
+  return insertScrapeLog(env, target, "running");
+}
+
+// Writes the 'queued' row for a scrape sent to the queue and returns its id. The caller
+// expires stale rows once for the whole batch it queues (queueBrandScrapes).
+export async function queueScrapeLog(env: Pick<Env, "DB">, target: ScrapeLogTarget): Promise<number> {
+  return insertScrapeLog(env, target, "queued");
+}
+
+async function insertScrapeLog(env: Pick<Env, "DB">, target: ScrapeLogTarget, status: "running" | "queued"): Promise<number> {
+  if (status === "running") await expireStaleScrapeLogs(env);
   const row = await env.DB.prepare(`
-    INSERT INTO scrape_logs (brand_id, store_id, status) VALUES (?, ?, 'running') RETURNING id
-  `).bind(target.brandId ?? null, target.storeId ?? null).first<{ id: number }>();
+    INSERT INTO scrape_logs (brand_id, store_id, status) VALUES (?, ?, ?) RETURNING id
+  `).bind(target.brandId ?? null, target.storeId ?? null, status).first<{ id: number }>();
   if (!row) throw new Error("Couldn't write the scrape log");
   return row.id;
+}
+
+// A queued scrape starting (or a retried one starting again): running from now
+export async function markScrapeRunning(env: Pick<Env, "DB">, id: number): Promise<void> {
+  await env.DB.prepare(`
+    UPDATE scrape_logs SET status = 'running', ran_at = datetime('now'), message = NULL WHERE id = ?
+  `).bind(id).run();
 }
 
 export async function finishScrapeLog(
@@ -46,10 +70,21 @@ export async function finishScrapeLog(
   `).bind(status, found, added, message, id).run();
 }
 
+// Brands with a scrape already queued or running, so sending again doesn't double up
+export async function brandsWithActiveScrape(env: Pick<Env, "DB">): Promise<Set<number>> {
+  const { results } = await env.DB.prepare(`
+    SELECT DISTINCT brand_id FROM scrape_logs l
+    WHERE brand_id IS NOT NULL AND status IN ('queued', 'running') AND NOT (${staleSql("l")})
+  `).all<{ brand_id: number }>();
+  return new Set(results.map((r) => r.brand_id));
+}
+
 export async function expireStaleScrapeLogs(env: Pick<Env, "DB">): Promise<void> {
   await env.DB.prepare(`
-    UPDATE scrape_logs SET status = 'timeout',
-      message = 'Did not finish: the worker stopped before the scrape ended'
-    WHERE ${STALE}
+    UPDATE scrape_logs SET message = CASE status
+        WHEN 'queued' THEN 'Never ran: the queue dropped it before it started'
+        ELSE 'Did not finish: the worker stopped before the scrape ended' END,
+      status = 'timeout'
+    WHERE ${staleSql("scrape_logs")}
   `).run();
 }

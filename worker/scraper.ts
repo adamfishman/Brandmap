@@ -7,12 +7,12 @@
  */
 
 import type { Env } from "./index";
-import { finishScrapeLog, startScrapeLog, type ScrapeStatus } from "./scrape-log";
+import { finishScrapeLog, markScrapeRunning, startScrapeLog, type ScrapeStatus } from "./scrape-log";
 import { callAi } from "./ai";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
 
-interface Brand {
+export interface Brand {
   id: number;
   name: string;
   slug: string;
@@ -42,14 +42,10 @@ export async function getScrapableBrands(env: Pick<Env, "DB">): Promise<Brand[]>
   return brands.results;
 }
 
-export async function runAllScrapers(env: Env): Promise<void> {
-  const brands = await getScrapableBrands(env);
-
-  for (const brand of brands) {
-    await scrapeBrand(brand, env);
-    // Rate limit between brands; several share Shopify's edge, which 429s bursts
-    await sleep(5000);
-  }
+export async function getScrapeBrand(env: Pick<Env, "DB">, id: number): Promise<Brand | null> {
+  return env.DB.prepare(
+    `SELECT id, name, slug, store_locator_url, scrape_strategy FROM brands WHERE id = ?`
+  ).bind(id).first<Brand>();
 }
 
 export interface BrandScrapeResult {
@@ -59,13 +55,20 @@ export interface BrandScrapeResult {
   message: string;
 }
 
-// Logs the scrape as running while it works, then with its outcome, which it also returns
-export async function scrapeBrand(brand: Brand, env: Env): Promise<BrandScrapeResult> {
+// Logs the scrape as running while it works, then with its outcome, which it also returns.
+// A scrape sent to the queue passes the log row it was queued under (worker/scrape-queue.ts).
+export async function scrapeBrand(brand: Brand, env: Env, queuedLogId?: number): Promise<BrandScrapeResult> {
   const startTime = Date.now();
   let storesFound = 0;
   let storesAdded = 0;
   const unresolved = new Set<string>();
-  const logId = await startScrapeLog(env, { brandId: brand.id });
+  let logId: number;
+  if (queuedLogId) {
+    logId = queuedLogId;
+    await markScrapeRunning(env, logId);
+  } else {
+    logId = await startScrapeLog(env, { brandId: brand.id });
+  }
   const finish = async (status: ScrapeStatus, message: string): Promise<BrandScrapeResult> => {
     await finishScrapeLog(env, logId, status, storesFound, storesAdded, message);
     return { status, stores_found: storesFound, stores_added: storesAdded, message };

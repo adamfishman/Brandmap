@@ -16,9 +16,9 @@ import {
   removeBrandStoreCollab,
 } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
-import { scrapeBrand } from "../../worker/scraper";
+import { queueBrandScrapes } from "../../worker/scrape-queue";
 import { enrichBrand } from "../../worker/brand-enrich";
-import { getEnv, cloudflareContext } from "~/load-context";
+import { getEnv } from "~/load-context";
 
 export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
   { title: loaderData ? `Edit ${loaderData.brand.name} — Admin` : "Edit Brand — Admin" },
@@ -90,14 +90,9 @@ export async function action({ params, request, url, context }: ActionFunctionAr
   if (_action === "scrape") {
     const brand = await getBrandById(context, id);
     if (!brand) throw new Response("Not Found", { status: 404 });
-    const env = getEnv(context);
-    const ctx = context.get(cloudflareContext).ctx;
-    ctx.waitUntil(scrapeBrand({
-      id: brand.id, name: brand.name, slug: brand.slug,
-      store_locator_url: brand.store_locator_url,
-      scrape_strategy: brand.scrape_strategy,
-    }, env));
-    return { scraped: true };
+    // Sent to the scrape queue, so it runs whether or not this page stays open
+    const { queued } = await queueBrandScrapes(getEnv(context), [brand]);
+    return { scrapeQueued: queued > 0 };
   }
 
   if (_action === "enrich") {
@@ -248,9 +243,12 @@ export default function EditBrandPage() {
                 Scrape Now
               </button>
             </Form>
-            {"scraped" in (actionData ?? {}) && (
+            {actionData && "scrapeQueued" in actionData && (
               <p style={{ marginTop: "0.5rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--success)" }}>
-                Scrape started. <Link to="/admin/logs">Check logs →</Link>
+                {actionData.scrapeQueued
+                  ? "Scrape queued; it runs in the background, so you can leave this page."
+                  : "A scrape for this brand is already queued or running."}{" "}
+                <Link to="/admin/logs">Check logs →</Link>
               </p>
             )}
           </div>

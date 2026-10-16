@@ -5,29 +5,20 @@ import { makeD1 } from '../mocks/d1';
 import { makeContext, routeArgs } from '../mocks/context';
 import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
 
-// Prevent the scraper from running actual network/DB operations
-vi.mock('../../worker/scraper', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../worker/scraper')>();
-  return {
-    getScrapableBrands: actual.getScrapableBrands,
-    scrapeBrand: vi.fn(async (brand: { id: number }, env: { DB: D1Database }) => {
-      await env.DB.prepare(
-        `INSERT INTO scrape_logs (brand_id, status, stores_found, stores_added, message) VALUES (?, 'success', 4, 2, 'ok')`
-      ).bind(brand.id).run();
-      return { status: 'success', stores_found: 4, stores_added: 2, message: 'ok' };
-    }),
-  };
-});
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
 beforeEach(() => stubAccessCerts());
 afterEach(() => vi.unstubAllGlobals());
 
-// Admin routes need Access configured and a signed JWT on the request.
-function adminContext(db: D1Database) {
-  return makeContext(db, 'test', ACCESS_ENV);
+// Admin routes need Access configured and a signed JWT on the request. SCRAPE_QUEUE is a
+// stand-in for the queue binding; its sendBatch calls are kept for assertions.
+function adminContext(db: D1Database, queue = makeQueue()) {
+  return makeContext(db, 'test', { ...ACCESS_ENV, SCRAPE_QUEUE: queue as any });
+}
+
+function makeQueue() {
+  return { send: vi.fn(async () => {}), sendBatch: vi.fn(async (_messages: { body: any }[]) => {}) };
 }
 
 async function adminRequest(url: string, init: RequestInit = {}) {
@@ -36,7 +27,8 @@ async function adminRequest(url: string, init: RequestInit = {}) {
 
 async function setup() {
   const db = makeD1(MIGRATIONS);
-  const ctx = adminContext(db);
+  const queue = makeQueue();
+  const ctx = adminContext(db, queue);
 
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy) VALUES ('A', 'a', '[]', 1, 'manual')`).run();
   await db.prepare(`INSERT INTO brands (name, slug, tags, active, scrape_strategy, store_locator_url) VALUES ('B', 'b', '[]', 1, 'html_static', 'https://b.example.com')`).run();
@@ -44,7 +36,7 @@ async function setup() {
   await db.prepare(`INSERT INTO stores (name, slug, city, country, active) VALUES ('S1', 's1', 'Portland', 'US', 1)`).run();
   await db.prepare(`INSERT INTO scrape_logs (status, stores_found, stores_added) VALUES ('success', 3, 1)`).run();
 
-  return { db, ctx };
+  return { db, ctx, queue };
 }
 
 describe('admin dashboard loader', () => {
@@ -77,33 +69,27 @@ describe('admin dashboard loader', () => {
   });
 });
 
-describe('admin scrape action', () => {
-  it('scrapes one brand and returns its result', async () => {
-    const { ctx } = await setup();
-    const { action } = await import('~/routes/admin.scrape.$id');
+describe('admin dashboard scrape all', () => {
+  it('queues every scrapable brand with a queued log row, and returns at once', async () => {
+    const { db, ctx, queue } = await setup();
+    const { action } = await import('~/routes/_admin.admin._index');
 
-    const req = await adminRequest('http://localhost/admin/scrape/2', { method: 'POST' });
-    const res = await action(routeArgs({ request: req, context: ctx, params: { id: '2' } }));
-    const data = res as any;
+    const req = await adminRequest('http://localhost/admin', { method: 'POST' });
+    expect(await action(routeArgs({ request: req, context: ctx, params: {} }))).toEqual({ queued: 1, alreadyQueued: 0 });
 
-    expect(data).toMatchObject({ id: 2, name: 'B', status: 'success', stores_found: 4, stores_added: 2 });
-  });
+    const log = await db.prepare(`SELECT id, brand_id, status FROM scrape_logs WHERE brand_id IS NOT NULL`).first<any>();
+    expect(log).toMatchObject({ brand_id: 2, status: 'queued' });
+    expect(queue.sendBatch).toHaveBeenCalledWith([{ body: { kind: 'brand', brandId: 2, logId: log.id } }]);
 
-  it('throws 404 for an unknown brand', async () => {
-    const { ctx } = await setup();
-    const { action } = await import('~/routes/admin.scrape.$id');
-
-    const req = await adminRequest('http://localhost/admin/scrape/999', { method: 'POST' });
-    await expect(action(routeArgs({ request: req, context: ctx, params: { id: '999' } })))
-      .rejects.toMatchObject({ status: 404 });
+    // Pressing it again doesn't double up while the first is waiting
+    const again = await adminRequest('http://localhost/admin', { method: 'POST' });
+    expect(await action(routeArgs({ request: again, context: ctx, params: {} }))).toEqual({ queued: 0, alreadyQueued: 1 });
   });
 
   it('throws 401 without an Access JWT', async () => {
     const { ctx } = await setup();
-    const { action } = await import('~/routes/admin.scrape.$id');
-
-    const req = new Request('http://localhost/admin/scrape/2', { method: 'POST' });
-    await expect(action(routeArgs({ request: req, context: ctx, params: { id: '2' } })))
-      .rejects.toMatchObject({ status: 401 });
+    const { action } = await import('~/routes/_admin.admin._index');
+    const req = new Request('http://localhost/admin', { method: 'POST' });
+    await expect(action(routeArgs({ request: req, context: ctx, params: {} }))).rejects.toMatchObject({ status: 401 });
   });
 });

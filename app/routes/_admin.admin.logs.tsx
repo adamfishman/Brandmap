@@ -11,7 +11,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return { logs: logs.results };
 }
 
-const BADGE: Record<string, string> = { success: "active", running: "running" };
+const BADGE: Record<string, string> = { success: "active", running: "running", queued: "queued" };
 
 // ran_at and finished_at are UTC 'YYYY-MM-DD HH:MM:SS'
 const utc = (s: string) => new Date(`${s.replace(" ", "T")}Z`);
@@ -26,6 +26,7 @@ const logName = (log: any) => log.brand_name ?? log.store_name ?? "—";
 export default function AdminLogsPage() {
   const { logs } = useLoaderData<typeof loader>();
   const running = (logs as any[]).filter((log) => log.status === "running");
+  const queued = (logs as any[]).filter((log) => log.status === "queued");
 
   return (
     <div>
@@ -35,6 +36,7 @@ export default function AdminLogsPage() {
         {running.length
           ? <>Running now: {running.map((log) => `${logName(log)} (since ${utc(log.ran_at).toLocaleTimeString()})`).join(", ")}. Reload to update.</>
           : "Nothing running now."}
+        {queued.length > 0 && <> {queued.length} more queued; they run one at a time.</>}
       </p>
 
       {logs.length === 0 ? (
@@ -50,7 +52,7 @@ export default function AdminLogsPage() {
                 <th>Added</th>
                 <th>Updated</th>
                 <th>Message</th>
-                <th>Started</th>
+                <th>Started / queued</th>
                 <th>Took</th>
               </tr>
             </thead>
