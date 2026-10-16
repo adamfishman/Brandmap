@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands } from "~/lib/db.server";
+import { filterBrands } from "~/lib/filters";
 import type { BrandListItem } from "~/lib/types";
 
 export const meta: MetaFunction = () => [{ title: "Brands — Brandmap" }];
@@ -18,13 +20,29 @@ export default function BrandsPage() {
   const { brands, allTags } = useLoaderData<typeof loader>();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTag = searchParams.get("tag");
+  const q = searchParams.get("q") ?? "";
+  // Phone widths hide the tag list behind a toggle; desktop always shows it
+  const [tagsOpen, setTagsOpen] = useState(false);
 
-  const filtered = activeTag
-    ? brands.filter((b: BrandListItem) => b.parsedTags.includes(activeTag))
-    : brands;
+  const filtered = filterBrands(brands, { q, tag: activeTag });
+
+  // Update one param, keeping the others; typing replaces history instead of
+  // pushing an entry per keystroke
+  function setParam(key: string, value: string | null, replace = false) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        return next;
+      },
+      { replace, preventScrollReset: true },
+    );
+  }
 
   function toggleTag(tag: string) {
-    setSearchParams(tag === activeTag ? {} : { tag });
+    setParam("tag", tag === activeTag ? null : tag);
+    setTagsOpen(false);
   }
 
   return (
@@ -37,7 +55,29 @@ export default function BrandsPage() {
         </p>
       </div>
 
-      <div className="tags spacer">
+      <div className="list-filters">
+        <input
+          type="search"
+          className="input"
+          placeholder="Search brands"
+          aria-label="Search brands by name"
+          value={q}
+          onChange={(e) => setParam("q", e.target.value, true)}
+        />
+      </div>
+
+      <button
+        type="button"
+        className="tags-toggle"
+        aria-expanded={tagsOpen}
+        aria-controls="brand-tags"
+        onClick={() => setTagsOpen((open) => !open)}
+      >
+        Filter by tag{activeTag ? `: ${activeTag}` : ""}
+        <span aria-hidden="true">{tagsOpen ? " ▲" : " ▼"}</span>
+      </button>
+
+      <div id="brand-tags" className={`tags spacer tags--collapsible ${tagsOpen ? "is-open" : ""}`}>
         {allTags.map((tag: string) => (
           <button
             key={tag}
@@ -49,7 +89,21 @@ export default function BrandsPage() {
         ))}
       </div>
 
-      <div className="brands-grid">
+      {(q || activeTag) && (
+        <p className="list-filters__count">
+          {filtered.length} of {brands.length} brand{brands.length !== 1 ? "s" : ""}
+          {" · "}
+          <button type="button" className="list-filters__clear" onClick={() => setSearchParams({}, { preventScrollReset: true })}>
+            Clear filters
+          </button>
+        </p>
+      )}
+
+      {filtered.length === 0 && (
+        <p className="list-filters__empty">No brands match your search.</p>
+      )}
+
+      <div className="brands-grid brands-grid--compact-mobile">
         {filtered.map((brand: BrandListItem) => (
           <Link
             key={brand.id}
@@ -60,6 +114,11 @@ export default function BrandsPage() {
               <div className="brand-card__name">{brand.name}</div>
               <span className="brand-card__lot">Lot {String(brand.id).padStart(3, "0")}</span>
             </div>
+            {/* Phone-width summary; replaces the notes and meta row there */}
+            <p className="brand-card__summary">
+              {brand.store_count} store{brand.store_count !== 1 ? "s" : ""} · {brand.country_count}{" "}
+              countr{brand.country_count !== 1 ? "ies" : "y"}
+            </p>
             {brand.sustainability_notes && (
               <p className="brand-card__notes">{brand.sustainability_notes}</p>
             )}
@@ -67,6 +126,9 @@ export default function BrandsPage() {
               {brand.parsedTags.map((tag: string) => (
                 <span key={tag} className="tag">{tag}</span>
               ))}
+              {brand.parsedTags.length > 2 && (
+                <span className="brand-card__more-tags">+{brand.parsedTags.length - 2}</span>
+              )}
             </div>
             <div className="brand-card__meta">
               <span className="brand-card__field">

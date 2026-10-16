@@ -1,6 +1,12 @@
-import { Link, useLoaderData } from "react-router";
+import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllStores } from "~/lib/db.server";
+import {
+  filterStores,
+  isStoreKind,
+  storeCountryOptions,
+  storeRegionOptions,
+} from "~/lib/filters";
 import type { StoreWithBrands } from "~/lib/types";
 
 export const meta: MetaFunction = () => [
@@ -14,10 +20,41 @@ export async function loader({ context }: LoaderFunctionArgs) {
 
 export default function StoresIndexPage() {
   const { stores } = useLoaderData<typeof loader>();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const countries = storeCountryOptions(stores);
+  const q = searchParams.get("q") ?? "";
+  const countryParam = searchParams.get("country");
+  const country = countries.some((c) => c.code === countryParam) ? countryParam : null;
+  const regions = storeRegionOptions(stores, country);
+  const regionParam = searchParams.get("region");
+  const region = regions.some((r) => r.code === regionParam) ? regionParam : null;
+  const kindParam = searchParams.get("kind");
+  const kind = isStoreKind(kindParam) ? kindParam : null;
+  const hasFilters = Boolean(q || country || kind);
+
+  const filtered = filterStores(stores, { q, country, region, kind });
+  const countryCount = new Set(stores.map((s) => s.country)).size;
+
+  // Update params, keeping the others; typing replaces history instead of
+  // pushing an entry per keystroke
+  function setParams(updates: Record<string, string | null>, replace = false) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        for (const [key, value] of Object.entries(updates)) {
+          if (value) next.set(key, value);
+          else next.delete(key);
+        }
+        return next;
+      },
+      { replace, preventScrollReset: true },
+    );
+  }
 
   // Group by country, then state_region, alphabetically by display name
   const grouped: Record<string, Record<string, StoreWithBrands[]>> = {};
-  for (const store of stores) {
+  for (const store of filtered) {
     const country = store.country_label || store.country || "Other";
     const state = store.region_label || store.state_region || "—";
     if (!grouped[country]) grouped[country] = {};
@@ -34,9 +71,67 @@ export default function StoresIndexPage() {
         <h1 className="page-header__title">All Stores</h1>
         <p className="page-header__subtitle">
           {stores.length} location{stores.length !== 1 ? "s" : ""} across{" "}
-          {Object.keys(grouped).length} countr{Object.keys(grouped).length !== 1 ? "ies" : "y"}
+          {countryCount} countr{countryCount !== 1 ? "ies" : "y"}
         </p>
       </div>
+
+      <div className="list-filters">
+        <input
+          type="search"
+          className="input"
+          placeholder="Search by name, city or address"
+          aria-label="Search stores"
+          value={q}
+          onChange={(e) => setParams({ q: e.target.value }, true)}
+        />
+        <select
+          className="input"
+          aria-label="Country"
+          value={country ?? ""}
+          onChange={(e) => setParams({ country: e.target.value || null, region: null })}
+        >
+          <option value="">All countries</option>
+          {countries.map((c) => (
+            <option key={c.code} value={c.code}>{c.name}</option>
+          ))}
+        </select>
+        <select
+          className="input"
+          aria-label="State or region"
+          value={region ?? ""}
+          disabled={regions.length === 0}
+          onChange={(e) => setParams({ region: e.target.value || null })}
+        >
+          <option value="">{country ? "All regions" : "Pick a country first"}</option>
+          {regions.map((r) => (
+            <option key={r.code} value={r.code}>{r.name}</option>
+          ))}
+        </select>
+        <select
+          className="input"
+          aria-label="Store type"
+          value={kind ?? ""}
+          onChange={(e) => setParams({ kind: e.target.value || null })}
+        >
+          <option value="">All stores</option>
+          <option value="physical">Physical stores</option>
+          <option value="online">Online only</option>
+        </select>
+      </div>
+
+      {hasFilters && (
+        <p className="list-filters__count">
+          {filtered.length} of {stores.length} location{stores.length !== 1 ? "s" : ""}
+          {" · "}
+          <button type="button" className="list-filters__clear" onClick={() => setSearchParams({}, { preventScrollReset: true })}>
+            Clear filters
+          </button>
+        </p>
+      )}
+
+      {filtered.length === 0 && (
+        <p className="list-filters__empty">No stores match your filters.</p>
+      )}
 
       {Object.entries(grouped).sort(byName).map(([country, byState]) => (
         <div key={country} style={{ marginBottom: "2.5rem" }}>

@@ -298,6 +298,60 @@ code, .mono {
 
 .brand-card__field .brand-card__field-text { font-size: 1rem; padding-top: 0.2rem; }
 
+/* Brands index at phone widths: slim patches so 6–10 fit on screen */
+.brand-card__summary,
+.brand-card__more-tags { display: none; }
+
+@media (max-width: 600px) {
+  .brands-grid--compact-mobile { gap: 0.6rem; }
+
+  .brands-grid--compact-mobile .brand-card {
+    padding: 0.8rem 1rem 0.75rem;
+    gap: 0.35rem;
+  }
+
+  .brands-grid--compact-mobile .brand-card::before { inset: 4px; }
+
+  .brands-grid--compact-mobile .brand-card__name {
+    font-size: 1.3rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .brands-grid--compact-mobile .brand-card__name { min-width: 0; }
+  .brands-grid--compact-mobile .brand-card__lot { font-size: 0.75rem; }
+
+  .brands-grid--compact-mobile .brand-card__notes,
+  .brands-grid--compact-mobile .brand-card__meta { display: none; }
+
+  .brands-grid--compact-mobile .brand-card__summary {
+    display: block;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* One line of tags: first two plus a "+N" count */
+  .brands-grid--compact-mobile .tags {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    gap: 0.35rem;
+  }
+
+  .brands-grid--compact-mobile .tag { font-size: 0.6rem; padding: 0.15rem 0.45rem; }
+  .brands-grid--compact-mobile .tag:nth-child(n + 3) { display: none; }
+
+  .brands-grid--compact-mobile .brand-card__more-tags {
+    display: inline;
+    align-self: center;
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    white-space: nowrap;
+  }
+}
+
 /* Cards that hold their own links: the name link covers the card, inner links sit above it */
 .brand-card__link { color: inherit; }
 .brand-card__link::after { content: ""; position: absolute; inset: 0; z-index: 0; }
@@ -358,6 +412,65 @@ code, .mono {
 .tag:hover, .tag.active {
   background: var(--thread);
   color: var(--raw);
+}
+
+/* ── List search & filters (public brands/stores) ──────── */
+.list-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.list-filters .input { min-width: 0; }
+.list-filters input[type="search"] { flex: 2 1 260px; }
+.list-filters select.input { flex: 1 1 160px; }
+.list-filters select.input:disabled { opacity: 0.6; cursor: default; }
+
+.list-filters__count,
+.list-filters__empty {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 1.5rem;
+}
+
+.list-filters__clear {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: var(--accent);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Tag list collapses behind a toggle at phone widths */
+.tags-toggle { display: none; }
+
+@media (max-width: 600px) {
+  .tags-toggle {
+    display: block;
+    width: 100%;
+    margin-bottom: 1rem;
+    padding: 0.7rem 1rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: left;
+    color: var(--text);
+    background: none;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+
+  .tags--collapsible:not(.is-open) { display: none; }
 }
 
 /* ── Store list ─────────────────────────────────────────── */
