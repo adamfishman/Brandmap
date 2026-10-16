@@ -1,5 +1,5 @@
 import {
-  AI_TASKS, DEFAULT_EFFORT, DEFAULT_MODEL, type AiModel, type AiTask, type Effort,
+  AI_TASKS, DEFAULT_EFFORT, DEFAULT_MODEL, WEB_SEARCH_TOOLS, resolveEffort, type AiModel, type AiTask, type Effort,
 } from "../../worker/ai-models";
 import { type AppContext, getEnv } from "../load-context";
 
@@ -21,24 +21,28 @@ export interface TaskSettingRow {
   label: string;
   help: string;
   model: string;          // the model the task runs on now
-  effort: Effort;
-  configured: { model: string; effort: string; updated_by: string | null; updated_at: string } | null;
+  effort: Effort | null;  // the effort it runs at; null if the model takes none
+  configured: { model: string; effort: string | null; updated_by: string | null; updated_at: string } | null;
   fallback: boolean;      // configured model is inactive, so the default runs
 }
 
 export async function getTaskSettings(context: AppContext, models: AiModel[]): Promise<TaskSettingRow[]> {
   const { results } = await getDB(context).prepare(`SELECT * FROM ai_task_settings`)
-    .all<{ task: string; model: string; effort: Effort; updated_by: string | null; updated_at: string }>();
+    .all<{ task: string; model: string; effort: string | null; updated_by: string | null; updated_at: string }>();
   const byTask = new Map(results.map((r) => [r.task, r]));
-  const active = new Set(models.filter((m) => m.active).map((m) => m.id));
+  const active = new Map(models.filter((m) => m.active).map((m) => [m.id, m]));
+  const defaultModel = models.find((m) => m.id === DEFAULT_MODEL);
 
+  // Same resolution as getTaskConfig in worker/ai-models.ts
   return (Object.keys(AI_TASKS) as AiTask[]).map((task) => {
     const configured = byTask.get(task) ?? null;
     const usable = configured !== null && active.has(configured.model);
     return {
       task, ...AI_TASKS[task],
       model: usable ? configured.model : DEFAULT_MODEL,
-      effort: usable ? configured.effort : DEFAULT_EFFORT,
+      effort: usable
+        ? resolveEffort(active.get(configured.model)!, configured.effort)
+        : defaultModel ? resolveEffort(defaultModel, DEFAULT_EFFORT) : DEFAULT_EFFORT,
       configured,
       fallback: configured !== null && !usable,
     };
@@ -46,7 +50,7 @@ export async function getTaskSettings(context: AppContext, models: AiModel[]): P
 }
 
 export async function saveTaskSetting(
-  context: AppContext, task: AiTask, model: string, effort: Effort, by: string | null, change: string,
+  context: AppContext, task: AiTask, model: string, effort: Effort | null, by: string | null, change: string,
 ): Promise<void> {
   const db = getDB(context);
   await db.batch([
@@ -60,15 +64,17 @@ export async function saveTaskSetting(
 }
 
 export type AiModelInput = Omit<AiModel, "active"> & { active: boolean };
+// What the admin enters; the ID is picked from the Models API and efforts come from it
+export type AiModelForm = Omit<AiModelInput, "efforts">;
 
 export async function insertAiModel(context: AppContext, m: AiModelInput, by: string | null): Promise<boolean> {
   const db = getDB(context);
   if (await db.prepare(`SELECT 1 FROM ai_models WHERE id = ?`).bind(m.id).first()) return false;
   await db.batch([
     db.prepare(`
-      INSERT INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(m.id, m.label, m.input_price, m.output_price, m.cache_write_price, m.cache_read_price, m.web_search_tool, m.active ? 1 : 0),
+      INSERT INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool, efforts, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(m.id, m.label, m.input_price, m.output_price, m.cache_write_price, m.cache_read_price, m.web_search_tool, m.efforts, m.active ? 1 : 0),
     logChangeStatement(context, `Added ${m.label} (${m.id}): ${priceSummary(m)}`, by),
   ]);
   return true;
@@ -83,22 +89,26 @@ export async function updateAiModel(context: AppContext, m: AiModelInput, by: st
   await db.batch([
     db.prepare(`
       UPDATE ai_models SET label = ?, input_price = ?, output_price = ?, cache_write_price = ?, cache_read_price = ?,
-        web_search_tool = ?, active = ?, updated_at = datetime('now')
+        web_search_tool = ?, efforts = ?, active = ?, updated_at = datetime('now')
       WHERE id = ?
-    `).bind(m.label, m.input_price, m.output_price, m.cache_write_price, m.cache_read_price, m.web_search_tool, m.active ? 1 : 0, m.id),
+    `).bind(m.label, m.input_price, m.output_price, m.cache_write_price, m.cache_read_price, m.web_search_tool, m.efforts, m.active ? 1 : 0, m.id),
     logChangeStatement(context, `${before.label} (${m.id}): ${diff}`, by),
   ]);
   return true;
 }
 
-const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,62}$/;
-const WEB_SEARCH_TOOL = /^web_search_\d{8}$/;
+export async function getAiModel(context: AppContext, id: string): Promise<AiModel | null> {
+  return getDB(context).prepare(`SELECT * FROM ai_models WHERE id = ?`).bind(id).first<AiModel>();
+}
 
-export function parseModelForm(form: FormData): { model: AiModelInput } | { error: string } {
+// Checked against the Models API in the action; this only rules out junk
+const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,62}$/;
+
+export function parseModelForm(form: FormData): { model: AiModelForm } | { error: string } {
   const text = (name: string) => String(form.get(name) ?? "").trim();
   const id = text("id");
   const label = text("label");
-  if (!MODEL_ID.test(id)) return { error: "Model ID must be the API model ID, e.g. claude-sonnet-5-5." };
+  if (!MODEL_ID.test(id)) return { error: "Pick a model from the list." };
   if (!label) return { error: "Give the model a label." };
   if (label.length > 60) return { error: "Keep the label under 60 characters." };
 
@@ -113,7 +123,7 @@ export function parseModelForm(form: FormData): { model: AiModelInput } | { erro
   }
 
   const webSearchTool = text("web_search_tool");
-  if (!WEB_SEARCH_TOOL.test(webSearchTool)) return { error: "Web search tool must look like web_search_20260209." };
+  if (!(WEB_SEARCH_TOOLS as readonly string[]).includes(webSearchTool)) return { error: "Pick a web search tool version." };
 
   return {
     model: {
@@ -130,7 +140,16 @@ function logChangeStatement(context: AppContext, change: string, by: string | nu
 }
 
 function priceSummary(m: Omit<AiModel, "id" | "label" | "active">): string {
-  return `$${m.input_price} in / $${m.output_price} out / $${m.cache_write_price} cache write / $${m.cache_read_price} cache read per MTok, ${m.web_search_tool}`;
+  return `$${m.input_price} in / $${m.output_price} out / $${m.cache_write_price} cache write / $${m.cache_read_price} cache read per MTok, ${m.web_search_tool}, effort ${effortSummary(m.efforts)}`;
+}
+
+function effortSummary(efforts: string): string {
+  try {
+    const list = JSON.parse(efforts);
+    return Array.isArray(list) && list.length ? list.join("/") : "none";
+  } catch {
+    return "none";
+  }
 }
 
 function modelDiff(before: AiModel, after: AiModelInput): string {
@@ -141,6 +160,7 @@ function modelDiff(before: AiModel, after: AiModelInput): string {
   const changes = fields
     .filter(([key]) => before[key] !== after[key])
     .map(([key, name]) => `${name} ${before[key]} → ${after[key]}`);
+  if (before.efforts !== after.efforts) changes.push(`effort ${effortSummary(before.efforts)} → ${effortSummary(after.efforts)}`);
   if (Boolean(before.active) !== after.active) changes.push(after.active ? "activated" : "deactivated");
   return changes.join(", ");
 }

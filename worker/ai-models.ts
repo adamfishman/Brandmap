@@ -2,6 +2,8 @@
  * Which Claude model and effort each AI task uses, and what each call cost.
  *   - Tasks are fixed in code (AI_TASKS); models live in the ai_models table, so an admin
  *     can add a new model and switch tasks to it at /admin/ai-models without a deploy.
+ *     Models are picked from Anthropic's Models API, which also says which effort levels
+ *     each one takes; prices are entered by hand since the API doesn't publish them.
  *   - A task with no setting, or set to a model that's since been deactivated, uses its
  *     default. A failed settings lookup also falls back, so AI work never stops on it.
  *   - Every call's usage block is saved to ai_usage_events (/admin/ai-usage).
@@ -26,6 +28,13 @@ export type Effort = typeof EFFORTS[number];
 // USD per search; the same on every model
 export const WEB_SEARCH_PRICE = 10 / 1000;
 
+// Web search tool versions a model can be set to. The newer one needs a current Sonnet or Opus.
+export const WEB_SEARCH_TOOLS = ["web_search_20260209", "web_search_20250305"] as const;
+
+export function defaultWebSearchTool(modelId: string): string {
+  return modelId.includes("haiku") ? "web_search_20250305" : "web_search_20260209";
+}
+
 export interface AiModel {
   id: string;
   label: string;
@@ -34,18 +43,20 @@ export interface AiModel {
   cache_write_price: number;
   cache_read_price: number;
   web_search_tool: string;
+  efforts: string;        // JSON array of Effort
   active: number;
 }
 
 export interface AiTaskConfig {
   model: AiModel;
-  effort: Effort;
+  effort: Effort | null;  // null: the model takes no effort setting
 }
 
 // The default model's settings if its ai_models row is missing (the migration seeds it)
 const FALLBACK_MODEL: AiModel = {
   id: DEFAULT_MODEL, label: "Claude Haiku 5.5", input_price: 0.10, output_price: 0.50,
-  cache_write_price: 0.125, cache_read_price: 0.01, web_search_tool: "web_search_20250305", active: 1,
+  cache_write_price: 0.125, cache_read_price: 0.01, web_search_tool: "web_search_20250305",
+  efforts: JSON.stringify(EFFORTS), active: 1,
 };
 
 export function isAiTask(task: unknown): task is AiTask {
@@ -56,19 +67,37 @@ export function isEffort(effort: unknown): effort is Effort {
   return typeof effort === "string" && (EFFORTS as readonly string[]).includes(effort);
 }
 
+export function modelEfforts(model: Pick<AiModel, "efforts">): Effort[] {
+  try {
+    const parsed = JSON.parse(model.efforts);
+    return Array.isArray(parsed) ? EFFORTS.filter((e) => parsed.includes(e)) : [];
+  } catch {
+    return [];
+  }
+}
+
+// The configured effort if the model takes it, else the default (or the lowest it takes)
+export function resolveEffort(model: Pick<AiModel, "efforts">, wanted: unknown): Effort | null {
+  const supported = modelEfforts(model);
+  if (!supported.length) return null;
+  if (isEffort(wanted) && supported.includes(wanted)) return wanted;
+  return supported.includes(DEFAULT_EFFORT) ? DEFAULT_EFFORT : supported[0];
+}
+
 export async function getTaskConfig(env: Pick<Env, "DB">, task: AiTask): Promise<AiTaskConfig> {
   try {
     const row = await env.DB.prepare(`
       SELECT m.*, s.effort AS task_effort FROM ai_task_settings s
       JOIN ai_models m ON m.id = s.model AND m.active = 1
       WHERE s.task = ?
-    `).bind(task).first<AiModel & { task_effort: string }>();
+    `).bind(task).first<AiModel & { task_effort: string | null }>();
     if (row) {
       const { task_effort, ...model } = row;
-      return { model, effort: isEffort(task_effort) ? task_effort : DEFAULT_EFFORT };
+      return { model, effort: resolveEffort(model, task_effort) };
     }
-    const model = await env.DB.prepare(`SELECT * FROM ai_models WHERE id = ?`).bind(DEFAULT_MODEL).first<AiModel>();
-    return { model: model ?? FALLBACK_MODEL, effort: DEFAULT_EFFORT };
+    const model = await env.DB.prepare(`SELECT * FROM ai_models WHERE id = ?`).bind(DEFAULT_MODEL).first<AiModel>()
+      ?? FALLBACK_MODEL;
+    return { model, effort: resolveEffort(model, DEFAULT_EFFORT) };
   } catch (err) {
     console.error(`[ai-models] ${task}: settings lookup failed, using default`, err);
     return { model: FALLBACK_MODEL, effort: DEFAULT_EFFORT };
@@ -117,4 +146,57 @@ export async function recordUsage(
   } catch (err) {
     console.error(`[ai-models] ${task}: failed to record usage`, err);
   }
+}
+
+// ── Anthropic Models API ────────────────────────────────────
+
+export interface AnthropicModel {
+  id: string;
+  display_name: string;
+  efforts: Effort[];
+}
+
+const MODELS_API = "https://api.anthropic.com/v1/models";
+
+function modelsApiHeaders(env: Pick<Env, "ANTHROPIC_API_KEY">) {
+  return { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" };
+}
+
+// capabilities.effort is { supported, low: { supported }, ... }. Without a capabilities
+// block, assume every level rather than dropping effort from the request.
+export function effortsFromCapabilities(capabilities: any): Effort[] {
+  if (!capabilities || typeof capabilities !== "object") return [...EFFORTS];
+  const effort = capabilities.effort;
+  if (!effort?.supported) return [];
+  return EFFORTS.filter((e) => effort[e]?.supported === true);
+}
+
+function toAnthropicModel(m: any): AnthropicModel {
+  return { id: String(m.id), display_name: String(m.display_name ?? m.id), efforts: effortsFromCapabilities(m.capabilities) };
+}
+
+// Every model the API key can call, newest first. Throws if the API can't be reached.
+export async function listAnthropicModels(env: Pick<Env, "ANTHROPIC_API_KEY">): Promise<AnthropicModel[]> {
+  const models: AnthropicModel[] = [];
+  let afterId: string | null = null;
+  for (let page = 0; page < 10; page++) {
+    const url = new URL(MODELS_API);
+    url.searchParams.set("limit", "1000");
+    if (afterId) url.searchParams.set("after_id", afterId);
+    const res = await fetch(url.toString(), { headers: modelsApiHeaders(env) });
+    if (!res.ok) throw new Error(`Models API error: ${res.status}`);
+    const data = await res.json() as { data?: any[]; has_more?: boolean; last_id?: string | null };
+    models.push(...(data.data ?? []).map(toAnthropicModel));
+    if (!data.has_more || !data.last_id) break;
+    afterId = data.last_id;
+  }
+  return models;
+}
+
+// One model, or null if the API doesn't know it. Throws if the API can't be reached.
+export async function getAnthropicModel(env: Pick<Env, "ANTHROPIC_API_KEY">, id: string): Promise<AnthropicModel | null> {
+  const res = await fetch(`${MODELS_API}/${encodeURIComponent(id)}`, { headers: modelsApiHeaders(env) });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Models API error: ${res.status}`);
+  return toAnthropicModel(await res.json());
 }

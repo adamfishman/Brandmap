@@ -26,13 +26,40 @@ async function adminRequest(url: string, form?: Record<string, string>) {
 
 const MODEL_FORM = {
   id: 'claude-haiku-6', label: 'Claude Haiku 6', input_price: '0.2', output_price: '1',
-  cache_write_price: '0.25', cache_read_price: '0.02', web_search_tool: 'web_search_20270101', active: 'on',
+  cache_write_price: '0.25', cache_read_price: '0.02', web_search_tool: 'web_search_20250305', active: 'on',
 };
+
+const level = (supported: boolean) => ({ supported });
+const HAIKU_6 = {
+  id: 'claude-haiku-6', display_name: 'Claude Haiku 6',
+  capabilities: { effort: { supported: true, low: level(true), medium: level(true), high: level(true), xhigh: level(false), max: level(false) } },
+};
+const NO_EFFORT = { id: 'claude-tiny-1', display_name: 'Claude Tiny 1', capabilities: { effort: { supported: false } } };
+const SONNET = { id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', capabilities: {} };
+
+// Serves the Models API on top of the Access certs stub; `down` makes it return 500
+function stubModelsApi(models: object[], { down = false } = {}) {
+  const certs = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: any) => {
+    if (!url.startsWith('https://api.anthropic.com/v1/models')) return certs(url, init);
+    if (down) return new Response('{}', { status: 500 });
+    const id = decodeURIComponent(new URL(url).pathname.split('/')[3] ?? '');
+    if (id) {
+      const m = models.find((x: any) => x.id === id);
+      return m ? Response.json(m) : new Response('{}', { status: 404 });
+    }
+    return Response.json({ data: models, has_more: false, last_id: null });
+  }));
+}
 
 describe('/admin/ai-models', () => {
   async function post(ctx: any, form: Record<string, string>) {
     const { action } = await import('~/routes/_admin.admin.ai-models');
     return action(routeArgs({ request: await adminRequest('http://localhost/admin/ai-models', form), context: ctx, params: {} })) as any;
+  }
+  async function load(ctx: any) {
+    const { loader } = await import('~/routes/_admin.admin.ai-models');
+    return loader(routeArgs({ request: await adminRequest('http://localhost/admin/ai-models'), context: ctx, params: {} })) as any;
   }
 
   it('requires admin', async () => {
@@ -42,10 +69,10 @@ describe('/admin/ai-models', () => {
     await expect(loader(routeArgs({ request: req, context: ctx, params: {} }))).rejects.toMatchObject({ status: 401 });
   });
 
-  it('lists every task on its default, and the seeded models', async () => {
+  it('lists every task on its default, the seeded models, and API models not yet added', async () => {
     const { ctx } = setup();
-    const { loader } = await import('~/routes/_admin.admin.ai-models');
-    const data = await loader(routeArgs({ request: await adminRequest('http://localhost/admin/ai-models'), context: ctx, params: {} })) as any;
+    stubModelsApi([HAIKU_6, SONNET]);
+    const data = await load(ctx);
 
     expect(data.tasks.map((t: any) => [t.task, t.model, t.effort, t.configured])).toEqual([
       ['websites', 'claude-haiku-5-5', 'low', null],
@@ -54,6 +81,17 @@ describe('/admin/ai-models', () => {
       ['brand_stockists', 'claude-haiku-5-5', 'low', null],
     ]);
     expect(data.models.map((m: any) => m.id)).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
+    expect(data.available).toEqual([{ id: 'claude-haiku-6', display_name: 'Claude Haiku 6', efforts: ['low', 'medium', 'high'] }]);
+    expect(data.apiError).toBeNull();
+  });
+
+  it('still loads when the Models API is down', async () => {
+    const { ctx } = setup();
+    stubModelsApi([], { down: true });
+    const data = await load(ctx);
+    expect(data.available).toEqual([]);
+    expect(data.apiError).toContain('500');
+    expect(data.tasks).toHaveLength(4);
   });
 
   it('switches a task and logs who changed it', async () => {
@@ -74,38 +112,75 @@ describe('/admin/ai-models', () => {
       .toBe('Enrich brands: Claude Sonnet 5.5 (medium) → Claude Opus 5.5 (high)');
   });
 
-  it('rejects unknown tasks, efforts and inactive models', async () => {
+  it('rejects unknown tasks, efforts the model does not take, and inactive models', async () => {
     const { db, ctx } = setup();
     await db.prepare(`UPDATE ai_models SET active = 0 WHERE id = 'claude-opus-5-5'`).run();
+    await db.prepare(`UPDATE ai_models SET efforts = '["low","medium"]' WHERE id = 'claude-sonnet-5-5'`).run();
 
     expect((await post(ctx, { _action: 'save_task', task: 'nope', model: 'claude-sonnet-5-5', effort: 'low' })).error).toBeTruthy();
-    expect((await post(ctx, { _action: 'save_task', task: 'websites', model: 'claude-sonnet-5-5', effort: 'huge' })).error).toBeTruthy();
+    expect((await post(ctx, { _action: 'save_task', task: 'websites', model: 'claude-sonnet-5-5', effort: 'max' })).error).toContain("doesn't take");
     expect((await post(ctx, { _action: 'save_task', task: 'websites', model: 'claude-opus-5-5', effort: 'low' })).error).toBeTruthy();
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_task_settings`).first('n')).toBe(0);
   });
 
-  it('adds a new model, refuses a duplicate, and edits it', async () => {
+  it('adds a model the API offers, with its effort levels, and refuses a duplicate', async () => {
     const { db, ctx } = setup();
+    stubModelsApi([HAIKU_6]);
 
     expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM })).saved).toBe('claude-haiku-6');
     expect(await db.prepare(`SELECT * FROM ai_models WHERE id = 'claude-haiku-6'`).first()).toMatchObject({
-      label: 'Claude Haiku 6', input_price: 0.2, web_search_tool: 'web_search_20270101', active: 1,
+      label: 'Claude Haiku 6', input_price: 0.2, web_search_tool: 'web_search_20250305', efforts: '["low","medium","high"]', active: 1,
     });
+    expect(await db.prepare(`SELECT change FROM ai_setting_changes ORDER BY id DESC`).first('change')).toContain('effort low/medium/high');
     expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM })).error).toContain('already');
+  });
 
+  it('refuses a model the API does not offer, or when the API is down', async () => {
+    const { db, ctx } = setup();
+    stubModelsApi([HAIKU_6]);
+    expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM, id: 'claude-made-up-9' })).error).toContain("doesn't offer");
+
+    stubModelsApi([HAIKU_6], { down: true });
+    expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM })).error).toContain("Couldn't reach");
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_models`).first('n')).toBe(3);
+  });
+
+  it('saves a task with no effort for a model that takes none', async () => {
+    const { db, ctx } = setup();
+    stubModelsApi([NO_EFFORT]);
+    await post(ctx, { _action: 'add_model', ...MODEL_FORM, id: 'claude-tiny-1', label: 'Claude Tiny 1' });
+
+    const res = await post(ctx, { _action: 'save_task', task: 'store_brands', model: 'claude-tiny-1', effort: '' });
+    expect(res.notice).toBe('Read store sites for brands now uses Claude Tiny 1.');
+    expect(await db.prepare(`SELECT effort FROM ai_task_settings`).first('effort')).toBeNull();
+  });
+
+  it('edits a model, refreshing its effort levels from the API', async () => {
+    const { db, ctx } = setup();
+    stubModelsApi([HAIKU_6]);
+    await post(ctx, { _action: 'add_model', ...MODEL_FORM });
+
+    stubModelsApi([{ ...HAIKU_6, capabilities: { effort: { supported: true, low: level(true), xhigh: level(true) } } }]);
     const { active, ...inactive } = MODEL_FORM;
     await post(ctx, { _action: 'update_model', ...inactive, output_price: '1.5' });
-    expect(await db.prepare(`SELECT output_price, active FROM ai_models WHERE id = 'claude-haiku-6'`).first())
-      .toEqual({ output_price: 1.5, active: 0 });
+    expect(await db.prepare(`SELECT output_price, efforts, active FROM ai_models WHERE id = 'claude-haiku-6'`).first())
+      .toEqual({ output_price: 1.5, efforts: '["low","xhigh"]', active: 0 });
     expect(await db.prepare(`SELECT change FROM ai_setting_changes ORDER BY id DESC`).first('change'))
-      .toBe('Claude Haiku 6 (claude-haiku-6): output 1 → 1.5, deactivated');
+      .toBe('Claude Haiku 6 (claude-haiku-6): output 1 → 1.5, effort low/medium/high → low/xhigh, deactivated');
+
+    // API down: the edit still saves, keeping the stored effort levels
+    stubModelsApi([], { down: true });
+    await post(ctx, { _action: 'update_model', ...inactive, output_price: '2' });
+    expect(await db.prepare(`SELECT output_price, efforts FROM ai_models WHERE id = 'claude-haiku-6'`).first())
+      .toEqual({ output_price: 2, efforts: '["low","xhigh"]' });
   });
 
   it('validates model fields and keeps the default model active', async () => {
     const { ctx } = setup();
-    expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM, id: 'Bad Model!' })).error).toContain('API model ID');
+    stubModelsApi([HAIKU_6]);
+    expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM, id: 'Bad Model!' })).error).toContain('Pick a model');
     expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM, input_price: '-1' })).error).toContain('Input');
-    expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM, web_search_tool: 'search' })).error).toContain('Web search');
+    expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM, web_search_tool: 'web_search_20991231' })).error).toContain('web search');
 
     const { active, ...haiku } = { ...MODEL_FORM, id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5' };
     expect((await post(ctx, { _action: 'update_model', ...haiku })).error).toContain('default');

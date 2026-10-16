@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { callClaude } from '../../worker/claude';
-import { estimateCost, getTaskConfig } from '../../worker/ai-models';
+import { effortsFromCapabilities, estimateCost, getTaskConfig, resolveEffort } from '../../worker/ai-models';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -73,14 +73,41 @@ describe('callClaude model selection', () => {
 
   it('picks up a model added after deploy', async () => {
     const { db, env } = freshEnv();
-    await db.prepare(`INSERT INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool)
-      VALUES ('claude-haiku-6', 'Claude Haiku 6', 0.2, 1, 0.25, 0.02, 'web_search_20270101')`).run();
-    await setTask(db, 'websites', 'claude-haiku-6', 'low');
+    await db.prepare(`INSERT INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool, efforts)
+      VALUES ('claude-haiku-6', 'Claude Haiku 6', 0.2, 1, 0.25, 0.02, 'web_search_20250305', '["low","medium"]')`).run();
+    await setTask(db, 'websites', 'claude-haiku-6', 'medium');
     const fetchMock = stubClaude();
 
     await callClaude(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] });
 
-    expect(sentBody(fetchMock)).toMatchObject({ model: 'claude-haiku-6', tools: [{ type: 'web_search_20270101' }] });
+    expect(sentBody(fetchMock)).toMatchObject({ model: 'claude-haiku-6', output_config: { effort: 'medium' } });
+  });
+
+  it('sends no effort to a model that takes none', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, efforts)
+      VALUES ('claude-tiny-1', 'Claude Tiny 1', 0.1, 0.5, 0.125, 0.01, '[]')`).run();
+    await setTask(db, 'store_brands', 'claude-tiny-1', 'low');
+    const fetchMock = stubClaude();
+
+    await callClaude(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] });
+
+    expect(sentBody(fetchMock).output_config).toBeUndefined();
+  });
+
+  it('falls back to a supported effort when the saved one is no longer offered', () => {
+    expect(resolveEffort({ efforts: '["low","medium"]' }, 'max')).toBe('low');
+    expect(resolveEffort({ efforts: '["medium","high"]' }, 'max')).toBe('medium');
+    expect(resolveEffort({ efforts: '["low","medium"]' }, 'medium')).toBe('medium');
+    expect(resolveEffort({ efforts: '[]' }, 'low')).toBeNull();
+  });
+
+  it('reads effort levels from the Models API capabilities', () => {
+    const level = (supported: boolean) => ({ supported });
+    expect(effortsFromCapabilities({ effort: { supported: true, low: level(true), medium: level(false), max: level(true) } }))
+      .toEqual(['low', 'max']);
+    expect(effortsFromCapabilities({ effort: { supported: false } })).toEqual([]);
+    expect(effortsFromCapabilities(undefined)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
   });
 });
 
@@ -107,6 +134,15 @@ describe('usage recording', () => {
 
     await expect(callClaude(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] }))
       .rejects.toThrow('declined');
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_usage_events`).first('n')).toBe(1);
+  });
+
+  it('throws on a cut-off answer, after recording it, so the item is retried', async () => {
+    const { db, env } = freshEnv();
+    stubClaude({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"url": "https://exa' }] });
+
+    await expect(callClaude(env, 'websites', { max_tokens: 4096, messages: [{ role: 'user', content: 'hi' }] }))
+      .rejects.toThrow('ran out of tokens');
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_usage_events`).first('n')).toBe(1);
   });
 

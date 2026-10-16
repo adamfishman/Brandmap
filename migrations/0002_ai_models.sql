@@ -1,7 +1,8 @@
 -- AI model settings and usage (worker/ai-models.ts, /admin/ai-models, /admin/ai-usage)
 
--- Models an admin can pick for an AI task. Added and edited from /admin/ai-models,
--- so a new Claude model needs no deploy. Prices are USD per million tokens.
+-- Models an admin can pick for an AI task. Added from /admin/ai-models out of Anthropic's
+-- Models API, so a new Claude model needs no deploy. Prices are USD per million tokens
+-- (the API doesn't publish prices, so they're entered by hand).
 CREATE TABLE IF NOT EXISTS ai_models (
   id                TEXT PRIMARY KEY,  -- API model ID, e.g. claude-haiku-5-5
   label             TEXT NOT NULL,
@@ -10,21 +11,22 @@ CREATE TABLE IF NOT EXISTS ai_models (
   cache_write_price REAL NOT NULL,     -- 5-minute cache writes
   cache_read_price  REAL NOT NULL,
   web_search_tool   TEXT NOT NULL DEFAULT 'web_search_20250305', -- tool type this model takes
+  efforts           TEXT NOT NULL DEFAULT '[]', -- JSON array of effort levels the API says it supports
   active            INTEGER NOT NULL DEFAULT 1, -- 0 = hidden from the picker; tasks on it use their default
   created_at        TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at        TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-INSERT OR IGNORE INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool) VALUES
-  ('claude-haiku-5-5',  'Claude Haiku 5.5',  0.10,  0.50, 0.125, 0.01, 'web_search_20250305'),
-  ('claude-sonnet-5-5', 'Claude Sonnet 5.5', 2.00, 10.00, 2.50,  0.20, 'web_search_20260209'),
-  ('claude-opus-5-5',   'Claude Opus 5.5',   4.00, 20.00, 5.00,  0.20, 'web_search_20260209');
+INSERT OR IGNORE INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool, efforts) VALUES
+  ('claude-haiku-5-5',  'Claude Haiku 5.5',  0.10,  0.50, 0.125, 0.01, 'web_search_20250305', '["low","medium","high","xhigh","max"]'),
+  ('claude-sonnet-5-5', 'Claude Sonnet 5.5', 2.00, 10.00, 2.50,  0.20, 'web_search_20260209', '["low","medium","high","xhigh","max"]'),
+  ('claude-opus-5-5',   'Claude Opus 5.5',   4.00, 20.00, 5.00,  0.20, 'web_search_20260209', '["low","medium","high","xhigh","max"]');
 
 -- Model and effort per task (keys of AI_TASKS). No row = the task's default.
 CREATE TABLE IF NOT EXISTS ai_task_settings (
   task       TEXT PRIMARY KEY,
   model      TEXT NOT NULL REFERENCES ai_models(id),
-  effort     TEXT NOT NULL,
+  effort     TEXT,               -- NULL for a model without effort levels
   updated_by TEXT,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
