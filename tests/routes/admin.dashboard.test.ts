@@ -14,6 +14,7 @@ vi.mock('../../worker/scraper', async (importOriginal) => {
       await env.DB.prepare(
         `INSERT INTO scrape_logs (brand_id, status, stores_found, stores_added, message) VALUES (?, 'success', 4, 2, 'ok')`
       ).bind(brand.id).run();
+      return { status: 'success', stores_found: 4, stores_added: 2, message: 'ok' };
     }),
   };
 });
@@ -77,7 +78,7 @@ describe('admin dashboard loader', () => {
 });
 
 describe('admin scrape action', () => {
-  it('scrapes one brand and returns its latest log', async () => {
+  it('scrapes one brand and returns its result', async () => {
     const { ctx } = await setup();
     const { action } = await import('~/routes/admin.scrape.$id');
 

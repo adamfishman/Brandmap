@@ -93,7 +93,7 @@ The `/admin` routes are protected by Cloudflare Access. Create an Access applica
 - **Edit a brand** — `/admin/brands/{id}` — update fields, link/unlink stores manually
 - **Create/edit stores** — `/admin/stores/new` and `/admin/stores/{id}`
 - **Review discoveries** — `/admin/review` — override auto-rejected brands, accept or dismiss suggested store websites
-- **View scrape logs** — `/admin/logs`
+- **View scrape logs** — `/admin/logs` — brand stockist and store-site scrapes, including the ones running now
 - **Choose AI models** — `/admin/ai-models` — model and effort per AI task, and the list of models to choose from
 - **See AI usage** — `/admin/ai-usage` — tokens, web searches and estimated cost per task and model
 
@@ -128,7 +128,7 @@ npx wrangler dispatch-event scheduled --trigger "0 2 * * 1"
 **Manual — via curl (if you add an admin HTTP trigger):**
 There is no HTTP scrape endpoint by default. To add one, create a route at `/admin/scrape` that calls `runAllScrapers(context.cloudflare.env)` — the function is already exported from `worker/scraper.ts`.
 
-After a scrape runs, check results at `/admin/logs`.
+Check scrapes at `/admin/logs`. Each brand stockist scrape and store-site brand scrape writes its row as `running` when it starts and updates it with the outcome (`success`, `error` or `skipped`), counts and `finished_at` when it ends (`worker/scrape-log.ts`). A row still running after 15 minutes means the worker was stopped mid-scrape: it reads as "timed out", and the next scrape to start marks it `timeout`.
 
 ## Store data maintenance
 

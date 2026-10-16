@@ -11,6 +11,7 @@
 
 import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
+import { finishScrapeLog, startScrapeLog } from "./scrape-log";
 import { fetchWithRetry, slugify, stripTags } from "./scraper";
 
 export interface StoreForBrandScrape {
@@ -47,6 +48,7 @@ export async function scrapeStoreBrands(
   store: StoreForBrandScrape,
   env: AiEnv,
 ): Promise<StoreBrandScrapeResult> {
+  const logId = await startScrapeLog(env, { storeId: store.id });
   try {
     if (!store.website_url) throw new Error("Store has no website URL");
     const origin = new URL(store.website_url).origin;
@@ -63,7 +65,7 @@ export async function scrapeStoreBrands(
 
     await env.DB.prepare(`UPDATE stores SET brands_scraped_at = datetime('now') WHERE id = ?`)
       .bind(store.id).run();
-    await logStoreScrape(env, store.id, "success", cleaned.length, linked,
+    await finishScrapeLog(env, logId, "success", cleaned.length, linked,
       `${method}: ${cleaned.length} brands, ${linked} new links, ${newBrands} new pending brands, ${collabs} collabs parsed`);
 
     return { method, found: cleaned.length, linked, newBrands, collabs };
@@ -72,7 +74,7 @@ export async function scrapeStoreBrands(
     // Record the attempt so the batch moves on instead of retrying a broken site every run
     await env.DB.prepare(`UPDATE stores SET brands_scraped_at = datetime('now') WHERE id = ?`)
       .bind(store.id).run();
-    await logStoreScrape(env, store.id, "error", 0, 0, msg);
+    await finishScrapeLog(env, logId, "error", 0, 0, msg);
     throw err;
   }
 }
@@ -331,13 +333,4 @@ async function uniqueBrandSlug(env: Pick<Env, "DB">, base: string): Promise<stri
     const taken = await env.DB.prepare(`SELECT 1 FROM brands WHERE slug = ?`).bind(slug).first();
     if (!taken) return slug;
   }
-}
-
-async function logStoreScrape(
-  env: Pick<Env, "DB">, storeId: number, status: string, found: number, added: number, message: string,
-): Promise<void> {
-  await env.DB.prepare(`
-    INSERT INTO scrape_logs (store_id, status, stores_found, stores_added, message)
-    VALUES (?, ?, ?, ?, ?)
-  `).bind(storeId, status, found, added, message).run();
 }

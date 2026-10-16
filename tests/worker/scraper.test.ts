@@ -237,7 +237,7 @@ describe('scrapeBrand — error handling', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network error')));
 
     const brand = { id: 1, name: 'Fail Brand', slug: 'fail-brand', store_locator_url: 'https://fail.example.com', scrape_strategy: 'html_static' as const };
-    await expect(scrapeBrand(brand, env)).resolves.toBeUndefined();
+    await expect(scrapeBrand(brand, env)).resolves.toMatchObject({ status: 'error', message: expect.stringContaining('Network error') });
 
     const log = await db.prepare(`SELECT status, message FROM scrape_logs LIMIT 1`).first<{ status: string; message: string }>();
     expect(log?.status).toBe('error');

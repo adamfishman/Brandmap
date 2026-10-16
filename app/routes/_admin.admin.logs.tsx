@@ -11,12 +11,31 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return { logs: logs.results };
 }
 
+const BADGE: Record<string, string> = { success: "active", running: "running" };
+
+// ran_at and finished_at are UTC 'YYYY-MM-DD HH:MM:SS'
+const utc = (s: string) => new Date(`${s.replace(" ", "T")}Z`);
+
+function duration(from: string, to: string): string {
+  const seconds = Math.max(0, Math.round((utc(to).getTime() - utc(from).getTime()) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+const logName = (log: any) => log.brand_name ?? log.store_name ?? "—";
+
 export default function AdminLogsPage() {
   const { logs } = useLoaderData<typeof loader>();
+  const running = (logs as any[]).filter((log) => log.status === "running");
 
   return (
     <div>
       <h1 style={{ marginBottom: "1.5rem" }}>Scrape Logs</h1>
+
+      <p role="status" style={{ marginBottom: "1.5rem", color: running.length ? undefined : "var(--text-muted)" }}>
+        {running.length
+          ? <>Running now: {running.map((log) => `${logName(log)} (since ${utc(log.ran_at).toLocaleTimeString()})`).join(", ")}. Reload to update.</>
+          : "Nothing running now."}
+      </p>
 
       {logs.length === 0 ? (
         <p style={{ color: "var(--text-muted)" }}>No scrape logs yet. Logs appear after the weekly cron runs.</p>
@@ -31,7 +50,8 @@ export default function AdminLogsPage() {
                 <th>Added</th>
                 <th>Updated</th>
                 <th>Message</th>
-                <th>Ran At</th>
+                <th>Started</th>
+                <th>Took</th>
               </tr>
             </thead>
             <tbody>
@@ -43,8 +63,8 @@ export default function AdminLogsPage() {
                       ?? <em style={{ color: "var(--text-muted)" }}>—</em>}
                   </td>
                   <td>
-                    <span className={`status-badge status-badge--${log.status === "success" ? "active" : "inactive"}`}>
-                      {log.status}
+                    <span className={`status-badge status-badge--${BADGE[log.status] ?? "inactive"}`}>
+                      {log.status === "timeout" ? "timed out" : log.status}
                     </span>
                   </td>
                   <td className="mono">{log.stores_found}</td>
@@ -54,7 +74,10 @@ export default function AdminLogsPage() {
                     {log.message || "—"}
                   </td>
                   <td className="mono" style={{ fontSize: "0.75rem", whiteSpace: "nowrap" }}>
-                    {new Date(log.ran_at).toLocaleString()}
+                    {utc(log.ran_at).toLocaleString()}
+                  </td>
+                  <td className="mono" style={{ fontSize: "0.75rem", whiteSpace: "nowrap" }}>
+                    {log.finished_at ? duration(log.ran_at, log.finished_at) : "—"}
                   </td>
                 </tr>
               ))}

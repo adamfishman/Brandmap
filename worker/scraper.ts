@@ -7,6 +7,7 @@
  */
 
 import type { Env } from "./index";
+import { finishScrapeLog, startScrapeLog, type ScrapeStatus } from "./scrape-log";
 import { callAi } from "./ai";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
@@ -51,17 +52,27 @@ export async function runAllScrapers(env: Env): Promise<void> {
   }
 }
 
-export async function scrapeBrand(brand: Brand, env: Env): Promise<void> {
+export interface BrandScrapeResult {
+  status: ScrapeStatus;
+  stores_found: number;
+  stores_added: number;
+  message: string;
+}
+
+// Logs the scrape as running while it works, then with its outcome, which it also returns
+export async function scrapeBrand(brand: Brand, env: Env): Promise<BrandScrapeResult> {
   const startTime = Date.now();
   let storesFound = 0;
   let storesAdded = 0;
   const unresolved = new Set<string>();
+  const logId = await startScrapeLog(env, { brandId: brand.id });
+  const finish = async (status: ScrapeStatus, message: string): Promise<BrandScrapeResult> => {
+    await finishScrapeLog(env, logId, status, storesFound, storesAdded, message);
+    return { status, stores_found: storesFound, stores_added: storesAdded, message };
+  };
 
   try {
-    if (!brand.store_locator_url) {
-      await logScrape(env, brand.id, "skipped", 0, 0, "No store locator URL");
-      return;
-    }
+    if (!brand.store_locator_url) return await finish("skipped", "No store locator URL");
 
     let stores: ScrapedStore[] = [];
 
@@ -88,12 +99,9 @@ export async function scrapeBrand(brand: Brand, env: Env): Promise<void> {
     const unresolvedNote = unresolved.size
       ? `; unrecognized ${[...unresolved].slice(0, 10).join(", ")}${unresolved.size > 10 ? ", …" : ""}`
       : "";
-    await logScrape(env, brand.id, "success", storesFound, storesAdded,
-      `Completed in ${Date.now() - startTime}ms${unresolvedNote}`);
-
+    return await finish("success", `Completed in ${Date.now() - startTime}ms${unresolvedNote}`);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await logScrape(env, brand.id, "error", storesFound, storesAdded, msg);
+    return finish("error", err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -349,16 +357,6 @@ async function findExistingStore(
 // ─────────────────────────────────────────────────────────────
 // HELPERS
 // ─────────────────────────────────────────────────────────────
-async function logScrape(
-  env: Env, brandId: number, status: string,
-  found: number, added: number, message: string
-): Promise<void> {
-  await env.DB.prepare(`
-    INSERT INTO scrape_logs (brand_id, status, stores_found, stores_added, message)
-    VALUES (?, ?, ?, ?, ?)
-  `).bind(brandId, status, found, added, message).run();
-}
-
 export function slugify(str: string): string {
   return str
     .toLowerCase()

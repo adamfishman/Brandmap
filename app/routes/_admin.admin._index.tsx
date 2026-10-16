@@ -5,6 +5,7 @@ import { requireAdmin } from "~/lib/auth.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { getScrapableBrands } from "../../worker/scraper";
 import { countPending, type BatchResult, type MaintenanceTask } from "../../worker/maintenance";
+import { scrapeLogStatusSql } from "../../worker/scrape-log";
 import { getEnv } from "~/load-context";
 
 // Matches the gap runAllScrapers leaves between brands
@@ -17,10 +18,12 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const db = getEnv(context).DB;
 
   const env = { DB: db };
-  const [brandsRow, storesRow, logsRow, scrapable, mapped, review, geocode, websites, storeBrands, enrich] = await Promise.all([
+  const [brandsRow, storesRow, logsRow, runningRow, scrapable, mapped, review, geocode, websites, storeBrands, enrich] = await Promise.all([
     db.prepare(`SELECT COUNT(*) as count FROM brands WHERE active = 1`).first<{ count: number }>(),
     db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1`).first<{ count: number }>(),
-    db.prepare(`SELECT ran_at, status FROM scrape_logs ORDER BY ran_at DESC LIMIT 1`).first<{ ran_at: string; status: string }>(),
+    db.prepare(`SELECT ran_at, ${scrapeLogStatusSql("l")} AS status FROM scrape_logs l ORDER BY ran_at DESC, id DESC LIMIT 1`)
+      .first<{ ran_at: string; status: string }>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM scrape_logs l WHERE ${scrapeLogStatusSql("l")} = 'running'`).first<{ n: number }>(),
     getScrapableBrands(env),
     db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1 AND lat IS NOT NULL AND lng IS NOT NULL`).first<{ count: number }>(),
     db.prepare(
@@ -38,6 +41,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     mappedCount: mapped?.count ?? 0,
     reviewCount: review?.websites ?? 0,
     lastScrape: logsRow ?? null,
+    runningScrapes: runningRow?.n ?? 0,
     scrapableBrands: scrapable.map((b) => ({ id: b.id, name: b.name })),
     pending: { geocode, websites, store_brands: storeBrands, enrich_brands: enrich } as Record<MaintenanceTask, number>,
   };
@@ -51,7 +55,7 @@ const MAINTENANCE: { task: MaintenanceTask; label: string; help: string }[] = [
 ];
 
 export default function AdminDashboard() {
-  const { brandCount, storeCount, mappedCount, reviewCount, lastScrape, scrapableBrands, pending } = useLoaderData<typeof loader>();
+  const { brandCount, storeCount, mappedCount, reviewCount, lastScrape, runningScrapes, scrapableBrands, pending } = useLoaderData<typeof loader>();
   const [rows, setRows] = useState<ScrapeRow[]>([]);
   const [isScraping, setIsScraping] = useState(false);
 
@@ -109,9 +113,11 @@ export default function AdminDashboard() {
         </div>
         <div className="admin-stat">
           <div className="admin-stat__value" style={{ fontSize: "1rem" }}>
-            {lastScrape
-              ? new Date(lastScrape.ran_at).toLocaleDateString()
-              : "Never"}
+            {runningScrapes > 0
+              ? `${runningScrapes} running now`
+              : lastScrape
+                ? new Date(`${lastScrape.ran_at.replace(" ", "T")}Z`).toLocaleDateString()
+                : "Never"}
           </div>
           <div className="admin-stat__label">Last Scrape</div>
           <Link to="/admin/logs" className="admin-stat__link">View logs →</Link>

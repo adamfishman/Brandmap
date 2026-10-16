@@ -4,6 +4,7 @@ import type {
 import { parseTags } from "./types";
 import { findRegionsByName, withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
+import { scrapeLogStatusSql } from "../../worker/scrape-log";
 
 function getDB(context: AppContext) {
   return getEnv(context).DB;
@@ -548,14 +549,17 @@ export async function getAllStoresWithBrands(context: AppContext): Promise<Store
 
 // ── Scrape logs ──────────────────────────────────────────────
 
+// status is 'running' for a scrape still underway, and 'timeout' for one left running
+// past SCRAPE_TIMEOUT_MINUTES (worker/scrape-log.ts)
 export async function getRecentScrapeLogs(context: AppContext, limit = 50) {
   const db = getDB(context);
   return db.prepare(`
-    SELECT sl.*, b.name as brand_name, s.name as store_name
+    SELECT sl.id, sl.brand_id, sl.store_id, ${scrapeLogStatusSql("sl")} AS status, sl.stores_found, sl.stores_added,
+      sl.stores_updated, sl.message, sl.ran_at, sl.finished_at, b.name as brand_name, s.name as store_name
     FROM scrape_logs sl
     LEFT JOIN brands b ON b.id = sl.brand_id
     LEFT JOIN stores s ON s.id = sl.store_id
-    ORDER BY sl.ran_at DESC
+    ORDER BY sl.ran_at DESC, sl.id DESC
     LIMIT ?
   `).bind(limit).all();
 }
