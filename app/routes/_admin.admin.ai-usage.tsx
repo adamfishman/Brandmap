@@ -30,22 +30,27 @@ function usd(n: number | null): string {
   return `$${n.toFixed(n < 1 ? 4 : 2)}`;
 }
 
+function neurons(n: number): string {
+  return Math.round(n).toLocaleString();
+}
+
 function percent(n: number | null): string {
   return n === null ? "—" : `${(n * 100).toFixed(1)}%`;
 }
 
 export default function AdminAiUsagePage() {
   const { range, report, presets, modelLabels } = useLoaderData<typeof loader>();
-  const { totals } = report;
+  const { totals, workersAiToday } = report;
   const modelLabel = (id: string) => modelLabels[id] ?? id;
 
   return (
     <div>
       <h1 style={{ marginBottom: "0.5rem" }}>AI Usage</h1>
       <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", marginBottom: "1.5rem" }}>
-        Tokens, web searches and estimated cost of every Claude call, by task and model. Costs use the prices on
-        the AI Models page when each call was made, plus $10 per 1,000 web searches; they're estimates, not the
-        Anthropic invoice. Times are UTC.{" "}
+        Tokens, web searches and estimated cost of every AI call, by task and model. Costs use the prices on
+        the AI Models page when each call was made, plus each search's price ($10 per 1,000 for Claude; the Web
+        Search API provider's price for Workers AI); they're estimates, not an invoice. Workers AI calls also
+        show neurons, the unit of its free daily allowance. Times are UTC.{" "}
         <Link to="/admin/ai-models" className="admin-link">Change models →</Link>
       </p>
 
@@ -76,6 +81,7 @@ export default function AdminAiUsagePage() {
           ["Web searches", totals.webSearches.toLocaleString()],
           ["Cache hit rate", percent(totals.cacheHitRate)],
           ["Estimated cost", usd(totals.costUsd)],
+          ["Workers AI neurons", neurons(totals.neurons)],
         ].map(([label, value]) => (
           <div className="admin-stat" key={label}>
             <div className="admin-stat__value" style={{ fontSize: "1.75rem" }}>{value}</div>
@@ -83,6 +89,11 @@ export default function AdminAiUsagePage() {
           </div>
         ))}
       </div>
+
+      <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", marginTop: "-1.5rem", marginBottom: "2rem" }}>
+        Workers AI today: {neurons(workersAiToday.neurons)} of {workersAiToday.limit.toLocaleString()} neurons
+        (calls stop at the limit until 00:00 UTC; 10,000 a day are free).
+      </p>
 
       {totals.unpricedCalls > 0 && (
         <p style={{ color: "var(--danger)", fontSize: "0.85rem", marginBottom: "1.5rem" }}>
@@ -106,7 +117,7 @@ export default function AdminAiUsagePage() {
               <thead>
                 <tr>
                   <th>Time</th><th>Task</th><th>Model</th><th>For</th>
-                  <th>Input</th><th>Output</th><th>Cache read</th><th>Searches</th><th>Cost</th>
+                  <th>Input</th><th>Output</th><th>Cache read</th><th>Searches</th><th>Cost</th><th>Neurons</th>
                 </tr>
               </thead>
               <tbody>
@@ -128,6 +139,7 @@ export default function AdminAiUsagePage() {
                     <td className="mono">{tokens(e.cache_read_input_tokens)}</td>
                     <td className="mono">{e.web_search_requests}</td>
                     <td className="mono">{usd(e.cost_usd)}</td>
+                    <td className="mono">{e.neurons === null ? "—" : neurons(e.neurons)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -149,7 +161,7 @@ function UsageTable({ rows, modelLabel, period = false }: {
           <tr>
             {period && <th>Period</th>}
             <th>Task</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th>
-            <th>Cache hit</th><th>Searches</th><th>Est. cost</th>
+            <th>Cache hit</th><th>Searches</th><th>Est. cost</th><th>Neurons</th>
           </tr>
         </thead>
         <tbody>
@@ -166,6 +178,7 @@ function UsageTable({ rows, modelLabel, period = false }: {
                 <td className="mono">{percent(billedInput ? r.cache_read_input_tokens / billedInput : null)}</td>
                 <td className="mono">{r.web_search_requests.toLocaleString()}</td>
                 <td className="mono">{usd(r.cost_usd)}</td>
+                <td className="mono">{r.neurons ? neurons(r.neurons) : "—"}</td>
               </tr>
             );
           })}

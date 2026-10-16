@@ -14,6 +14,7 @@ Brandmap aggregates retailer locations for curated brands (Yuketen, orSlow, Gitm
 - **Vite** — build tool
 - **Leaflet / react-leaflet** — maps
 - **Claude API** — store locator extraction, store-site brand lists, website search and brand enrichment (model per task, set in admin; Claude Haiku 5.5 by default)
+- **Cloudflare Workers AI** — optional second provider for the same tasks, picked per task in admin; no task uses it by default
 
 ## Project structure
 
@@ -41,6 +42,8 @@ npm run dev       # Vite dev server at http://localhost:5173
 ```
 
 The dev server runs the worker in Cloudflare's local runtime (`@cloudflare/vite-plugin`), with a local SQLite-backed D1.
+
+Workers AI only runs remotely, so dev leaves it off and needs no Cloudflare login. Tasks set to a Workers AI model fail in dev unless you start it with `REMOTE_BINDINGS=1 npm run dev` while logged in to Wrangler; those calls run on, and bill, your Cloudflare account.
 
 ## Database setup
 
@@ -142,13 +145,16 @@ Auto-rejected brands are listed on `/admin/review` with their reason; "Publish a
 
 ## AI models and usage
 
-Every Claude call goes through `callClaude` in `worker/claude.ts`, which takes an AI task rather than a model. The tasks are fixed in code (`AI_TASKS` in `worker/ai-models.ts`): `websites`, `store_brands`, `enrich_brands` and `brand_stockists`.
+Every AI call goes through `callAi` in `worker/ai.ts`, which takes an AI task rather than a model. The tasks are fixed in code (`AI_TASKS` in `worker/ai-models.ts`): `websites`, `store_brands`, `enrich_brands` and `brand_stockists`. `callAi` sends the task to its model's provider: Claude (`worker/claude.ts`) or Cloudflare Workers AI (`worker/workers-ai.ts`).
 
 - **Picking a model**: `/admin/ai-models` sets the model and effort for each task. The effort list only offers levels the chosen model takes, and a model without effort levels gets no effort setting. The setting is read on every call, so a change applies to the next call without a deploy. A task with no setting, or set to a model that has since been deactivated, runs on the default (Claude Haiku 5.5 at low effort). If the settings lookup fails, the call uses the default rather than failing.
 - **New models**: when Anthropic releases a model, add it on the same page. The model list comes from Anthropic's Models API (`GET /v1/models`, with the worker's `ANTHROPIC_API_KEY`), so the ID can't be mistyped, and the server checks the ID against the API again before saving. The API also supplies the label and the effort levels the model takes; saving an edit refreshes those effort levels. Prices aren't in the API, so enter them from anthropic.com/pricing, and pick the web search tool version (`web_search_20260209` for current Sonnet and Opus models, `web_search_20250305` for Haiku). No migration or deploy is needed. Models live in the `ai_models` table, which migration `0002` seeds with Haiku, Sonnet and Opus 5.5. If the Models API can't be reached, the page still works but adding a model waits until it can.
+- **Workers AI**: a second provider, added by migration `0003` with two Free-plan models (Gemma 4 26B and GLM 4.7 Flash). No task moves to it until someone switches it on the page. Other Workers AI models can be added from Cloudflare's model catalog, read through the `AI` binding; enter prices from the Workers AI pricing page. These models take no effort setting.
+  - *Searching tasks*: Claude searches on its own; Workers AI models get a `web_search` function instead. The worker runs each search on Cloudflare's Web Search API (`env.AI.websearch`) and hands back the top 5 results with trimmed descriptions, up to the task's search limit. Searches go through the AI Gateway named by `AI_GATEWAY_ID` (default `default`) and are billed to AI Gateway credits, so load credits on it before switching a searching task. The model's "web search" setting picks the search provider (`ceramic` $0.25, `linkup` $5, `exa` $7 per 1,000). Pick a model that supports function calling for these tasks.
+  - *Daily allowance*: the Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC). Each Workers AI call records its neurons, and calls stop for the day once today's total reaches `WORKERS_AI_DAILY_NEURONS` (9,500 in `wrangler.toml`). A stopped item fails and is retried on a later batch.
 - **Cut-off answers**: a response that stops at `max_tokens` throws instead of returning a partial answer, so the daily batch logs it and retries the item later rather than saving it as "nothing found". If one task keeps hitting this, lower its effort or pick a lighter model.
 - **Audit**: task and model changes are logged with the admin's Access email in `ai_setting_changes` and listed on the page.
-- **Usage**: every call saves its usage block (input, output, cache write and cache read tokens, web searches) to `ai_usage_events`, with the brand or store it was for. The cost is estimated when the call is recorded, from the model's prices at that time plus $10 per 1,000 web searches, so editing a price later doesn't change past costs. Refusals are billed, so they're recorded too. A failed insert is logged and never fails the call. `/admin/ai-usage` shows the totals by task and model, by day (by month for ranges over 92 days), and the latest calls.
+- **Usage**: every call saves its usage block (input, output, cache write and cache read tokens, web searches) to `ai_usage_events`, with the brand or store it was for. A Workers AI call's tokens are summed over its search rounds, and it also records neurons. The cost is estimated when the call is recorded, from the model's prices at that time plus each search's price ($10 per 1,000 for Claude), so editing a price later doesn't change past costs. Refusals are billed, so they're recorded too. A failed insert is logged and never fails the call. `/admin/ai-usage` shows the totals by task and model, by day (by month for ranges over 92 days), and the latest calls, plus today's Workers AI neurons against the daily limit.
 
 ## Data model
 

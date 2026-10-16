@@ -54,6 +54,10 @@ function isAdminPath(url: string): boolean {
 export interface Env {
   DB: D1Database;
   ANTHROPIC_API_KEY: string;
+  // Workers AI, for tasks set to a Workers AI model (worker/workers-ai.ts)
+  AI: Ai;
+  AI_GATEWAY_ID?: string;             // gateway for Workers AI web searches; "default" if unset
+  WORKERS_AI_DAILY_NEURONS?: string;  // stop Workers AI calls once today's neurons reach this
   ENVIRONMENT: string;
   CF_ACCESS_TEAM_DOMAIN: string;
   CF_ACCESS_AUD: string;

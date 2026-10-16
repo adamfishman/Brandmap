@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { makeContext, routeArgs } from '../mocks/context';
+import { contextWithEnv, makeContext, routeArgs } from '../mocks/context';
 import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
 import { usageRange } from '~/lib/ai.server';
 
@@ -16,6 +16,31 @@ function setup() {
   const db = makeD1(MIGRATIONS);
   return { db, ctx: makeContext(db, 'test', ACCESS_ENV) };
 }
+
+// Workers AI catalog entries, as the AI binding's models() returns them
+const catalogModel = (name: string, functionCalling = true) => ({
+  id: `uuid-${name}`, source: 1, name, description: `${name} model`, task: { id: 't', name: 'Text Generation', description: '' }, tags: [],
+  properties: functionCalling ? [{ property_id: 'function_calling', value: 'true' }] : [],
+});
+const QWEN = catalogModel('@cf/qwen/qwen3-30b-a3b-fp8');
+const LLAMA = catalogModel('@cf/meta/llama-3.1-8b-instruct-fp8', false);
+const GEMMA = catalogModel('@cf/google/gemma-4-26b-a4b-it');
+
+// A context whose env has an AI binding serving the given catalog; `down` makes models() throw
+function setupWithAi(catalog: object[], { down = false } = {}) {
+  const db = makeD1(MIGRATIONS);
+  const models = vi.fn(async (params?: { search?: string }) => {
+    if (down) throw new Error('catalog unavailable');
+    return params?.search ? catalog.filter((m: any) => m.name.includes(params.search!)) : catalog;
+  });
+  const ctx = contextWithEnv({ DB: db, ENVIRONMENT: 'test', ANTHROPIC_API_KEY: 'test', ...ACCESS_ENV, AI: { models } });
+  return { db, ctx, models };
+}
+
+const WORKERS_AI_FORM = {
+  provider: 'workers_ai', id: '@cf/qwen/qwen3-30b-a3b-fp8', label: 'Qwen 3 30B (Workers AI)', input_price: '0.051',
+  output_price: '0.335', cache_read_price: '0', web_search_tool: 'ceramic', active: 'on',
+};
 
 async function adminRequest(url: string, form?: Record<string, string>) {
   const headers = { 'CF-Access-Jwt-Assertion': await signAccessJwt({ email: 'admin@example.com' }) };
@@ -80,17 +105,36 @@ describe('/admin/ai-models', () => {
       ['enrich_brands', 'claude-haiku-5-5', 'low', null],
       ['brand_stockists', 'claude-haiku-5-5', 'low', null],
     ]);
-    expect(data.models.map((m: any) => m.id)).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5']);
-    expect(data.available).toEqual([{ id: 'claude-haiku-6', display_name: 'Claude Haiku 6', efforts: ['low', 'medium', 'high'] }]);
-    expect(data.apiError).toBeNull();
+    expect(data.models.map((m: any) => m.id)).toEqual([
+      'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', '@cf/zai-org/glm-4.7-flash', '@cf/google/gemma-4-26b-a4b-it',
+    ]);
+    expect(data.available.anthropic).toEqual({
+      list: [{ id: 'claude-haiku-6', display_name: 'Claude Haiku 6', efforts: ['low', 'medium', 'high'] }], error: null,
+    });
+    // No AI binding in this env: the Workers AI picker is empty but the page loads
+    expect(data.available.workers_ai.list).toEqual([]);
+    expect(data.available.workers_ai.error).toContain('binding');
+  });
+
+  it('lists Workers AI catalog models not yet added, with function calling', async () => {
+    const { ctx } = setupWithAi([QWEN, LLAMA, GEMMA]);
+    stubModelsApi([]);
+    const data = await load(ctx);
+    expect(data.available.workers_ai).toEqual({
+      list: [
+        { id: '@cf/meta/llama-3.1-8b-instruct-fp8', description: '@cf/meta/llama-3.1-8b-instruct-fp8 model', functionCalling: false },
+        { id: '@cf/qwen/qwen3-30b-a3b-fp8', description: '@cf/qwen/qwen3-30b-a3b-fp8 model', functionCalling: true },
+      ],
+      error: null,
+    });
   });
 
   it('still loads when the Models API is down', async () => {
     const { ctx } = setup();
     stubModelsApi([], { down: true });
     const data = await load(ctx);
-    expect(data.available).toEqual([]);
-    expect(data.apiError).toContain('500');
+    expect(data.available.anthropic.list).toEqual([]);
+    expect(data.available.anthropic.error).toContain('500');
     expect(data.tasks).toHaveLength(4);
   });
 
@@ -142,7 +186,52 @@ describe('/admin/ai-models', () => {
 
     stubModelsApi([HAIKU_6], { down: true });
     expect((await post(ctx, { _action: 'add_model', ...MODEL_FORM })).error).toContain("Couldn't reach");
-    expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_models`).first('n')).toBe(3);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_models`).first('n')).toBe(5);
+  });
+
+  it('adds a Workers AI model from the catalog, with no effort or cache write price', async () => {
+    const { db, ctx } = setupWithAi([QWEN]);
+    expect((await post(ctx, { _action: 'add_model', ...WORKERS_AI_FORM, cache_write_price: '9' })).saved).toBe('@cf/qwen/qwen3-30b-a3b-fp8');
+    expect(await db.prepare(`SELECT * FROM ai_models WHERE id = '@cf/qwen/qwen3-30b-a3b-fp8'`).first()).toMatchObject({
+      provider: 'workers_ai', input_price: 0.051, cache_write_price: 0, web_search_tool: 'ceramic', efforts: '[]', active: 1,
+    });
+    expect(await db.prepare(`SELECT change FROM ai_setting_changes ORDER BY id DESC`).first('change')).toContain('Workers AI, $0.051 in');
+  });
+
+  it('refuses a Workers AI model the catalog lacks, a Claude search tool, or a down catalog', async () => {
+    const { db, ctx } = setupWithAi([QWEN]);
+    expect((await post(ctx, { _action: 'add_model', ...WORKERS_AI_FORM, id: '@cf/made/up-1' })).error).toContain("doesn't offer");
+    expect((await post(ctx, { _action: 'add_model', ...WORKERS_AI_FORM, web_search_tool: 'web_search_20250305' })).error)
+      .toContain('search provider');
+    expect((await post(ctx, { _action: 'add_model', ...WORKERS_AI_FORM, id: 'claude-haiku-6' })).error).toContain('Pick a model');
+
+    const down = setupWithAi([QWEN], { down: true });
+    expect((await post(down.ctx, { _action: 'add_model', ...WORKERS_AI_FORM })).error).toContain('catalog');
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_models`).first('n')).toBe(5);
+  });
+
+  it('edits a Workers AI model without asking Anthropic, and keeps its provider', async () => {
+    const { db, ctx } = setupWithAi([]);
+    const fetchMock = vi.fn(globalThis.fetch);
+    vi.stubGlobal('fetch', fetchMock);
+    const gemma = { ...WORKERS_AI_FORM, id: '@cf/google/gemma-4-26b-a4b-it', label: 'Gemma 4 26B (Workers AI)', input_price: '0.1', output_price: '0.3' };
+
+    await post(ctx, { _action: 'update_model', ...gemma, web_search_tool: 'linkup' });
+    expect(await db.prepare(`SELECT web_search_tool, efforts FROM ai_models WHERE id = ?`).bind(gemma.id).first())
+      .toEqual({ web_search_tool: 'linkup', efforts: '[]' });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('api.anthropic.com'))).toBe(false);
+
+    // A Claude form can't retarget a Workers AI model
+    expect((await post(ctx, { _action: 'update_model', ...MODEL_FORM, id: gemma.id, label: 'Gemma' })).error).toBeTruthy();
+    expect(await db.prepare(`SELECT provider FROM ai_models WHERE id = ?`).bind(gemma.id).first('provider')).toBe('workers_ai');
+  });
+
+  it('switches a task to a Workers AI model, with no effort', async () => {
+    const { db, ctx } = setup();
+    const res = await post(ctx, { _action: 'save_task', task: 'store_brands', model: '@cf/google/gemma-4-26b-a4b-it', effort: '' });
+    expect(res.notice).toBe('Read store sites for brands now uses Gemma 4 26B (Workers AI).');
+    expect(await db.prepare(`SELECT model, effort FROM ai_task_settings`).first())
+      .toEqual({ model: '@cf/google/gemma-4-26b-a4b-it', effort: null });
   });
 
   it('saves a task with no effort for a model that takes none', async () => {
@@ -215,6 +304,27 @@ describe('/admin/ai-usage', () => {
     ]);
     expect(data.report.recent.at(-1)).toMatchObject({ brand_id: 3, brand_name: 'orSlow' });
     expect(data.modelLabels['claude-sonnet-5-5']).toBe('Claude Sonnet 5.5');
+  });
+});
+
+describe('/admin/ai-usage Workers AI neurons', () => {
+  it('totals neurons in the range and shows today against the daily limit', async () => {
+    const { db, ctx } = setup();
+    const insert = (neurons: number | null, created: string) => db.prepare(`
+      INSERT INTO ai_usage_events (task, model, cost_usd, neurons, created_at) VALUES ('store_brands', ?, 0.001, ?, ${created})`)
+      .bind(neurons === null ? 'claude-haiku-5-5' : '@cf/google/gemma-4-26b-a4b-it', neurons).run();
+    await insert(120.4, "datetime('now')");
+    await insert(80, "datetime('now', '-1 day')");
+    await insert(null, "datetime('now')");
+
+    const { loader } = await import('~/routes/_admin.admin.ai-usage');
+    const req = await adminRequest('http://localhost/admin/ai-usage?range=7d');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    expect(data.report.totals.neurons).toBeCloseTo(200.4);
+    expect(data.report.workersAiToday.neurons).toBeCloseTo(120.4);
+    expect(data.report.workersAiToday.limit).toBe(9500);
+    expect(data.report.byTaskModel.find((r: any) => r.model === 'claude-haiku-5-5').neurons).toBe(0);
   });
 });
 

@@ -5,7 +5,7 @@
  */
 
 import type { Env } from "./index";
-import { callClaude } from "./claude";
+import { callAi, type AiEnv } from "./ai";
 import { safeHttpUrl } from "../app/lib/url";
 
 export interface StoreForWebsiteSearch {
@@ -26,7 +26,7 @@ const NOT_A_STORE_SITE = [
 
 export async function findStoreWebsite(
   store: StoreForWebsiteSearch,
-  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
+  env: AiEnv,
 ): Promise<string | null> {
   const location = [store.address, store.city, store.state_region, store.country].filter(Boolean).join(", ");
   const prompt = `Find the official website of this independent retail store:
@@ -39,7 +39,7 @@ Search the web, then reply with ONLY a JSON object and nothing else:
 Use the store's own website — not Instagram, Facebook, Google Maps, Yelp, a brand's stockist page, or a different store with a similar name. If you can't find one, reply {"url": null, "confidence": "low"}.`;
 
   // A refusal throws and the batch logs it and moves on
-  const answer = await callClaude(env, "websites", {
+  const answer = await callAi(env, "websites", {
     max_tokens: 4096,
     webSearchMaxUses: 3,
     messages: [{ role: "user", content: prompt }],

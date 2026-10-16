@@ -1,5 +1,6 @@
 import {
-  AI_TASKS, DEFAULT_EFFORT, DEFAULT_MODEL, WEB_SEARCH_TOOLS, resolveEffort, type AiModel, type AiTask, type Effort,
+  AI_PROVIDERS, AI_TASKS, DEFAULT_EFFORT, DEFAULT_MODEL, dailyNeuronLimit, isAiProvider, neuronsUsedToday, resolveEffort,
+  webSearchOptions, type AiModel, type AiTask, type Effort,
 } from "../../worker/ai-models";
 import { type AppContext, getEnv } from "../load-context";
 
@@ -11,7 +12,7 @@ function getDB(context: AppContext) {
 
 export async function getAiModels(context: AppContext): Promise<AiModel[]> {
   const { results } = await getDB(context).prepare(
-    `SELECT * FROM ai_models ORDER BY active DESC, input_price, label`
+    `SELECT * FROM ai_models ORDER BY active DESC, provider, input_price, label`
   ).all<AiModel>();
   return results;
 }
@@ -72,9 +73,9 @@ export async function insertAiModel(context: AppContext, m: AiModelInput, by: st
   if (await db.prepare(`SELECT 1 FROM ai_models WHERE id = ?`).bind(m.id).first()) return false;
   await db.batch([
     db.prepare(`
-      INSERT INTO ai_models (id, label, input_price, output_price, cache_write_price, cache_read_price, web_search_tool, efforts, active)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(m.id, m.label, m.input_price, m.output_price, m.cache_write_price, m.cache_read_price, m.web_search_tool, m.efforts, m.active ? 1 : 0),
+      INSERT INTO ai_models (id, label, provider, input_price, output_price, cache_write_price, cache_read_price, web_search_tool, efforts, active)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(m.id, m.label, m.provider, m.input_price, m.output_price, m.cache_write_price, m.cache_read_price, m.web_search_tool, m.efforts, m.active ? 1 : 0),
     logChangeStatement(context, `Added ${m.label} (${m.id}): ${priceSummary(m)}`, by),
   ]);
   return true;
@@ -84,6 +85,7 @@ export async function updateAiModel(context: AppContext, m: AiModelInput, by: st
   const db = getDB(context);
   const before = await db.prepare(`SELECT * FROM ai_models WHERE id = ?`).bind(m.id).first<AiModel>();
   if (!before) return false;
+  if (before.provider !== m.provider) throw new Error(`${m.id} is a ${before.provider} model`);
   const diff = modelDiff(before, m);
   if (!diff) return true;
   await db.batch([
@@ -101,20 +103,26 @@ export async function getAiModel(context: AppContext, id: string): Promise<AiMod
   return getDB(context).prepare(`SELECT * FROM ai_models WHERE id = ?`).bind(id).first<AiModel>();
 }
 
-// Checked against the Models API in the action; this only rules out junk
-const MODEL_ID = /^[a-z0-9][a-z0-9.-]{1,62}$/;
+// Checked against the provider's model list in the action; this only rules out junk
+const MODEL_ID = {
+  anthropic: /^[a-z0-9][a-z0-9.-]{1,62}$/,
+  workers_ai: /^@(cf|hf)\/[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]{0,80}$/i,
+};
 
 export function parseModelForm(form: FormData): { model: AiModelForm } | { error: string } {
   const text = (name: string) => String(form.get(name) ?? "").trim();
+  const provider = text("provider") || "anthropic";
+  if (!isAiProvider(provider)) return { error: "Pick a provider." };
   const id = text("id");
   const label = text("label");
-  if (!MODEL_ID.test(id)) return { error: "Pick a model from the list." };
+  if (!MODEL_ID[provider].test(id)) return { error: "Pick a model from the list." };
   if (!label) return { error: "Give the model a label." };
   if (label.length > 60) return { error: "Keep the label under 60 characters." };
 
   const prices: Record<string, number> = {};
   for (const [name, title] of [["input_price", "Input"], ["output_price", "Output"], ["cache_write_price", "Cache write"], ["cache_read_price", "Cache read"]]) {
-    const raw = text(name);
+    // Workers AI has no cache write price
+    const raw = provider === "workers_ai" && name === "cache_write_price" ? "0" : text(name);
     const value = Number(raw);
     if (raw === "" || !Number.isFinite(value) || value < 0 || value > 1000) {
       return { error: `${title} price must be a number of dollars per million tokens.` };
@@ -123,11 +131,13 @@ export function parseModelForm(form: FormData): { model: AiModelForm } | { error
   }
 
   const webSearchTool = text("web_search_tool");
-  if (!(WEB_SEARCH_TOOLS as readonly string[]).includes(webSearchTool)) return { error: "Pick a web search tool version." };
+  if (!webSearchOptions(provider).includes(webSearchTool)) {
+    return { error: provider === "workers_ai" ? "Pick a web search provider." : "Pick a web search tool version." };
+  }
 
   return {
     model: {
-      id, label,
+      id, label, provider,
       input_price: prices.input_price, output_price: prices.output_price,
       cache_write_price: prices.cache_write_price, cache_read_price: prices.cache_read_price,
       web_search_tool: webSearchTool, active: form.get("active") === "on",
@@ -140,7 +150,8 @@ function logChangeStatement(context: AppContext, change: string, by: string | nu
 }
 
 function priceSummary(m: Omit<AiModel, "id" | "label" | "active">): string {
-  return `$${m.input_price} in / $${m.output_price} out / $${m.cache_write_price} cache write / $${m.cache_read_price} cache read per MTok, ${m.web_search_tool}, effort ${effortSummary(m.efforts)}`;
+  const provider = isAiProvider(m.provider) ? AI_PROVIDERS[m.provider].label : m.provider;
+  return `${provider}, $${m.input_price} in / $${m.output_price} out / $${m.cache_write_price} cache write / $${m.cache_read_price} cache read per MTok, ${m.web_search_tool}, effort ${effortSummary(m.efforts)}`;
 }
 
 function effortSummary(efforts: string): string {
@@ -224,6 +235,7 @@ export interface UsageRow {
   cache_read_input_tokens: number;
   web_search_requests: number;
   cost_usd: number;
+  neurons: number;
   unpriced_calls: number;
 }
 
@@ -231,14 +243,15 @@ const SUMS = `COUNT(*) AS calls,
   SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
   SUM(cache_creation_input_tokens) AS cache_creation_input_tokens, SUM(cache_read_input_tokens) AS cache_read_input_tokens,
   SUM(web_search_requests) AS web_search_requests,
-  COALESCE(SUM(cost_usd), 0) AS cost_usd, SUM(cost_usd IS NULL) AS unpriced_calls`;
+  COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(neurons), 0) AS neurons, SUM(cost_usd IS NULL) AS unpriced_calls`;
 // created_at is 'YYYY-MM-DD HH:MM:SS' UTC
 const IN_RANGE = `created_at >= ? AND created_at < date(?, '+1 day')`;
 
 export async function getUsageReport(context: AppContext, range: UsageRange) {
   const db = getDB(context);
   const periodLength = range.interval === "day" ? 10 : 7;
-  const [byTaskModel, byPeriod, recent] = await Promise.all([
+  const env = getEnv(context);
+  const [byTaskModel, byPeriod, recent, neuronsToday] = await Promise.all([
     db.prepare(`SELECT task, model, ${SUMS} FROM ai_usage_events WHERE ${IN_RANGE} GROUP BY task, model ORDER BY task, model`)
       .bind(range.from, range.to).all<UsageRow>(),
     db.prepare(`
@@ -254,6 +267,7 @@ export async function getUsageReport(context: AppContext, range: UsageRange) {
       WHERE e.created_at >= ? AND e.created_at < date(?, '+1 day')
       ORDER BY e.created_at DESC, e.id DESC LIMIT ?
     `).bind(range.from, range.to, RECENT_LIMIT).all<UsageEvent>(),
+    neuronsUsedToday(env),
   ]);
 
   const rows = byTaskModel.results;
@@ -267,8 +281,11 @@ export async function getUsageReport(context: AppContext, range: UsageRange) {
       cacheHitRate: billedInput ? sum("cache_read_input_tokens") / billedInput : null,
       webSearches: sum("web_search_requests"),
       costUsd: sum("cost_usd"),
+      neurons: sum("neurons"),
       unpricedCalls: sum("unpriced_calls"),
     },
+    // Workers AI's free allowance resets at 00:00 UTC
+    workersAiToday: { neurons: neuronsToday, limit: dailyNeuronLimit(env) },
     byTaskModel: rows,
     byPeriod: byPeriod.results,
     recent: recent.results,
@@ -286,6 +303,7 @@ export interface UsageEvent {
   cache_read_input_tokens: number;
   web_search_requests: number;
   cost_usd: number | null;
+  neurons: number | null;
   brand_id: number | null;
   store_id: number | null;
   brand_name: string | null;
