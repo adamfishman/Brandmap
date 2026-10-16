@@ -3,6 +3,10 @@ import { NavLink, Outlet, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { isAdmin } from "~/lib/auth.server";
 import AdminBar from "~/components/AdminBar";
+import { skipRevalidateOnFilterChange } from "~/lib/filters";
+
+// Admin status can't change from a query-string tweak (e.g. list filters)
+export const shouldRevalidate = skipRevalidateOnFilterChange;
 
 export async function loader({ request, context }: LoaderFunctionArgs) {
   return { isAdmin: await isAdmin(request, context) };

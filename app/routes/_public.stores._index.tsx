@@ -4,14 +4,18 @@ import { getAllStores } from "~/lib/db.server";
 import {
   filterStores,
   isStoreKind,
+  skipRevalidateOnFilterChange,
   storeCountryOptions,
   storeRegionOptions,
 } from "~/lib/filters";
 import type { StoreWithBrands } from "~/lib/types";
+import { useSearchQuery } from "~/lib/useSearchQuery";
 
 export const meta: MetaFunction = () => [
   { title: "All Stores — Brandmap" },
 ];
+
+export const shouldRevalidate = skipRevalidateOnFilterChange;
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const stores = await getAllStores(context);
@@ -23,7 +27,7 @@ export default function StoresIndexPage() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const countries = storeCountryOptions(stores);
-  const q = searchParams.get("q") ?? "";
+  const [q, setQ] = useSearchQuery();
   const countryParam = searchParams.get("country");
   const country = countries.some((c) => c.code === countryParam) ? countryParam : null;
   const regions = storeRegionOptions(stores, country);
@@ -36,9 +40,8 @@ export default function StoresIndexPage() {
   const filtered = filterStores(stores, { q, country, region, kind });
   const countryCount = new Set(stores.map((s) => s.country)).size;
 
-  // Update params, keeping the others; typing replaces history instead of
-  // pushing an entry per keystroke
-  function setParams(updates: Record<string, string | null>, replace = false) {
+  // Update params, keeping the others
+  function setParams(updates: Record<string, string | null>) {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -48,7 +51,7 @@ export default function StoresIndexPage() {
         }
         return next;
       },
-      { replace, preventScrollReset: true },
+      { preventScrollReset: true },
     );
   }
 
@@ -82,7 +85,7 @@ export default function StoresIndexPage() {
           placeholder="Search by name, city or address"
           aria-label="Search stores"
           value={q}
-          onChange={(e) => setParams({ q: e.target.value }, true)}
+          onChange={(e) => setQ(e.target.value)}
         />
         <select
           className="input"

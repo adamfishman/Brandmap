@@ -68,3 +68,22 @@ export function storeRegionOptions(stores: StoreWithBrands[], country: string | 
   }
   return [...seen].map(([code, name]) => ({ code, name })).sort(byOptionName);
 }
+
+/**
+ * shouldRevalidate for list pages that filter client-side: changing only the
+ * query string (search box, dropdowns, tags) must not refetch the loader.
+ */
+export function skipRevalidateOnFilterChange({
+  currentUrl,
+  nextUrl,
+  formMethod,
+  defaultShouldRevalidate,
+}: {
+  currentUrl: URL;
+  nextUrl: URL;
+  formMethod?: string;
+  defaultShouldRevalidate: boolean;
+}): boolean {
+  if (!formMethod && currentUrl.pathname === nextUrl.pathname) return false;
+  return defaultShouldRevalidate;
+}

@@ -3,6 +3,7 @@ import {
   filterBrands,
   filterStores,
   normalize,
+  skipRevalidateOnFilterChange,
   storeCountryOptions,
   storeRegionOptions,
 } from '~/lib/filters';
@@ -89,5 +90,24 @@ describe('store filter options', () => {
       { code: 'WA', name: 'Washington' },
     ]);
     expect(storeRegionOptions(stores, null)).toEqual([]);
+  });
+});
+
+describe('skipRevalidateOnFilterChange', () => {
+  const args = (from: string, to: string, formMethod?: string) => ({
+    currentUrl: new URL(from, 'http://x'),
+    nextUrl: new URL(to, 'http://x'),
+    formMethod,
+    defaultShouldRevalidate: true,
+  });
+
+  it('skips the loader when only the query string changes', () => {
+    expect(skipRevalidateOnFilterChange(args('/stores', '/stores?q=a'))).toBe(false);
+    expect(skipRevalidateOnFilterChange(args('/brands?q=a', '/brands?q=ab&tag=denim'))).toBe(false);
+  });
+
+  it('defers to the default for other navigations and form submissions', () => {
+    expect(skipRevalidateOnFilterChange(args('/stores', '/brands'))).toBe(true);
+    expect(skipRevalidateOnFilterChange(args('/stores', '/stores?q=a', 'POST'))).toBe(true);
   });
 });
