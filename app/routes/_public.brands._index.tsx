@@ -2,10 +2,13 @@ import { useState } from "react";
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands } from "~/lib/db.server";
-import { filterBrands } from "~/lib/filters";
+import { filterBrands, skipRevalidateOnFilterChange } from "~/lib/filters";
+import { useSearchQuery } from "~/lib/useSearchQuery";
 import type { BrandListItem } from "~/lib/types";
 
 export const meta: MetaFunction = () => [{ title: "Brands — Brandmap" }];
+
+export const shouldRevalidate = skipRevalidateOnFilterChange;
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const brands = await getAllBrands(context);
@@ -20,15 +23,14 @@ export default function BrandsPage() {
   const { brands, allTags } = useLoaderData<typeof loader>();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTag = searchParams.get("tag");
-  const q = searchParams.get("q") ?? "";
+  const [q, setQ] = useSearchQuery();
   // Phone widths hide the tag list behind a toggle; desktop always shows it
   const [tagsOpen, setTagsOpen] = useState(false);
 
   const filtered = filterBrands(brands, { q, tag: activeTag });
 
-  // Update one param, keeping the others; typing replaces history instead of
-  // pushing an entry per keystroke
-  function setParam(key: string, value: string | null, replace = false) {
+  // Update one param, keeping the others
+  function setParam(key: string, value: string | null) {
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -36,7 +38,7 @@ export default function BrandsPage() {
         else next.delete(key);
         return next;
       },
-      { replace, preventScrollReset: true },
+      { preventScrollReset: true },
     );
   }
 
@@ -62,7 +64,7 @@ export default function BrandsPage() {
           placeholder="Search brands"
           aria-label="Search brands by name"
           value={q}
-          onChange={(e) => setParam("q", e.target.value, true)}
+          onChange={(e) => setQ(e.target.value)}
         />
       </div>
 
