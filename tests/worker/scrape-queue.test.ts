@@ -3,8 +3,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
-import { handleScrapeBatch, queueBrandScrapes, type ScrapeMessage } from '../../worker/scrape-queue';
+import { handleScrapeBatch, queueBrandScrapes, queueStoreScrapes, type ScrapeMessage } from '../../worker/scrape-queue';
 import { getScrapableBrands } from '../../worker/scraper';
+import { countPending, runMaintenanceBatch, runOne } from '../../worker/maintenance';
 import worker from '../../worker/index';
 import { getRecentScrapeLogs } from '~/lib/db.server';
 
@@ -33,7 +34,7 @@ function batchOf(body: ScrapeMessage, attempts = 1) {
 }
 
 const logs = (db: D1Database) =>
-  db.prepare(`SELECT id, brand_id, status, message, finished_at FROM scrape_logs ORDER BY id`).all<any>().then((r) => r.results);
+  db.prepare(`SELECT id, brand_id, store_id, status, message, finished_at FROM scrape_logs ORDER BY id`).all<any>().then((r) => r.results);
 
 describe('queueBrandScrapes', () => {
   it('sends one message per brand, each with a queued log row', async () => {
@@ -191,6 +192,91 @@ describe('rate-limited scrapes', () => {
   });
 });
 
+describe('store-site scrapes', () => {
+  const insertStore = (db: D1Database, id: number, scrapedAt: string | null = null) =>
+    db.prepare(`INSERT INTO stores (id, name, slug, website_url, active, brands_scraped_at) VALUES (?, ?, ?, ?, 1, ?)`)
+      .bind(id, `Store ${id}`, `store-${id}`, `https://s${id}.example`, scrapedAt).run();
+  const shopify = (vendors: string[]) => vi.stubGlobal('fetch', vi.fn(async () =>
+    Response.json({ products: vendors.map((vendor) => ({ vendor })) })));
+
+  it('queue from the dashboard batch, which then counts them as no longer pending', async () => {
+    const { db, env, queue } = freshEnv();
+    for (const id of [1, 2, 3]) await insertStore(db, id);
+    await insertStore(db, 4, new Date().toISOString().slice(0, 19).replace('T', ' ')); // scraped just now
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await runMaintenanceBatch(env, 'store_brands', { maxItems: 2, maxMs: 1000 });
+
+    expect(result).toMatchObject({ processed: 2, remaining: 1 });
+    expect(queue.sendBatch.mock.calls[0][0].map((m) => m.body)).toMatchObject([{ kind: 'store', storeId: 1 }, { kind: 'store', storeId: 2 }]);
+    expect(await logs(db)).toMatchObject([{ store_id: 1, status: 'queued' }, { store_id: 2, status: 'queued' }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // The next batch picks up where it left off
+    await runMaintenanceBatch(env, 'store_brands', { maxItems: 2, maxMs: 1000 });
+    expect(await countPending(env, 'store_brands')).toBe(0);
+  });
+
+  it('queue from the store page instead of running in the request', async () => {
+    const { db, env, queue } = freshEnv();
+    await insertStore(db, 1);
+    const item = await runOne(env, 'store_brands', { id: 1, name: 'Store 1', website_url: 'https://s1.example' });
+    expect(item).toMatchObject({ ok: true, detail: 'Brand scrape queued; follow it in the scrape logs' });
+    expect(queue.sendBatch).toHaveBeenCalledTimes(1);
+
+    expect((await runOne(env, 'store_brands', { id: 1, name: 'Store 1', website_url: 'https://s1.example' })).detail)
+      .toBe('A brand scrape for this store is already queued or running');
+  });
+
+  it('run under the queued row when the message arrives', async () => {
+    const { db, env } = freshEnv();
+    await insertStore(db, 1);
+    await queueStoreScrapes(env, [{ id: 1 }]);
+    const [{ id: logId }] = await logs(db);
+    shopify(['orSlow', 'Kapital']);
+    const { batch, message } = batchOf({ kind: 'store', storeId: 1, logId });
+
+    await handleScrapeBatch(batch, env);
+
+    expect(await logs(db)).toMatchObject([{ id: logId, store_id: 1, status: 'success' }]);
+    expect(message.ack).toHaveBeenCalled();
+  });
+
+  it('go back to the queue when the site rate-limits, without marking the store scraped', async () => {
+    const { db, env } = freshEnv();
+    await insertStore(db, 1);
+    await queueStoreScrapes(env, [{ id: 1 }]);
+    const [{ id: logId }] = await logs(db);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('slow down', { status: 429 })));
+    const { batch, message } = batchOf({ kind: 'store', storeId: 1, logId });
+
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const done = handleScrapeBatch(batch, env);
+    await vi.runAllTimersAsync();
+    await done;
+
+    expect(message.retry).toHaveBeenCalledWith({ delaySeconds: 300 });
+    expect(await logs(db)).toMatchObject([{ id: logId, status: 'queued', message: 'Rate limited by s1.example (429); trying again in 5 min (retry 1 of 3)' }]);
+    expect(await db.prepare(`SELECT brands_scraped_at FROM stores WHERE id = 1`).first('brands_scraped_at')).toBeNull();
+  });
+
+  it('log other failures once and ack', async () => {
+    const { db, env } = freshEnv();
+    await insertStore(db, 1);
+    await queueStoreScrapes(env, [{ id: 1 }]);
+    const [{ id: logId }] = await logs(db);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('gone', { status: 404 })));
+    const { batch, message } = batchOf({ kind: 'store', storeId: 1, logId });
+
+    await handleScrapeBatch(batch, env);
+
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalled();
+    expect(await logs(db)).toMatchObject([{ id: logId, status: 'error' }]);
+  });
+});
+
 describe('weekly cron', () => {
   it('queues the scrapable brands instead of scraping them', async () => {
     const { db, env, queue } = freshEnv();
@@ -206,7 +292,7 @@ describe('weekly cron', () => {
     await Promise.all(waits);
 
     expect((await getScrapableBrands(env)).map((b) => b.id)).toEqual([1]);
-    expect(queue.sendBatch.mock.calls[0][0].map((m) => m.body.brandId)).toEqual([1]);
+    expect(queue.sendBatch.mock.calls[0][0].map((m) => m.body)).toMatchObject([{ kind: 'brand', brandId: 1 }]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

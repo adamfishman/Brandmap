@@ -113,7 +113,7 @@ Scraped stores are inserted into `brand_stores` with `source='scraped'` and `con
 
 ## Triggering a scrape
 
-Brand scrapes run from a Cloudflare Queue, `brandmap-scrapes` (`worker/scrape-queue.ts`). Starting one sends a message and returns at once; nothing depends on a page staying open. The worker's queue handler then runs each brand as its own invocation, one at a time, with up to 15 minutes and its own 50-subrequest budget on the Workers Free plan. A delivery whose invocation dies is retried. A site that rate-limits the scrape (429, which Shopify does to Workers in bursts) doesn't fail it: the message goes back to the queue after 5 minutes, then 15, then an hour (honoring a longer `Retry-After`), and the log row stays `queued` with the reason meanwhile. It fails only if the last try is rate-limited too. Each scrape costs about three queue operations, against the Free plan's 10,000 a day.
+Brand stockist scrapes and store-site brand scrapes run from a Cloudflare Queue, `brandmap-scrapes` (`worker/scrape-queue.ts`). Starting one sends a message and returns at once; nothing depends on a page staying open. The worker's queue handler then runs each brand or store as its own invocation, one at a time, with up to 15 minutes and its own 50-subrequest budget on the Workers Free plan. A delivery whose invocation dies is retried. A site that rate-limits the scrape (429, which Shopify does to Workers in bursts) doesn't fail it: the message goes back to the queue after 5 minutes, then 15, then an hour (honoring a longer `Retry-After`), and the log row stays `queued` with the reason meanwhile. It fails only if the last try is rate-limited too. Each scrape costs about three queue operations, against the Free plan's 10,000 a day.
 
 Three things send scrapes, and a brand that already has one queued or running isn't sent again:
 - **Weekly:** the cron every Monday at 2am UTC (`wrangler.toml`) queues every scrapable brand.
@@ -122,11 +122,11 @@ Three things send scrapes, and a brand that already has one queued or running is
 
 The queue must exist before a deploy that binds to it. The deploy workflow creates it if missing, which needs **Queues Edit** on the `CLOUDFLARE_API_TOKEN`; or create it once with `npx wrangler queues create brandmap-scrapes`. To run the weekly cron by hand: `npx wrangler dispatch-event scheduled --trigger "0 2 * * 1"`.
 
-Check scrapes at `/admin/logs` (`worker/scrape-log.ts`). A queued brand scrape gets its row as `queued` when it's sent; it becomes `running` when the queue handler starts it (`ran_at` resets to the start) and gets its outcome (`success`, `error` or `skipped`), counts and `finished_at` when it ends. Store-site scrapes, which run from the daily batch, start at `running`. Rows that never finish read as "timed out", and the next scrape marks them `timeout`: one running for over 15 minutes (the worker was stopped), or one queued for over 24 hours (the queue's retention on the Free plan, so it never ran).
+Check scrapes at `/admin/logs` (`worker/scrape-log.ts`). A queued scrape gets its row as `queued` when it's sent; it becomes `running` when the queue handler starts it (`ran_at` resets to the start) and gets its outcome (`success`, `error` or `skipped`), counts and `finished_at` when it ends. Rows that never finish read as "timed out", and the next scrape marks them `timeout`: one running for over 15 minutes (the worker was stopped), or one queued for over 24 hours (the queue's retention on the Free plan, so it never ran).
 
 ## Store data maintenance
 
-A daily cron (4am UTC) works through three backlogs in time-boxed batches (`worker/maintenance.ts`). Each can also be run from the admin dashboard, which loops one small batch per request, or for a single store from its admin page.
+A daily cron (4am UTC) works through these backlogs in time-boxed batches (`worker/maintenance.ts`). Each can also be run from the admin dashboard, which loops one small batch per request, or for a single store from its admin page. Store-site scrapes are only sent to the scrape queue by all three (40 stores a day from the cron), and run from there one store at a time, with the same retry-later on 429; a store already queued or being scraped isn't sent again or counted as pending.
 
 | Task | What it does |
 |---|---|
