@@ -1,6 +1,7 @@
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { getAllBrands } from "~/lib/db.server";
+import { filterBrands } from "~/lib/filters";
 import type { BrandListItem } from "~/lib/types";
 
 export const meta: MetaFunction = () => [{ title: "Brands — Brandmap" }];
@@ -18,13 +19,26 @@ export default function BrandsPage() {
   const { brands, allTags } = useLoaderData<typeof loader>();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTag = searchParams.get("tag");
+  const q = searchParams.get("q") ?? "";
 
-  const filtered = activeTag
-    ? brands.filter((b: BrandListItem) => b.parsedTags.includes(activeTag))
-    : brands;
+  const filtered = filterBrands(brands, { q, tag: activeTag });
+
+  // Update one param, keeping the others; typing replaces history instead of
+  // pushing an entry per keystroke
+  function setParam(key: string, value: string | null, replace = false) {
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value) next.set(key, value);
+        else next.delete(key);
+        return next;
+      },
+      { replace, preventScrollReset: true },
+    );
+  }
 
   function toggleTag(tag: string) {
-    setSearchParams(tag === activeTag ? {} : { tag });
+    setParam("tag", tag === activeTag ? null : tag);
   }
 
   return (
@@ -35,6 +49,17 @@ export default function BrandsPage() {
         <p className="page-header__subtitle">
           {brands.length} curated brands worth traveling for
         </p>
+      </div>
+
+      <div className="list-filters">
+        <input
+          type="search"
+          className="input"
+          placeholder="Search brands"
+          aria-label="Search brands by name"
+          value={q}
+          onChange={(e) => setParam("q", e.target.value, true)}
+        />
       </div>
 
       <div className="tags spacer">
@@ -48,6 +73,20 @@ export default function BrandsPage() {
           </button>
         ))}
       </div>
+
+      {(q || activeTag) && (
+        <p className="list-filters__count">
+          {filtered.length} of {brands.length} brand{brands.length !== 1 ? "s" : ""}
+          {" · "}
+          <button type="button" className="list-filters__clear" onClick={() => setSearchParams({}, { preventScrollReset: true })}>
+            Clear filters
+          </button>
+        </p>
+      )}
+
+      {filtered.length === 0 && (
+        <p className="list-filters__empty">No brands match your search.</p>
+      )}
 
       <div className="brands-grid">
         {filtered.map((brand: BrandListItem) => (

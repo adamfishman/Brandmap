@@ -333,6 +333,41 @@ code, .mono {
   color: var(--raw);
 }
 
+/* ── List search & filters (public brands/stores) ──────── */
+.list-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.25rem;
+}
+
+.list-filters .input { min-width: 0; }
+.list-filters input[type="search"] { flex: 2 1 260px; }
+.list-filters select.input { flex: 1 1 160px; }
+.list-filters select.input:disabled { opacity: 0.6; cursor: default; }
+
+.list-filters__count,
+.list-filters__empty {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 1.5rem;
+}
+
+.list-filters__clear {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: var(--accent);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 /* ── Store list ─────────────────────────────────────────── */
 .stores-list {
   display: grid;
