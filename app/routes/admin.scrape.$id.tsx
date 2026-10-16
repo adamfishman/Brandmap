@@ -14,17 +14,11 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   const brand = await getBrandById(context, id);
   if (!brand) throw new Response("Not Found", { status: 404 });
 
-  const env = getEnv(context);
-  await scrapeBrand({
+  const result = await scrapeBrand({
     id: brand.id, name: brand.name, slug: brand.slug,
     store_locator_url: brand.store_locator_url,
     scrape_strategy: brand.scrape_strategy,
-  }, env);
+  }, getEnv(context));
 
-  const log = await (env.DB as D1Database).prepare(
-    `SELECT status, stores_found, stores_added, message
-     FROM scrape_logs WHERE brand_id = ? ORDER BY id DESC LIMIT 1`
-  ).bind(id).first<{ status: string; stores_found: number; stores_added: number; message: string }>();
-
-  return { id, name: brand.name, ...log };
+  return { id, name: brand.name, ...result };
 }
