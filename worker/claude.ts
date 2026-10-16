@@ -1,24 +1,44 @@
 import type { Env } from "./index";
+import { AI_TASKS, getTaskConfig, recordUsage, type AiTask, type UsageSubject } from "./ai-models";
 
-// Minimal Messages API call over fetch; returns the final text block.
+export interface ClaudeRequest {
+  max_tokens: number;
+  messages: { role: "user" | "assistant"; content: string }[];
+  // Web search uses on tasks that search (AI_TASKS[task].webSearch)
+  webSearchMaxUses?: number;
+}
+
+// Minimal Messages API call over fetch; returns the final text block. The model and
+// effort come from the task's setting (worker/ai-models.ts), and the call's usage is recorded.
 export async function callClaude(
-  env: Pick<Env, "ANTHROPIC_API_KEY">,
-  body: Record<string, unknown>,
-  betas: string[] = [],
+  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
+  task: AiTask,
+  request: ClaudeRequest,
+  subject: UsageSubject = {},
 ): Promise<string> {
+  const config = await getTaskConfig(env, task);
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "x-api-key": env.ANTHROPIC_API_KEY,
       "anthropic-version": "2023-06-01",
-      ...(betas.length ? { "anthropic-beta": betas.join(",") } : {}),
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify({
+      model: config.model.id,
+      max_tokens: request.max_tokens,
+      output_config: { effort: config.effort },
+      ...(AI_TASKS[task].webSearch
+        ? { tools: [{ type: config.model.web_search_tool, name: "web_search", max_uses: request.webSearchMaxUses ?? 3 }] }
+        : {}),
+      messages: request.messages,
+    }),
   });
   if (!res.ok) throw new Error(`Claude API error: ${res.status}`);
 
   const data = await res.json() as any;
+  // Refusals are billed too, so record before throwing
+  await recordUsage(env, task, config, data.usage, subject);
   if (data.stop_reason === "refusal") throw new Error("Claude declined to process this request");
   // Thinking and tool blocks may precede the answer; the last text block holds it
   const texts = (data.content ?? []).filter((b: any) => b.type === "text");

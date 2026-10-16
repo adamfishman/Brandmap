@@ -97,7 +97,7 @@ export async function fetchShopifyVendors(origin: string): Promise<string[] | nu
 
 async function extractBrandsFromHtml(
   store: StoreForBrandScrape,
-  env: Pick<Env, "ANTHROPIC_API_KEY">,
+  env: Pick<Env, "DB" | "ANTHROPIC_API_KEY">,
 ): Promise<string[]> {
   const homeUrl = store.website_url!;
   const home = await fetchHtml(homeUrl);
@@ -115,12 +115,10 @@ Return ONLY a JSON array of strings, e.g. ["orSlow","Gitman Vintage"]. If you ca
 PAGE CONTENT:
 ${text}`;
 
-  const answer = await callClaude(env, {
-    model: "claude-haiku-5-5",
+  const answer = await callClaude(env, "store_brands", {
     max_tokens: 16000,
-    output_config: { effort: "low" },
     messages: [{ role: "user", content: prompt }],
-  });
+  }, { storeId: store.id });
   return parseNameArray(answer);
 }
 

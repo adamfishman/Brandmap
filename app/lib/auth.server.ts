@@ -60,6 +60,19 @@ export async function isAdmin(request: Request, context: AppContext): Promise<bo
   return verifyAccessJwt(jwt, env.CF_ACCESS_TEAM_DOMAIN, env.CF_ACCESS_AUD);
 }
 
+// The signed-in admin's email, for audit notes. Doesn't verify the token: call it only
+// after requireAdmin has.
+export function adminEmail(request: Request): string | null {
+  const jwt = request.headers.get("CF-Access-Jwt-Assertion");
+  if (!jwt) return null;
+  try {
+    const { email } = JSON.parse(b64urlDecodeText(jwt.split(".")[1]));
+    return typeof email === "string" ? email : null;
+  } catch {
+    return null;
+  }
+}
+
 function getCookie(request: Request, name: string): string | null {
   for (const part of (request.headers.get("Cookie") ?? "").split(";")) {
     const eq = part.indexOf("=");

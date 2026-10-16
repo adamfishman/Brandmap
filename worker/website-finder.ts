@@ -38,15 +38,12 @@ Search the web, then reply with ONLY a JSON object and nothing else:
 {"url": "https://...", "confidence": "high" | "medium" | "low"}
 Use the store's own website — not Instagram, Facebook, Google Maps, Yelp, a brand's stockist page, or a different store with a similar name. If you can't find one, reply {"url": null, "confidence": "low"}.`;
 
-  // Haiku has no server-side refusal fallback and takes the basic web search tool;
-  // a refusal throws and the batch logs it and moves on
-  const answer = await callClaude(env, {
-    model: "claude-haiku-5-5",
+  // A refusal throws and the batch logs it and moves on
+  const answer = await callClaude(env, "websites", {
     max_tokens: 4096,
-    output_config: { effort: "low" },
-    tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }],
+    webSearchMaxUses: 3,
     messages: [{ role: "user", content: prompt }],
-  });
+  }, { storeId: store.id });
 
   const url = parseWebsiteAnswer(answer);
 
