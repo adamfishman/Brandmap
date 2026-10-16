@@ -19,9 +19,12 @@ CF_ACCESS_AUD = "8407e3e1c1d076d6d4a7c396fecf2605ed4ed230fdd113beac2fbdc21d4aad4
 # Set this secret via: wrangler secret put ANTHROPIC_API_KEY
 
 [triggers]
+# Scheduled scraping is paused. An empty list removes the cron triggers on deploy;
+# the dashboard's manual runs still work. To resume, restore:
+#   crons = ["0 2 * * 1", "0 4 * * *"]
 # Weekly Monday 2am UTC brand-locator scrape; daily 4am UTC store maintenance
 # (geocoding, website suggestions, store-site brand scrapes — see worker/maintenance.ts)
-crons = ["0 2 * * 1", "0 4 * * *"]
+crons = []
 
 [observability]
 enabled = false
