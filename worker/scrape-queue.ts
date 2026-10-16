@@ -1,0 +1,77 @@
+/**
+ * Brand stockist scrapes run from a Cloudflare Queue, so starting one never depends on a
+ * page staying open or on waitUntil's 30 seconds:
+ *   - The brand page's Scrape button, the dashboard's Scrape all and the weekly cron send
+ *     one message per brand (queueBrandScrapes) and return at once, each with a 'queued'
+ *     scrape_logs row.
+ *   - The worker's queue handler (handleScrapeBatch) runs each brand as its own invocation:
+ *     up to 15 minutes, and its own 50-subrequest budget on the Workers Free plan.
+ *   - wrangler.toml takes messages one at a time, one invocation at a time, so brands don't
+ *     burst Shopify's shared edge. A message whose invocation dies is retried.
+ */
+
+import type { Env } from "./index";
+import { getScrapeBrand, scrapeBrand, type Brand } from "./scraper";
+import { brandsWithActiveScrape, expireStaleScrapeLogs, finishScrapeLog, queueScrapeLog } from "./scrape-log";
+
+export interface BrandScrapeMessage {
+  kind: "brand";
+  brandId: number;
+  logId: number;
+}
+
+export type ScrapeMessage = BrandScrapeMessage;
+
+// sendBatch takes at most 100 messages
+const SEND_BATCH = 100;
+
+export interface QueueResult {
+  queued: number;
+  alreadyQueued: number;
+}
+
+// Sends a scrape for each brand that doesn't already have one queued or running
+export async function queueBrandScrapes(
+  env: Pick<Env, "DB" | "SCRAPE_QUEUE">, brands: Pick<Brand, "id">[],
+): Promise<QueueResult> {
+  await expireStaleScrapeLogs(env);
+  const active = await brandsWithActiveScrape(env);
+  const toSend = brands.filter((b) => !active.has(b.id));
+
+  const messages: ScrapeMessage[] = [];
+  for (const brand of toSend) {
+    messages.push({ kind: "brand", brandId: brand.id, logId: await queueScrapeLog(env, { brandId: brand.id }) });
+  }
+  for (let i = 0; i < messages.length; i += SEND_BATCH) {
+    const chunk = messages.slice(i, i + SEND_BATCH);
+    try {
+      await env.SCRAPE_QUEUE.sendBatch(chunk.map((body) => ({ body })));
+    } catch (err) {
+      // Nothing will run these, so don't leave them reading as queued
+      const message = `Couldn't queue the scrape: ${err instanceof Error ? err.message : String(err)}`;
+      for (const m of messages.slice(i)) await finishScrapeLog(env, m.logId, "error", 0, 0, message);
+      throw err;
+    }
+  }
+  return { queued: messages.length, alreadyQueued: brands.length - toSend.length };
+}
+
+// The worker's queue handler. scrapeBrand logs its own errors and never throws, so each
+// message is acked once its scrape ends; a message is only retried if the invocation dies.
+export async function handleScrapeBatch(batch: MessageBatch<ScrapeMessage>, env: Env): Promise<void> {
+  for (const message of batch.messages) {
+    const body = message.body;
+    if (body?.kind !== "brand") {
+      console.error("[scrape-queue] unknown message", body);
+      message.ack();
+      continue;
+    }
+    const brand = await getScrapeBrand(env, body.brandId);
+    if (!brand) {
+      await finishScrapeLog(env, body.logId, "skipped", 0, 0, "Brand no longer exists");
+    } else {
+      await scrapeBrand(brand, env, body.logId);
+    }
+    message.ack();
+  }
+}

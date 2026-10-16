@@ -113,22 +113,16 @@ Scraped stores are inserted into `brand_stores` with `source='scraped'` and `con
 
 ## Triggering a scrape
 
-**Automatic:** The scraper runs on a cron schedule every Monday at 2am UTC (configured in `wrangler.toml`).
+Brand scrapes run from a Cloudflare Queue, `brandmap-scrapes` (`worker/scrape-queue.ts`). Starting one sends a message and returns at once; nothing depends on a page staying open. The worker's queue handler then runs each brand as its own invocation, one at a time, with up to 15 minutes and its own 50-subrequest budget on the Workers Free plan. A delivery whose invocation dies is retried twice. Each scrape costs about three queue operations, against the Free plan's 10,000 a day.
 
-**Manual — from the Cloudflare dashboard:**
-1. Go to [Cloudflare Dashboard](https://dash.cloudflare.com) → Workers & Pages → `brandmap`
-2. Open the **Triggers** tab
-3. Click **Test** next to the cron trigger
+Three things send scrapes, and a brand that already has one queued or running isn't sent again:
+- **Weekly:** the cron every Monday at 2am UTC (`wrangler.toml`) queues every scrapable brand.
+- **Dashboard:** "Run Scrape Now" queues every scrapable brand.
+- **Brand page:** "Scrape Now" queues that brand.
 
-**Manual — from the CLI:**
-```bash
-npx wrangler dispatch-event scheduled --trigger "0 2 * * 1"
-```
+The queue must exist before a deploy that binds to it. The deploy workflow creates it if missing, which needs **Queues Edit** on the `CLOUDFLARE_API_TOKEN`; or create it once with `npx wrangler queues create brandmap-scrapes`. To run the weekly cron by hand: `npx wrangler dispatch-event scheduled --trigger "0 2 * * 1"`.
 
-**Manual — via curl (if you add an admin HTTP trigger):**
-There is no HTTP scrape endpoint by default. To add one, create a route at `/admin/scrape` that calls `runAllScrapers(context.cloudflare.env)` — the function is already exported from `worker/scraper.ts`.
-
-Check scrapes at `/admin/logs`. Each brand stockist scrape and store-site brand scrape writes its row as `running` when it starts and updates it with the outcome (`success`, `error` or `skipped`), counts and `finished_at` when it ends (`worker/scrape-log.ts`). A row still running after 15 minutes means the worker was stopped mid-scrape: it reads as "timed out", and the next scrape to start marks it `timeout`.
+Check scrapes at `/admin/logs` (`worker/scrape-log.ts`). A queued brand scrape gets its row as `queued` when it's sent; it becomes `running` when the queue handler starts it (`ran_at` resets to the start) and gets its outcome (`success`, `error` or `skipped`), counts and `finished_at` when it ends. Store-site scrapes, which run from the daily batch, start at `running`. Rows that never finish read as "timed out", and the next scrape marks them `timeout`: one running for over 15 minutes (the worker was stopped), or one queued for over 24 hours (the queue's retention on the Free plan, so it never ran).
 
 ## Store data maintenance
 
@@ -154,7 +148,7 @@ Every AI call goes through `callAi` in `worker/ai.ts`, which takes an AI task ra
   - *Daily allowance*: the Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC). Each Workers AI call records its neurons, and calls stop for the day once today's total reaches `WORKERS_AI_DAILY_NEURONS` (9,500 in `wrangler.toml`). A stopped item fails and is retried on a later batch.
 - **Cut-off answers**: a response that stops at `max_tokens` throws instead of returning a partial answer, so the daily batch logs it and retries the item later rather than saving it as "nothing found". If one task keeps hitting this, lower its effort or pick a lighter model.
 - **Audit**: task and model changes are logged with the admin's Access email in `ai_setting_changes` and listed on the page.
-- **Usage**: every call saves its usage block (input, output, cache write and cache read tokens, web searches) to `ai_usage_events`, with the brand or store it was for. A Workers AI call's tokens are summed over its search rounds, and it also records neurons. The cost is estimated when the call is recorded, from the model's prices at that time plus each search's price ($10 per 1,000 for Claude), so editing a price later doesn't change past costs. Refusals are billed, so they're recorded too. A failed insert is logged and never fails the call. `/admin/ai-usage` shows the totals by task and model, by day (by month for ranges over 92 days), and the latest calls, plus today's Workers AI neurons against the daily limit.
+- **Usage**: every call saves its usage block (input, output, cache write and cache read tokens, web searches) to `ai_usage_events`, with the brand or store it was for. A Workers AI call's tokens are summed over its search rounds, and it also records neurons. The cost is estimated when the call is recorded, from the model's prices at that time plus each search's price ($10 per 1,000 for Claude), so editing a price later doesn't change past costs. Failed calls are recorded too, with the provider's error in `error` (for example Anthropic's "credit balance is too low" 400) and whatever tokens they used before failing, so `/admin/ai-usage` shows failures alongside usage. A failed insert is logged and never fails the call. `/admin/ai-usage` shows the totals by task and model, by day (by month for ranges over 92 days), and the latest calls, plus today's Workers AI neurons against the daily limit.
 
 ## Data model
 

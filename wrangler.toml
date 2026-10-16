@@ -26,6 +26,20 @@ WORKERS_AI_DAILY_NEURONS = "9500"
 [ai]
 binding = "AI"
 
+# Brand stockist scrapes run one at a time from this queue (worker/scrape-queue.ts).
+# Create it once with: npx wrangler queues create brandmap-scrapes (the deploy workflow does too)
+[[queues.producers]]
+binding = "SCRAPE_QUEUE"
+queue = "brandmap-scrapes"
+
+[[queues.consumers]]
+queue = "brandmap-scrapes"
+max_batch_size = 1
+max_batch_timeout = 1
+max_concurrency = 1
+# A delivery whose invocation dies (CPU or wall-time limit) is tried twice more
+max_retries = 2
+
 [triggers]
 # Weekly Monday 2am UTC brand-locator scrape; daily 4am UTC store maintenance
 # (geocoding, website suggestions, store-site brand scrapes — see worker/maintenance.ts)

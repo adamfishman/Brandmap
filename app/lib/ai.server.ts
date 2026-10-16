@@ -236,6 +236,7 @@ export interface UsageRow {
   web_search_requests: number;
   cost_usd: number;
   neurons: number;
+  failed_calls: number;
   unpriced_calls: number;
 }
 
@@ -243,7 +244,8 @@ const SUMS = `COUNT(*) AS calls,
   SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
   SUM(cache_creation_input_tokens) AS cache_creation_input_tokens, SUM(cache_read_input_tokens) AS cache_read_input_tokens,
   SUM(web_search_requests) AS web_search_requests,
-  COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(neurons), 0) AS neurons, SUM(cost_usd IS NULL) AS unpriced_calls`;
+  COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(neurons), 0) AS neurons, SUM(error IS NOT NULL) AS failed_calls,
+  SUM(cost_usd IS NULL) AS unpriced_calls`;
 // created_at is 'YYYY-MM-DD HH:MM:SS' UTC
 const IN_RANGE = `created_at >= ? AND created_at < date(?, '+1 day')`;
 
@@ -282,6 +284,7 @@ export async function getUsageReport(context: AppContext, range: UsageRange) {
       webSearches: sum("web_search_requests"),
       costUsd: sum("cost_usd"),
       neurons: sum("neurons"),
+      failedCalls: sum("failed_calls"),
       unpricedCalls: sum("unpriced_calls"),
     },
     // Workers AI's free allowance resets at 00:00 UTC
@@ -304,6 +307,7 @@ export interface UsageEvent {
   web_search_requests: number;
   cost_usd: number | null;
   neurons: number | null;
+  error: string | null;
   brand_id: number | null;
   store_id: number | null;
   brand_name: string | null;

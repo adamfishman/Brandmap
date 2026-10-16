@@ -47,7 +47,8 @@ export default function AdminAiUsagePage() {
     <div>
       <h1 style={{ marginBottom: "0.5rem" }}>AI Usage</h1>
       <p style={{ color: "var(--text-muted)", fontSize: "0.85rem", marginBottom: "1.5rem" }}>
-        Tokens, web searches and estimated cost of every AI call, by task and model. Costs use the prices on
+        Tokens, web searches and estimated cost of every AI call, by task and model, including calls that
+        failed (with the provider's error). Costs use the prices on
         the AI Models page when each call was made, plus each search's price ($10 per 1,000 for Claude; the Web
         Search API provider's price for Workers AI); they're estimates, not an invoice. Workers AI calls also
         show neurons, the unit of its free daily allowance. Times are UTC.{" "}
@@ -77,6 +78,7 @@ export default function AdminAiUsagePage() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "1rem", marginBottom: "2.5rem" }}>
         {[
           ["Calls", totals.calls.toLocaleString()],
+          ["Failed calls", totals.failedCalls.toLocaleString()],
           ["Input / output tokens", `${tokens(totals.inputTokens)} / ${tokens(totals.outputTokens)}`],
           ["Web searches", totals.webSearches.toLocaleString()],
           ["Cache hit rate", percent(totals.cacheHitRate)],
@@ -117,7 +119,7 @@ export default function AdminAiUsagePage() {
               <thead>
                 <tr>
                   <th>Time</th><th>Task</th><th>Model</th><th>For</th>
-                  <th>Input</th><th>Output</th><th>Cache read</th><th>Searches</th><th>Cost</th><th>Neurons</th>
+                  <th>Input</th><th>Output</th><th>Cache read</th><th>Searches</th><th>Cost</th><th>Neurons</th><th>Result</th>
                 </tr>
               </thead>
               <tbody>
@@ -140,6 +142,11 @@ export default function AdminAiUsagePage() {
                     <td className="mono">{e.web_search_requests}</td>
                     <td className="mono">{usd(e.cost_usd)}</td>
                     <td className="mono">{e.neurons === null ? "—" : neurons(e.neurons)}</td>
+                    <td style={{ fontSize: "0.75rem", maxWidth: 320 }}>
+                      {e.error
+                        ? <span style={{ color: "var(--danger)" }}>{e.error}</span>
+                        : <span style={{ color: "var(--text-muted)" }}>OK</span>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -160,7 +167,7 @@ function UsageTable({ rows, modelLabel, period = false }: {
         <thead>
           <tr>
             {period && <th>Period</th>}
-            <th>Task</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th>
+            <th>Task</th><th>Model</th><th>Calls</th><th>Failed</th><th>Input</th><th>Output</th>
             <th>Cache hit</th><th>Searches</th><th>Est. cost</th><th>Neurons</th>
           </tr>
         </thead>
@@ -173,6 +180,7 @@ function UsageTable({ rows, modelLabel, period = false }: {
                 <td>{taskLabel(r.task)}</td>
                 <td>{modelLabel(r.model)}</td>
                 <td className="mono">{r.calls.toLocaleString()}</td>
+                <td className="mono" style={r.failed_calls ? { color: "var(--danger)" } : undefined}>{r.failed_calls.toLocaleString()}</td>
                 <td className="mono">{tokens(billedInput)}</td>
                 <td className="mono">{tokens(r.output_tokens)}</td>
                 <td className="mono">{percent(billedInput ? r.cache_read_input_tokens / billedInput : null)}</td>

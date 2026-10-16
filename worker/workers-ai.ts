@@ -10,7 +10,7 @@
 
 import type { AiEnv, AiRequest } from "./ai";
 import {
-  AI_TASKS, dailyNeuronLimit, neuronsUsedToday, recordUsage,
+  AI_TASKS, dailyNeuronLimit, errorMessage, neuronsUsedToday, recordUsage,
   type AiTask, type AiTaskConfig, type ClaudeUsage, type UsageSubject,
 } from "./ai-models";
 
@@ -71,6 +71,7 @@ export async function callWorkersAi(
   const usage: Required<Pick<ClaudeUsage, "input_tokens" | "output_tokens" | "cache_read_input_tokens">> & { server_tool_use: { web_search_requests: number } } =
     { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, server_tool_use: { web_search_requests: 0 } };
   let rounds = 0;
+  let error: string | null = null;
 
   try {
     // Each round with tool calls spends at least one search (or the last one is spent),
@@ -99,9 +100,12 @@ export async function callWorkersAi(
       return stripThinking(choice?.message?.content ?? "");
     }
     throw new Error(`Workers AI kept searching without answering (${config.model.id})`);
+  } catch (err) {
+    error = errorMessage(err);
+    throw err;
   } finally {
-    // Rounds that ran are billed even if a later one failed
-    if (rounds > 0) await recordUsage(env, task, config, usage, subject);
+    // Rounds that ran are billed even if a later one failed; a failure is recorded either way
+    if (rounds > 0 || error) await recordUsage(env, task, config, usage, subject, error);
   }
 }
 

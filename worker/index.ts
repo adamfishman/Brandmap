@@ -1,6 +1,7 @@
 import { createRequestHandler, RouterContextProvider } from "react-router";
 import { requireAdminForEnv } from "../app/lib/auth.server";
 import { cloudflareContext } from "../app/load-context";
+import type { ScrapeMessage } from "./scrape-queue";
 
 const handler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -31,11 +32,16 @@ export default {
       ctx.waitUntil(runDailyMaintenance(env));
       return;
     }
-    // Weekly cron scrape — import and run the scraper
-    const { runAllScrapers } = await import("./scraper");
-    ctx.waitUntil(runAllScrapers(env));
+    // Weekly cron: send every scrapable brand to the scrape queue (worker/scrape-queue.ts)
+    const [{ getScrapableBrands }, { queueBrandScrapes }] = await Promise.all([import("./scraper"), import("./scrape-queue")]);
+    ctx.waitUntil(getScrapableBrands(env).then((brands) => queueBrandScrapes(env, brands)));
   },
-} satisfies ExportedHandler<Env>;
+
+  async queue(batch: MessageBatch<ScrapeMessage>, env: Env) {
+    const { handleScrapeBatch } = await import("./scrape-queue");
+    await handleScrapeBatch(batch, env);
+  },
+} satisfies ExportedHandler<Env, ScrapeMessage>;
 
 // Must match the daily entry in wrangler.toml [triggers]
 const DAILY_MAINTENANCE_CRON = "0 4 * * *";
@@ -56,6 +62,8 @@ export interface Env {
   ANTHROPIC_API_KEY: string;
   // Workers AI, for tasks set to a Workers AI model (worker/workers-ai.ts)
   AI: Ai;
+  // Brand scrapes run from this queue (worker/scrape-queue.ts)
+  SCRAPE_QUEUE: Queue<ScrapeMessage>;
   AI_GATEWAY_ID?: string;             // gateway for Workers AI web searches; "default" if unset
   WORKERS_AI_DAILY_NEURONS?: string;  // stop Workers AI calls once today's neurons reach this
   ENVIRONMENT: string;

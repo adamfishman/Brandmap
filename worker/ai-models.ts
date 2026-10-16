@@ -180,26 +180,34 @@ export function estimateNeurons(model: PricedModel, usage: ClaudeUsage): number 
   return tokenCost(model, usage) / NEURON_PRICE;
 }
 
-// Never throws: losing a usage row must not cost the caller the answer it already paid for
+// Never throws: losing a usage row must not cost the caller the answer it already paid for.
+// A failed call is recorded with its error, and with whatever usage it had (none if rejected).
 export async function recordUsage(
-  env: Pick<Env, "DB">, task: AiTask, config: AiTaskConfig, usage: ClaudeUsage | undefined, subject: UsageSubject = {},
+  env: Pick<Env, "DB">, task: AiTask, config: AiTaskConfig, usage: ClaudeUsage | undefined,
+  subject: UsageSubject = {}, error: string | null = null,
 ): Promise<void> {
-  if (!usage) return;
+  if (!usage && !error) return;
+  const u = usage ?? {};
   try {
     await env.DB.prepare(`
       INSERT INTO ai_usage_events (task, model, effort, input_tokens, output_tokens, cache_creation_input_tokens,
-        cache_read_input_tokens, web_search_requests, cost_usd, neurons, brand_id, store_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        cache_read_input_tokens, web_search_requests, cost_usd, neurons, brand_id, store_id, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       task, config.model.id, config.effort,
-      usage.input_tokens ?? 0, usage.output_tokens ?? 0,
-      usage.cache_creation_input_tokens ?? 0, usage.cache_read_input_tokens ?? 0,
-      usage.server_tool_use?.web_search_requests ?? 0,
-      estimateCost(config.model, usage), estimateNeurons(config.model, usage), subject.brandId ?? null, subject.storeId ?? null,
+      u.input_tokens ?? 0, u.output_tokens ?? 0,
+      u.cache_creation_input_tokens ?? 0, u.cache_read_input_tokens ?? 0,
+      u.server_tool_use?.web_search_requests ?? 0,
+      estimateCost(config.model, u), estimateNeurons(config.model, u), subject.brandId ?? null, subject.storeId ?? null,
+      error ? error.slice(0, 500) : null,
     ).run();
   } catch (err) {
     console.error(`[ai-models] ${task}: failed to record usage`, err);
   }
+}
+
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 // ── Anthropic Models API ────────────────────────────────────

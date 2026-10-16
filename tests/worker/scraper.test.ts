@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { scrapeBrand, runAllScrapers, upsertStore, slugify, parseStockistsList, stripTags } from '../../worker/scraper';
+import { scrapeBrand, upsertStore, slugify, parseStockistsList, stripTags } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -16,14 +16,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
-
-// runAllScrapers sleeps between brands; fast-forward through it
-async function runWithFakeTimers(env: any) {
-  vi.useFakeTimers({ toFake: ['setTimeout'] });
-  const done = runAllScrapers(env);
-  await vi.runAllTimersAsync();
-  await done;
-}
 
 // ─── slugify ──────────────────────────────────────────────────
 
@@ -359,44 +351,5 @@ describe('upsertStore', () => {
 
     const link = await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1`).first<{ store_id: number }>();
     expect(link?.store_id).toBe(10);
-  });
-});
-
-// ─── runAllScrapers ───────────────────────────────────────────
-
-describe('runAllScrapers', () => {
-  it('iterates only non-manual active brands', async () => {
-    const { db, env } = freshEnv();
-    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags, active) VALUES (1, 'Manual Brand', 'manual', 'manual', null, '[]', 1)`).run();
-    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags, active) VALUES (2, 'Auto Brand', 'auto', 'stockist_api', 'https://example.com', '[]', 1)`).run();
-    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags, active) VALUES (3, 'Inactive', 'inactive', 'html_static', 'https://example.com', '[]', 0)`).run();
-
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('expected in test')));
-
-    await runWithFakeTimers(env);
-
-    const logs = await db.prepare(`SELECT brand_id FROM scrape_logs`).all<{ brand_id: number }>();
-    const loggedIds = logs.results.map(r => r.brand_id);
-
-    // Only brand 2 (stockist_api, active) should be attempted
-    expect(loggedIds).toContain(2);
-    expect(loggedIds).not.toContain(1); // manual skipped
-    expect(loggedIds).not.toContain(3); // inactive skipped
-  });
-
-  it('skips brands with include_in_global = 0', async () => {
-    const { db, env } = freshEnv();
-    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags, active, include_in_global) VALUES (1, 'Excluded Brand', 'excluded', 'stockist_api', 'https://example.com', '[]', 1, 0)`).run();
-    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags, active, include_in_global) VALUES (2, 'Included Brand', 'included', 'stockist_api', 'https://example.com', '[]', 1, 1)`).run();
-
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('expected in test')));
-
-    await runWithFakeTimers(env);
-
-    const logs = await db.prepare(`SELECT brand_id FROM scrape_logs`).all<{ brand_id: number }>();
-    const loggedIds = logs.results.map(r => r.brand_id);
-
-    expect(loggedIds).toContain(2);
-    expect(loggedIds).not.toContain(1); // include_in_global=0 excluded
   });
 });
