@@ -328,6 +328,22 @@ describe('/admin/ai-usage Workers AI neurons', () => {
   });
 });
 
+describe('/admin/ai-usage failed calls', () => {
+  it('counts failed calls and lists their errors', async () => {
+    const { db, ctx } = setup();
+    await db.prepare(`INSERT INTO ai_usage_events (task, model, cost_usd, error) VALUES ('brand_stockists', 'claude-haiku-5-5', 0, 'Claude API error: 400 Your credit balance is too low')`).run();
+    await db.prepare(`INSERT INTO ai_usage_events (task, model, cost_usd) VALUES ('brand_stockists', 'claude-haiku-5-5', 0.001)`).run();
+
+    const { loader } = await import('~/routes/_admin.admin.ai-usage');
+    const req = await adminRequest('http://localhost/admin/ai-usage?range=7d');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    expect(data.report.totals).toMatchObject({ calls: 2, failedCalls: 1 });
+    expect(data.report.byTaskModel[0]).toMatchObject({ calls: 2, failed_calls: 1 });
+    expect(data.report.recent.map((e: any) => e.error)).toContain('Claude API error: 400 Your credit balance is too low');
+  });
+});
+
 describe('usageRange', () => {
   const today = new Date('2026-10-16T15:00:00Z');
 

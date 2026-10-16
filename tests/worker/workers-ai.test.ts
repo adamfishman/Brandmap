@@ -113,7 +113,8 @@ describe('Workers AI provider', () => {
     await setTask(db, 'websites', GEMMA);
 
     await expect(callAi(env, 'websites', { max_tokens: 4096, messages: hi })).rejects.toThrow('web search error: 402 insufficient credits');
-    expect(await db.prepare(`SELECT web_search_requests FROM ai_usage_events`).first('web_search_requests')).toBe(1);
+    expect(await db.prepare(`SELECT web_search_requests, error FROM ai_usage_events`).first())
+      .toEqual({ web_search_requests: 1, error: 'Workers AI web search error: 402 insufficient credits' });
   });
 
   it('throws on a cut-off answer so the item is retried', async () => {
@@ -121,6 +122,16 @@ describe('Workers AI provider', () => {
     await setTask(db, 'store_brands', GEMMA);
     await expect(callAi(env, 'store_brands', { max_tokens: 100, messages: hi })).rejects.toThrow('ran out of tokens');
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM ai_usage_events`).first('n')).toBe(1);
+  });
+
+  it('records a model call that fails before answering', async () => {
+    const { db, env, run } = setup([]);
+    run.mockRejectedValueOnce(new Error('3040: Capacity temporarily exceeded'));
+    await setTask(db, 'brand_stockists', GEMMA);
+
+    await expect(callAi(env, 'brand_stockists', { max_tokens: 100, messages: hi }, { brandId: undefined })).rejects.toThrow('3040');
+    expect(await db.prepare(`SELECT model, input_tokens, error FROM ai_usage_events`).first())
+      .toEqual({ model: GEMMA, input_tokens: 0, error: '3040: Capacity temporarily exceeded' });
   });
 
   it('stops for the day at the neuron limit', async () => {

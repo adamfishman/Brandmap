@@ -155,6 +155,38 @@ describe('usage recording', () => {
     expect(await callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] })).toBe('answer');
   });
 
+  it('records a rejected request with the API error message, and throws it', async () => {
+    const { db, env } = freshEnv();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } }),
+      { status: 400 },
+    )));
+
+    await expect(callAi(env, 'brand_stockists', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] }, { brandId: undefined }))
+      .rejects.toThrow('Claude API error: 400 Your credit balance is too low');
+    expect(await db.prepare(`SELECT * FROM ai_usage_events`).first()).toMatchObject({
+      task: 'brand_stockists', model: 'claude-haiku-5-5', input_tokens: 0, output_tokens: 0, cost_usd: 0,
+      error: 'Claude API error: 400 Your credit balance is too low to access the Anthropic API.',
+    });
+  });
+
+  it('records a request that never reached the API', async () => {
+    const { db, env } = freshEnv();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connection reset'); }));
+    await expect(callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] })).rejects.toThrow('connection reset');
+    expect(await db.prepare(`SELECT error FROM ai_usage_events`).first('error')).toBe('Request failed: connection reset');
+  });
+
+  it('records successful calls with no error, and refusals with one', async () => {
+    const { db, env } = freshEnv();
+    stubClaude();
+    await callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] });
+    stubClaude({ stop_reason: 'refusal', content: [] });
+    await callAi(env, 'store_brands', { max_tokens: 100, messages: [{ role: 'user', content: 'hi' }] }).catch(() => {});
+    const { results } = await db.prepare(`SELECT error FROM ai_usage_events ORDER BY id`).all<any>();
+    expect(results).toEqual([{ error: null }, { error: 'Claude declined to process this request' }]);
+  });
+
   it('prices cache writes and web searches', () => {
     const model = { input_price: 2, output_price: 10, cache_write_price: 2.5, cache_read_price: 0.2 };
     expect(estimateCost(model, { cache_creation_input_tokens: 1_000_000 })).toBeCloseTo(2.5);
