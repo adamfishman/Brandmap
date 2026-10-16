@@ -6,6 +6,8 @@ const StoreMapInner = lazy(() => import("./StoreMapInner"));
 interface Props {
   stores: Array<
     Pick<Store, "id" | "name" | "lat" | "lng" | "address" | "city" | "state_region" | "region_label" | "slug">
+      // 0 = the store only carries collabs involving the brand; drawn as a muted pin
+      & { mainline?: number }
   >;
 }
 

@@ -7,6 +7,7 @@
  */
 
 import type { Env } from "./index";
+import { callClaude } from "./claude";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
 
@@ -183,33 +184,12 @@ If no stores are found, return an empty array: []
 PAGE CONTENT:
 ${cleanHtml}`;
 
-  const claudeRes = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-api-key": env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: "claude-haiku-5-5",
-      max_tokens: 16000,
-      output_config: { effort: "low" },
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
+  const text = await callClaude(env, "brand_stockists", {
+    max_tokens: 16000,
+    messages: [{ role: "user", content: prompt }],
+  }, { brandId: brand.id });
 
-  if (!claudeRes.ok) {
-    throw new Error(`Claude API error: ${claudeRes.status}`);
-  }
-
-  const claudeData = await claudeRes.json() as any;
-  if (claudeData.stop_reason === "refusal") {
-    throw new Error("Claude declined to process this page");
-  }
-  // Thinking blocks may precede the answer, so find the text block rather than taking content[0]
-  const text: string = claudeData.content?.find((b: any) => b.type === "text")?.text ?? "[]";
-
-  return parseStoreArray(text);
+  return parseStoreArray(text || "[]");
 }
 
 // ─────────────────────────────────────────────────────────────

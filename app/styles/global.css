@@ -352,6 +352,33 @@ code, .mono {
   }
 }
 
+/* Cards that hold their own links: the name link covers the card, inner links sit above it */
+.brand-card__link { color: inherit; }
+.brand-card__link::after { content: ""; position: absolute; inset: 0; z-index: 0; }
+.brand-card__link:hover { color: inherit; }
+
+.brand-card__collabs {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.brand-card__collabs a {
+  position: relative;
+  z-index: 1;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.collab-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+}
+
 .brand-card__store-count {
   font-family: var(--font-mono);
   font-size: 0.7rem;
@@ -1003,6 +1030,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   box-shadow: 0 0 0 3px rgba(212,154,58,.3), 0 2px 4px rgba(0,0,0,.55);
 }
 
+.rivet-pin--muted {
+  opacity: 0.55;
+  filter: grayscale(0.6);
+  box-shadow: 0 0 0 2px rgba(212,154,58,.15), 0 1px 3px rgba(0,0,0,.45);
+}
+
 /* Popups are loomstate paper with a selvedge-ID top edge */
 .leaflet-popup {
   --text-muted: #4A5468;
@@ -1281,6 +1314,59 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
+}
+
+/* Compact controls on one line, e.g. a model picker in a table cell */
+.admin-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.admin-inline-form label {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.admin-inline-form select,
+.admin-inline-form input {
+  padding: 0.35rem 0.6rem;
+  background: var(--field);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: var(--field-text);
+  color-scheme: light;
+  outline: none;
+}
+
+.admin-inline-form select:focus,
+.admin-inline-form input:focus { box-shadow: 0 0 0 2px var(--thread); }
+
+.admin-panel {
+  background: var(--surface);
+  padding: 1.5rem;
+  border-radius: var(--radius);
+}
+
+.admin-change-list {
+  list-style: none;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.admin-change-list li {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.85rem;
 }
 
 /* ── Status badges ──────────────────────────────────────── */

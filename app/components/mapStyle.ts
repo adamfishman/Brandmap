@@ -14,6 +14,14 @@ export const rivetIcon = L.divIcon({
   popupAnchor: [0, -10],
 });
 
+// Store that only carries collabs involving the brand: dimmed rivet
+export const mutedRivetIcon = L.divIcon({
+  className: "rivet-pin rivet-pin--muted",
+  iconSize: [14, 14],
+  iconAnchor: [7, 7],
+  popupAnchor: [0, -8],
+});
+
 // City-level (approximate) stores: dashed gold-thread ring
 export const approxPathOptions: L.PathOptions = {
   color: "#D49A3A",

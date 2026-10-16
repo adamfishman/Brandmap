@@ -49,6 +49,12 @@ export default function AdminLayout() {
           <NavLink to="/admin/logs" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Scrape Logs
           </NavLink>
+          <NavLink to="/admin/ai-models" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
+            AI Models
+          </NavLink>
+          <NavLink to="/admin/ai-usage" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
+            AI Usage
+          </NavLink>
           <div style={{ marginTop: "auto", paddingTop: "2rem" }}>
             <Link to="/" className="admin-nav-link" style={{ fontSize: "0.75rem" }} onClick={close}>
               ← Public site

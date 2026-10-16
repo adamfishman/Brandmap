@@ -52,11 +52,38 @@ export interface Store {
 export type GeocodeStatus = "exact" | "approx" | "manual" | "failed";
 
 export interface BrandStore {
+  id: number;
   brand_id: number;
   store_id: number;
   confirmed: number;
   source: string;
   relationship: BrandStoreRelationship;
+  mainline: number; // 1 = carries the brand's own line, 0 = only collabs involving it
+}
+
+// Qualifies a brand_stores link: "sacai x Carhartt WIP" at a store is the sacai link
+// plus a collab with partner "Carhartt WIP". A collab is never a brand of its own.
+export interface BrandStoreCollab {
+  id: number;
+  brand_store_id: number;
+  partner_name: string;
+  partner_brand_id: number | null; // set when the partner is a tracked brand
+  store_exclusive: number; // 1 = made with the store itself
+  source_label: string | null; // raw text as the store listed it
+  created_at: string;
+  // Added by the db layer: the partner's slug when it's an active brand, for linking
+  partner_slug?: string | null;
+}
+
+// A collab where the brand being viewed is the partner, with the owning brand and store
+export interface PartnerCollab {
+  id: number;
+  owner_name: string;
+  owner_slug: string | null; // null when the owning brand isn't public
+  partner_name: string;
+  store_exclusive: number;
+  store_name: string;
+  store_slug: string;
 }
 
 // 'own' marks a brand's own shop (e.g. a flagship) rather than an independent stockist.
@@ -74,12 +101,13 @@ export interface ScrapeLog {
 }
 
 export interface StoreWithBrands extends Store {
-  brands: (Brand & { relationship?: BrandStoreRelationship })[];
+  brands: (Brand & { relationship?: BrandStoreRelationship; mainline?: number; collabs?: BrandStoreCollab[] })[];
 }
 
 export interface BrandWithStores extends Brand {
-  stores: (Store & { relationship?: BrandStoreRelationship })[];
+  stores: (Store & { relationship?: BrandStoreRelationship; mainline?: number })[];
   parsedTags: string[];
+  partnerCollabs?: PartnerCollab[];
 }
 
 export interface BrandListItem extends BrandWithStores {

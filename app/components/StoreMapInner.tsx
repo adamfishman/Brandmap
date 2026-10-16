@@ -1,10 +1,12 @@
 import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
-import { TILE_ATTRIBUTION, TILE_URL, rivetIcon } from "./mapStyle";
+import { TILE_ATTRIBUTION, TILE_URL, mutedRivetIcon, rivetIcon } from "./mapStyle";
 import type { Store } from "~/lib/types";
 
 interface Props {
   stores: Array<
     Pick<Store, "id" | "name" | "lat" | "lng" | "address" | "city" | "state_region" | "region_label" | "slug">
+      // 0 = the store only carries collabs involving the brand; drawn as a muted pin
+      & { mainline?: number }
   >;
 }
 
@@ -23,7 +25,7 @@ export default function StoreMapInner({ stores }: Props) {
           url={TILE_URL}
         />
         {validStores.map((store) => (
-          <Marker key={store.id} position={[store.lat!, store.lng!]} icon={rivetIcon}>
+          <Marker key={store.id} position={[store.lat!, store.lng!]} icon={store.mainline === 0 ? mutedRivetIcon : rivetIcon}>
             <Popup>
               <div className="map-popup">
                 <strong className="map-popup__name">{store.name}</strong>
@@ -31,6 +33,7 @@ export default function StoreMapInner({ stores }: Props) {
                   {[store.city, store.region_label ?? store.state_region].filter(Boolean).join(", ")}
                 </div>
                 {store.address && <div className="map-popup__address">{store.address}</div>}
+                {store.mainline === 0 && <div className="map-popup__location">Collabs only</div>}
                 <a href={`/stores/${store.slug}`} className="map-popup__link">
                   View store →
                 </a>
