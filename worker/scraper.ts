@@ -57,7 +57,7 @@ export class RateLimitedError extends Error {
   }
 }
 
-function throwIfRateLimited(res: Response, url: string): void {
+export function throwIfRateLimited(res: Response, url: string): void {
   if (res.status !== 429) return;
   const header = res.headers.get("Retry-After");
   const seconds = header === null ? NaN : Number(header);

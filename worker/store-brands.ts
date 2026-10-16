@@ -11,8 +11,8 @@
 
 import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
-import { finishScrapeLog, startScrapeLog } from "./scrape-log";
-import { fetchWithRetry, slugify, stripTags } from "./scraper";
+import { finishScrapeLog, markScrapeRunning, startScrapeLog } from "./scrape-log";
+import { fetchWithRetry, RateLimitedError, slugify, stripTags, throwIfRateLimited } from "./scraper";
 
 export interface StoreForBrandScrape {
   id: number;
@@ -44,11 +44,21 @@ const JUNK_NAMES = new Set([
   "sale", "new-arrivals", "new", "archive", "shipping", "test", "sample", "various", "other", "misc",
 ]);
 
+// Logs the scrape as running while it works, then with its outcome. A scrape sent to the
+// queue passes the log row it was queued under (worker/scrape-queue.ts), and can ask for a
+// 429 to be rethrown as RateLimitedError, leaving the row and the store for a later try.
 export async function scrapeStoreBrands(
   store: StoreForBrandScrape,
   env: AiEnv,
+  opts: { queuedLogId?: number; retryRateLimited?: boolean } = {},
 ): Promise<StoreBrandScrapeResult> {
-  const logId = await startScrapeLog(env, { storeId: store.id });
+  let logId: number;
+  if (opts.queuedLogId) {
+    logId = opts.queuedLogId;
+    await markScrapeRunning(env, logId);
+  } else {
+    logId = await startScrapeLog(env, { storeId: store.id });
+  }
   try {
     if (!store.website_url) throw new Error("Store has no website URL");
     const origin = new URL(store.website_url).origin;
@@ -70,6 +80,7 @@ export async function scrapeStoreBrands(
 
     return { method, found: cleaned.length, linked, newBrands, collabs };
   } catch (err) {
+    if (opts.retryRateLimited && err instanceof RateLimitedError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     // Record the attempt so the batch moves on instead of retrying a broken site every run
     await env.DB.prepare(`UPDATE stores SET brands_scraped_at = datetime('now') WHERE id = ?`)
@@ -86,6 +97,8 @@ export async function fetchShopifyVendors(origin: string): Promise<string[] | nu
     const res = await fetchWithRetry(`${origin}/products.json?limit=${SHOPIFY_PAGE_SIZE}&page=${page}`, {
       headers: { ...BROWSER_HEADERS, Accept: "application/json" },
     });
+    // A rate-limited Shopify store is still a Shopify store: try again later, not the HTML path
+    throwIfRateLimited(res, origin);
     if (!res.ok) return page === 1 ? null : vendors;
     let data: { products?: { vendor?: string }[] };
     try {
@@ -179,6 +192,7 @@ function htmlToText(html: string): string {
 
 async function fetchHtml(url: string): Promise<string> {
   const res = await fetchWithRetry(url, { headers: { ...BROWSER_HEADERS, Accept: "text/html,application/xhtml+xml" } });
+  throwIfRateLimited(res, url);
   if (!res.ok) throw new Error(`Fetch ${url} returned ${res.status}`);
   return res.text();
 }

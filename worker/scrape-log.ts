@@ -77,13 +77,16 @@ export async function finishScrapeLog(
   `).bind(status, found, added, message, id).run();
 }
 
-// Brands with a scrape already queued or running, so sending again doesn't double up
-export async function brandsWithActiveScrape(env: Pick<Env, "DB">): Promise<Set<number>> {
-  const { results } = await env.DB.prepare(`
-    SELECT DISTINCT brand_id FROM scrape_logs l
-    WHERE brand_id IS NOT NULL AND status IN ('queued', 'running') AND NOT (${staleSql("l")})
-  `).all<{ brand_id: number }>();
-  return new Set(results.map((r) => r.brand_id));
+// Brands (brand_id) or stores (store_id) with a scrape queued or running, as a subquery;
+// stale rows don't count, so a scrape that never finished can be sent again
+export function activeScrapeIdsSql(column: "brand_id" | "store_id"): string {
+  return `SELECT ${column} FROM scrape_logs l
+    WHERE ${column} IS NOT NULL AND status IN ('queued', 'running') AND NOT (${staleSql("l")})`;
+}
+
+export async function activeScrapeIds(env: Pick<Env, "DB">, column: "brand_id" | "store_id"): Promise<Set<number>> {
+  const { results } = await env.DB.prepare(activeScrapeIdsSql(column)).all<Record<string, number>>();
+  return new Set(results.map((r) => r[column]));
 }
 
 export async function expireStaleScrapeLogs(env: Pick<Env, "DB">): Promise<void> {

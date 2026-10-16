@@ -3,13 +3,15 @@
  * admin dashboard (one batch per request):
  *   geocode      — fill in lat/lng for stores missing coordinates
  *   websites     — web-search for stores missing a website (saved as suggestions)
- *   store_brands — scrape store websites for the brands they carry
+ *   store_brands — scrape store websites for the brands they carry (sent to the scrape queue,
+ *                  worker/scrape-queue.ts, which runs each store as its own job)
  *   enrich_brands — fill in brand details by web search; publish or reject discovered brands
  */
 
 import type { Env } from "./index";
 import { geocodeStore, NOMINATIM_GAP_MS } from "./geocode";
-import { scrapeStoreBrands } from "./store-brands";
+import { queueStoreScrapes } from "./scrape-queue";
+import { activeScrapeIdsSql } from "./scrape-log";
 import { findStoreWebsite } from "./website-finder";
 import { enrichBrand, ENRICH_PENDING_WHERE } from "./brand-enrich";
 
@@ -30,8 +32,10 @@ const TABLE: Record<MaintenanceTask, "stores" | "brands"> = {
 const PENDING_WHERE: Record<MaintenanceTask, string> = {
   geocode: `active = 1 AND is_online_only = 0 AND (lat IS NULL OR lng IS NULL) AND geocode_status IS NULL`,
   websites: `active = 1 AND (website_url IS NULL OR website_url = '') AND website_searched_at IS NULL`,
+  // Stores already queued or being scraped aren't pending; they're on their way
   store_brands: `active = 1 AND website_url IS NOT NULL AND website_url != ''
-    AND (brands_scraped_at IS NULL OR brands_scraped_at < datetime('now', '${STORE_BRANDS_STALE}'))`,
+    AND (brands_scraped_at IS NULL OR brands_scraped_at < datetime('now', '${STORE_BRANDS_STALE}'))
+    AND id NOT IN (${activeScrapeIdsSql("store_id")})`,
   enrich_brands: ENRICH_PENDING_WHERE,
 };
 
@@ -62,6 +66,13 @@ export async function runMaintenanceBatch(
     `SELECT * FROM ${TABLE[task]} WHERE ${PENDING_WHERE[task]} ORDER BY ${ORDER_BY[task]} LIMIT ?`
   ).bind(limits.maxItems).all<any>();
 
+  // Store-site scrapes are only sent to the queue here; queued ones drop out of pending
+  if (task === "store_brands") {
+    const { queued } = await queueStoreScrapes(env, rows);
+    const items = rows.map((r: any) => ({ id: r.id, name: r.name, kind: "stores" as const, ok: true, detail: "queued" }));
+    return { processed: queued, remaining: await countPending(env, task), items };
+  }
+
   const items: BatchItem[] = [];
   for (const [i, row] of rows.entries()) {
     if (i > 0 && Date.now() - started > limits.maxMs) break;
@@ -91,8 +102,8 @@ export async function runOne(env: Env, task: MaintenanceTask, store: any): Promi
       const url = await findStoreWebsite(store, env);
       return { ...base, ok: url !== null, detail: url ?? "not found" };
     }
-    const r = await scrapeStoreBrands(store, env);
-    return { ...base, ok: true, detail: `${r.found} brands (${r.method}), ${r.linked} new links, ${r.newBrands} new pending` };
+    const { queued } = await queueStoreScrapes(env, [store]);
+    return { ...base, ok: true, detail: queued ? "Brand scrape queued; follow it in the scrape logs" : "A brand scrape for this store is already queued or running" };
   } catch (err) {
     // Nominatim errors leave geocode_status NULL so the store is retried next batch
     return { ...base, ok: false, detail: err instanceof Error ? err.message : String(err) };
@@ -101,8 +112,8 @@ export async function runOne(env: Env, task: MaintenanceTask, store: any): Promi
 
 // Daily cron: work through each backlog within the scheduled handler's time limit
 export async function runDailyMaintenance(env: Env): Promise<void> {
-  // ~13 minutes in all, inside the scheduled handler's 15-minute limit. Enrichment runs
-  // after the store scrape so brands discovered today are filled in today.
+  // Inside the scheduled handler's 15-minute limit. Store-site scrapes are only queued here
+  // and run afterwards, so brands they discover are enriched by the next day's run.
   await runMaintenanceBatch(env, "geocode", { maxItems: 400, maxMs: 4 * 60_000 });
   await runMaintenanceBatch(env, "websites", { maxItems: 25, maxMs: 2 * 60_000 });
   await runMaintenanceBatch(env, "store_brands", { maxItems: 40, maxMs: 3 * 60_000 });
