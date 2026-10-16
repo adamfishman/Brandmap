@@ -48,16 +48,38 @@ export async function getScrapeBrand(env: Pick<Env, "DB">, id: number): Promise<
   ).bind(id).first<Brand>();
 }
 
+// The site kept answering 429 Too Many Requests through fetchWithRetry's retries. Shopify
+// does this to Workers in bursts that clear within minutes to hours, so a queued scrape
+// waits and tries again (worker/scrape-queue.ts) instead of failing.
+export class RateLimitedError extends Error {
+  constructor(url: string, readonly retryAfterSeconds: number | null) {
+    super(`Rate limited by ${new URL(url).hostname} (429)`);
+  }
+}
+
+function throwIfRateLimited(res: Response, url: string): void {
+  if (res.status !== 429) return;
+  const header = res.headers.get("Retry-After");
+  const seconds = header === null ? NaN : Number(header);
+  throw new RateLimitedError(url, Number.isFinite(seconds) && seconds > 0 ? seconds : null);
+}
+
 export interface BrandScrapeResult {
-  status: ScrapeStatus;
+  // 'rate_limited' only when the caller asked to retry later: the log row is left for it
+  status: ScrapeStatus | "rate_limited";
+  retryAfterSeconds?: number | null;
   stores_found: number;
   stores_added: number;
   message: string;
 }
 
 // Logs the scrape as running while it works, then with its outcome, which it also returns.
-// A scrape sent to the queue passes the log row it was queued under (worker/scrape-queue.ts).
-export async function scrapeBrand(brand: Brand, env: Env, queuedLogId?: number): Promise<BrandScrapeResult> {
+// A scrape sent to the queue passes the log row it was queued under (worker/scrape-queue.ts),
+// and can ask to get a 429 back as 'rate_limited' so it can try again later.
+export async function scrapeBrand(
+  brand: Brand, env: Env, opts: { queuedLogId?: number; retryRateLimited?: boolean } = {},
+): Promise<BrandScrapeResult> {
+  const { queuedLogId, retryRateLimited = false } = opts;
   const startTime = Date.now();
   let storesFound = 0;
   let storesAdded = 0;
@@ -104,6 +126,9 @@ export async function scrapeBrand(brand: Brand, env: Env, queuedLogId?: number):
       : "";
     return await finish("success", `Completed in ${Date.now() - startTime}ms${unresolvedNote}`);
   } catch (err) {
+    if (retryRateLimited && err instanceof RateLimitedError) {
+      return { status: "rate_limited", retryAfterSeconds: err.retryAfterSeconds, stores_found: 0, stores_added: 0, message: err.message };
+    }
     return finish("error", err instanceof Error ? err.message : String(err));
   }
 }
@@ -122,6 +147,7 @@ async function scrapeStockistApi(brand: Brand, env: Env): Promise<ScrapedStore[]
     headers: { "User-Agent": "Brandmap/1.0 (store locator aggregator)" }
   });
 
+  throwIfRateLimited(res, url);
   if (!res.ok) throw new Error(`Stockist API returned ${res.status}`);
   const data = await res.json() as any[];
 
@@ -372,6 +398,7 @@ async function fetchPageHtml(url: string): Promise<string> {
   const apiUrl = zendeskArticleApiUrl(url);
   if (apiUrl) {
     const res = await fetchWithRetry(apiUrl, { headers: { ...BROWSER_HEADERS, Accept: "application/json" } });
+    throwIfRateLimited(res, apiUrl);
     if (!res.ok) throw new Error(`Zendesk API returned ${res.status}`);
     const data = await res.json() as { article?: { body?: string } };
     if (!data.article?.body) throw new Error("Zendesk API returned no article body");
@@ -379,6 +406,7 @@ async function fetchPageHtml(url: string): Promise<string> {
   }
 
   const res = await fetchWithRetry(url, { headers: BROWSER_HEADERS });
+  throwIfRateLimited(res, url);
   if (!res.ok) throw new Error(`Fetch returned ${res.status}`);
   return res.text();
 }

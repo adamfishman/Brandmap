@@ -11,7 +11,10 @@ import { getRecentScrapeLogs } from '~/lib/db.server';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 function freshEnv() {
   const db = makeD1(MIGRATIONS);
@@ -24,8 +27,8 @@ const insertBrand = (db: D1Database, id: number, extra = `'html_static', 'https:
     VALUES (${id}, 'Brand ${id}', 'brand-${id}', '[]', ${extra})`).run();
 
 // A one-message batch like the queue delivers, with ack/retry spies
-function batchOf(body: ScrapeMessage) {
-  const message = { id: 'm1', timestamp: new Date(), attempts: 1, body, ack: vi.fn(), retry: vi.fn() };
+function batchOf(body: ScrapeMessage, attempts = 1) {
+  const message = { id: 'm1', timestamp: new Date(), attempts, body, ack: vi.fn(), retry: vi.fn() };
   return { batch: { queue: 'brandmap-scrapes', messages: [message], ackAll: vi.fn(), retryAll: vi.fn() } as any, message };
 }
 
@@ -111,6 +114,80 @@ describe('handleScrapeBatch', () => {
     await handleScrapeBatch(batch, env);
     expect(await logs(db)).toMatchObject([{ status: 'skipped', message: 'Brand no longer exists' }]);
     expect(message.ack).toHaveBeenCalled();
+  });
+});
+
+describe('rate-limited scrapes', () => {
+  // fetchWithRetry sleeps between its own retries; fast-forward through them
+  async function runHandler(env: any, batch: any) {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const done = handleScrapeBatch(batch, env);
+    await vi.runAllTimersAsync();
+    await done;
+  }
+
+  async function queuedBrand(db: D1Database) {
+    await insertBrand(db, 1);
+    return (await db.prepare(`INSERT INTO scrape_logs (brand_id, status) VALUES (1, 'queued') RETURNING id`).first<any>()).id as number;
+  }
+
+  const stub429 = (headers: Record<string, string> = {}) =>
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('slow down', { status: 429, headers })));
+
+  it('go back to the queue with a delay, still queued, instead of failing', async () => {
+    const { db, env } = freshEnv();
+    const logId = await queuedBrand(db);
+    stub429();
+    const { batch, message } = batchOf({ kind: 'brand', brandId: 1, logId });
+
+    await runHandler(env, batch);
+
+    expect(message.retry).toHaveBeenCalledWith({ delaySeconds: 300 });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(await logs(db)).toMatchObject([{
+      id: logId, status: 'queued', finished_at: null,
+      message: 'Rate limited by b1.example (429); trying again in 5 min (retry 1 of 3)',
+    }]);
+  });
+
+  it('wait longer on each retry, or as long as the site asks', async () => {
+    const { db, env } = freshEnv();
+    const logId = await queuedBrand(db);
+
+    stub429();
+    const second = batchOf({ kind: 'brand', brandId: 1, logId }, 3);
+    await runHandler(env, second.batch);
+    expect(second.message.retry).toHaveBeenCalledWith({ delaySeconds: 3600 });
+    expect((await logs(db))[0].message).toContain('trying again in 1 h (retry 3 of 3)');
+
+    stub429({ 'Retry-After': '1200' });
+    const first = batchOf({ kind: 'brand', brandId: 1, logId }, 1);
+    await runHandler(env, first.batch);
+    expect(first.message.retry).toHaveBeenCalledWith({ delaySeconds: 1200 });
+  });
+
+  it('fail once the retries are used up', async () => {
+    const { db, env } = freshEnv();
+    const logId = await queuedBrand(db);
+    stub429();
+    const { batch, message } = batchOf({ kind: 'brand', brandId: 1, logId }, 4);
+
+    await runHandler(env, batch);
+
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalled();
+    expect(await logs(db)).toMatchObject([{ id: logId, status: 'error', message: 'Rate limited by b1.example (429)' }]);
+  });
+
+  it('other errors still fail at once', async () => {
+    const { db, env } = freshEnv();
+    const logId = await queuedBrand(db);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('gone', { status: 404 })));
+    const { batch, message } = batchOf({ kind: 'brand', brandId: 1, logId });
+
+    await runHandler(env, batch);
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(await logs(db)).toMatchObject([{ status: 'error', message: 'Fetch returned 404' }]);
   });
 });
 
