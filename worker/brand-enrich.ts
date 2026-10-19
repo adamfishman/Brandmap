@@ -1,11 +1,12 @@
 /**
  * Brand enrichment: fills in a brand's missing website, Instagram, store locator,
  * description and tags with Claude + web search.
- *   - Brands discovered on store sites (review_status 'pending') are published once
- *     filled in, or rejected (with the reason in review_note) when they aren't a brand at
+ *   - Brands discovered on store sites (review_status 'pending') wait until an admin picks
+ *     one to research on /admin/review. Researched, it is published once filled in, or rejected (with the reason in review_note) when they aren't a brand at
  *     all or don't fit Brandmap: fast fashion, mass-market, or no evidence of quality.
  *     A discovered brand whose website matches an existing brand is merged into it.
- *   - Curated brands only get blank fields filled; nothing they have is overwritten.
+ *   - Curated brands only get blank fields filled; nothing they have is overwritten. These are
+ *     the only brands the maintenance batch enriches on its own.
  */
 
 import type { Env } from "./index";
@@ -39,13 +40,12 @@ export interface EnrichmentAnswer {
 
 export type EnrichOutcome = "published" | "updated" | "merged" | "rejected";
 
-// Brands needing enrichment: discovered ones, plus active curated brands with blank fields
-export const ENRICH_PENDING_WHERE = `enriched_at IS NULL AND (
-  review_status = 'pending'
-  OR (review_status IS NULL AND active = 1 AND (
-    website_url IS NULL OR website_url = '' OR instagram_url IS NULL OR instagram_url = ''
-    OR store_locator_url IS NULL OR store_locator_url = ''
-    OR sustainability_notes IS NULL OR sustainability_notes = '' OR tags = '[]')))`;
+// Brands the batch enriches: active curated brands with blank fields. Discovered brands wait
+// until an admin picks one to research (/admin/review), so AI spend goes on brands chosen by hand.
+export const ENRICH_PENDING_WHERE = `enriched_at IS NULL AND review_status IS NULL AND active = 1 AND (
+  website_url IS NULL OR website_url = '' OR instagram_url IS NULL OR instagram_url = ''
+  OR store_locator_url IS NULL OR store_locator_url = ''
+  OR sustainability_notes IS NULL OR sustainability_notes = '' OR tags = '[]')`;
 
 const MAX_TAGS = 6;
 

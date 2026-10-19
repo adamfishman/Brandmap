@@ -6,7 +6,8 @@
  *                  cron sends these to the scrape queue, one store per job)
  *   store_brands — scrape store websites for the brands they carry (sent to the scrape queue,
  *                  worker/scrape-queue.ts, which runs each store as its own job)
- *   enrich_brands — fill in brand details by web search; publish or reject discovered brands
+ *   enrich_brands — fill in curated brands' blank details by web search (discovered brands
+ *                  are only researched when picked on /admin/review)
  *                  (the daily cron sends these to the scrape queue, one brand per job)
  * A batch stops at the first error later items would hit too (isStopError: out of credits,
  * subrequests used up), so one outage doesn't fail the whole backlog item by item.
@@ -56,8 +57,7 @@ const ORDER_BY: Record<MaintenanceTask, string> = {
   geocode: "id",
   websites: "id",
   store_brands: "brands_scraped_at IS NOT NULL, brands_scraped_at, id",
-  // Discovered brands first: they stay hidden until enriched
-  enrich_brands: "review_status IS NULL, id",
+  enrich_brands: "id",
 };
 
 export interface BatchItem { id: number; name: string; kind: "stores" | "brands"; ok: boolean; detail: string }

@@ -58,7 +58,7 @@ const MAINTENANCE: { task: MaintenanceTask; label: string; help: string }[] = [
   { task: "geocode", label: "Geocode stores", help: "stores without map coordinates (OpenStreetMap, ~1/sec)" },
   { task: "websites", label: "Find websites", help: "stores without a website (web search; results go to Review)" },
   { task: "store_brands", label: "Scrape store sites", help: "store websites not scraped for brands in 30 days (queued; each runs in the background, see the scrape logs)" },
-  { task: "enrich_brands", label: "Enrich brands", help: "brands to fill in by web search (new ones publish or get rejected for fit)" },
+  { task: "enrich_brands", label: "Enrich brands", help: "curated brands with blank fields to fill in by web search" },
 ];
 
 export default function AdminDashboard() {

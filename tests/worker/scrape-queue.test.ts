@@ -323,7 +323,8 @@ describe('daily maintenance', () => {
   it('queues website searches and brand enrichments instead of calling AI in the cron', async () => {
     const { db, env, queue } = freshEnv();
     await insertStore(db, 1);
-    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (5, 'Kapital', 'kapital', '[]', 0, 'pending')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES
+      (5, 'Kapital', 'kapital', '[]', 1, NULL), (6, 'Found on a store site', 'found', '[]', 0, 'pending')`).run();
     const fetchMock = vi.fn(async (_url: string) => Response.json([]));
     vi.stubGlobal('fetch', fetchMock);
     const waits: Promise<unknown>[] = [];

@@ -587,6 +587,24 @@ export async function getRejectedBrands(context: AppContext, limit = 300) {
   return result.results;
 }
 
+// Brands found on store sites and not yet researched, the most widely stocked first
+export async function getDiscoveredBrands(context: AppContext, limit = 100) {
+  const db = getDB(context);
+  const result = await db.prepare(`
+    SELECT b.id, b.name, COUNT(bs.store_id) AS store_count,
+           (SELECT GROUP_CONCAT(name, ', ') FROM (
+              SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
+              WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names
+    FROM brands b
+    LEFT JOIN brand_stores bs ON bs.brand_id = b.id
+    WHERE b.review_status = 'pending'
+    GROUP BY b.id
+    ORDER BY store_count DESC, b.name COLLATE NOCASE
+    LIMIT ?
+  `).bind(limit).all<{ id: number; name: string; store_count: number; store_names: string | null }>();
+  return result.results;
+}
+
 // Overrides an auto-rejection: the brand goes live with the links scrapes kept for it
 export async function publishRejectedBrand(context: AppContext, id: number): Promise<void> {
   const db = getDB(context);

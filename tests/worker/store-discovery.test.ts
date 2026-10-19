@@ -11,7 +11,7 @@ import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finde
 import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
 import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
 import {
-  acceptSuggestedWebsite, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
+  acceptSuggestedWebsite, getDiscoveredBrands, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
 } from '~/lib/db.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -517,13 +517,26 @@ describe('enrichment', () => {
     });
   });
 
-  it('queues discovered brands and curated brands with blank fields, once', async () => {
+  it('queues only curated brands with blank fields, once; discovered ones wait to be picked', async () => {
     const { db, env } = await setup();
     await discovered(db, 2, 'Kapital');
     await db.prepare(`INSERT INTO brands (id, name, slug, tags, active) VALUES (3, 'Hidden', 'hidden', '[]', 0)`).run();
-    expect(await countPending(env, 'enrich_brands')).toBe(2); // Kapital + Matias (no instagram/locator)
+    expect(await countPending(env, 'enrich_brands')).toBe(1); // Matias (no instagram/locator)
     await db.prepare(`UPDATE brands SET enriched_at = datetime('now') WHERE id = 1`).run();
-    expect(await countPending(env, 'enrich_brands')).toBe(1);
+    expect(await countPending(env, 'enrich_brands')).toBe(0);
+  });
+
+  it('lists discovered brands for review, the most widely stocked first', async () => {
+    const { db } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (2, 'Clutch Cafe', 'clutch-cafe')`).run();
+    await discovered(db, 2, 'Kapital');
+    await discovered(db, 3, 'Anatomica');
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (3, 2, 0, 'store_site')`).run();
+
+    expect(await getDiscoveredBrands(makeContext(db))).toEqual([
+      { id: 3, name: 'Anatomica', store_count: 2, store_names: 'Clutch Cafe, FERA' },
+      { id: 2, name: 'Kapital', store_count: 1, store_names: 'FERA' },
+    ]);
   });
 
   it('normalizes and dedupes tags', () => {
