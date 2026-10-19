@@ -128,6 +128,10 @@ Check scrapes at `/admin/logs` (`worker/scrape-log.ts`). A queued scrape gets it
 
 A daily cron (4am UTC) works through these backlogs in time-boxed batches (`worker/maintenance.ts`). Each can also be run from the admin dashboard, which loops one small batch per request, or for a single store from its admin page. Store-site scrapes are only sent to the scrape queue by all three (40 stores a day from the cron), and run from there one store at a time, with the same retry-later on 429; a store already queued or being scraped isn't sent again or counted as pending.
 
+The cron also only queues website searches (25 stores a day) and brand enrichments (100 brands a day), one message per store or brand, so each AI call runs in its own invocation with its own 50-subrequest budget. Run in a single cron invocation they used up its 50 subrequests within the first few items and every later call failed. A queued item that's since been done is skipped; one that fails stays pending and is queued again the next day. Geocoding still runs in the cron itself, 12 stores a day (up to three Nominatim requests each).
+
+A batch stops at the first error that every later item would hit too: no Anthropic credits or a bad API key, no AI Gateway credits for Workers AI searches (402), the day's Workers AI neurons used up, or the invocation's subrequests used up. The dashboard shows the error and stops looping. Queued items skip a task for an hour after its latest call failed that way, so a backlog records one failure instead of one per item.
+
 | Task | What it does |
 |---|---|
 | Geocode | Fills `lat`/`lng` from OpenStreetMap Nominatim (1 request/sec): street address first, then the shop by name in its city, then the city centre. `stores.geocode_status` records `exact`, `approx` (city centre — drawn as a dashed circle on the map), `manual` (edited in admin) or `failed`. Clear a store's coordinates in admin to re-queue it. |

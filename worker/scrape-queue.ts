@@ -6,6 +6,9 @@
  *   - Store-site brand scrapes: the store page's button, the dashboard's Scrape store sites
  *     and the daily batch send one message per store (queueStoreScrapes, via maintenance.ts).
  *   Each gets a 'queued' scrape_logs row and the sender returns at once.
+ *   - The daily cron's website searches and brand enrichments go through here too, one
+ *     message per store or brand (queueMaintenance in maintenance.ts), so each AI call gets
+ *     its own subrequest budget. They log to ai_usage_events, not scrape_logs.
  *   - The worker's queue handler (handleScrapeBatch) runs each scrape as its own invocation:
  *     up to 15 minutes, and its own 50-subrequest budget on the Workers Free plan.
  *   - wrangler.toml takes messages one at a time, one invocation at a time, so scrapes don't
@@ -19,6 +22,7 @@ import type { Env } from "./index";
 import { getScrapeBrand, RateLimitedError, scrapeBrand, type Brand } from "./scraper";
 import { scrapeStoreBrands, type StoreForBrandScrape } from "./store-brands";
 import { activeScrapeIds, expireStaleScrapeLogs, finishScrapeLog, queueScrapeLog, requeueScrapeLog } from "./scrape-log";
+import type { QueuedMaintenanceTask } from "./maintenance";
 
 export interface BrandScrapeMessage {
   kind: "brand";
@@ -32,7 +36,16 @@ export interface StoreScrapeMessage {
   logId: number;
 }
 
-export type ScrapeMessage = BrandScrapeMessage | StoreScrapeMessage;
+// A website search or brand enrichment from the daily maintenance run (worker/maintenance.ts)
+export interface MaintenanceMessage {
+  kind: "maintenance";
+  task: QueuedMaintenanceTask;
+  id: number;
+}
+
+// The messages that run a scrape under a scrape_logs row
+type ScrapeJob = BrandScrapeMessage | StoreScrapeMessage;
+export type ScrapeMessage = ScrapeJob | MaintenanceMessage;
 
 // sendBatch takes at most 100 messages
 const SEND_BATCH = 100;
@@ -57,12 +70,12 @@ export function queueStoreScrapes(env: Pick<Env, "DB" | "SCRAPE_QUEUE">, stores:
   return queueScrapes(env, "store", stores.map((s) => s.id));
 }
 
-async function queueScrapes(env: Pick<Env, "DB" | "SCRAPE_QUEUE">, kind: ScrapeMessage["kind"], ids: number[]): Promise<QueueResult> {
+async function queueScrapes(env: Pick<Env, "DB" | "SCRAPE_QUEUE">, kind: ScrapeJob["kind"], ids: number[]): Promise<QueueResult> {
   await expireStaleScrapeLogs(env);
   const active = await activeScrapeIds(env, kind === "brand" ? "brand_id" : "store_id");
   const toSend = ids.filter((id) => !active.has(id));
 
-  const messages: ScrapeMessage[] = [];
+  const messages: ScrapeJob[] = [];
   for (const id of toSend) {
     messages.push(kind === "brand"
       ? { kind, brandId: id, logId: await queueScrapeLog(env, { brandId: id }) }
@@ -114,11 +127,15 @@ export async function handleScrapeBatch(batch: MessageBatch<ScrapeMessage>, env:
           if (err instanceof RateLimitedError) rateLimited = { message: err.message, retryAfterSeconds: err.retryAfterSeconds };
         }
       }
+    } else if (body?.kind === "maintenance") {
+      // Logs its outcome to ai_usage_events; a failed item stays pending for the next run
+      const { runQueuedMaintenance } = await import("./maintenance");
+      await runQueuedMaintenance(env, body);
     } else {
       console.error("[scrape-queue] unknown message", body);
     }
 
-    if (rateLimited && delay !== undefined) {
+    if (rateLimited && delay !== undefined && "logId" in body) {
       // Honor a longer Retry-After, within the queue's 12-hour cap on retry delays
       const delaySeconds = Math.min(Math.max(delay, rateLimited.retryAfterSeconds ?? 0), MAX_RETRY_DELAY);
       await requeueScrapeLog(env, body.logId,

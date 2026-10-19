@@ -210,6 +210,36 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+// Failures every later call would hit too until someone acts: no Anthropic credits or a bad
+// key, no AI Gateway credits for Workers AI searches, the day's neurons spent, or the
+// invocation's subrequests used up. Batches stop on these rather than fail each item.
+const STOP_ERRORS = [
+  /credit balance is too low/i,
+  /Claude API error: 401\b/,
+  /web search error: 402\b/,
+  /payment_required/i,
+  /daily limit reached/i,
+  /Too many subrequests/i,
+];
+
+export function isStopError(message: string): boolean {
+  return STOP_ERRORS.some((re) => re.test(message));
+}
+
+// How long queued items skip a task after a stop error, so a backlog of them records one
+// failure instead of one each. Items stay pending and are queued again by the next daily run.
+const STOP_PAUSE = "-1 hour";
+
+// The stop error a task's latest call failed with, if it was within STOP_PAUSE
+export async function recentStopError(env: Pick<Env, "DB">, task: AiTask): Promise<string | null> {
+  const row = await env.DB.prepare(`
+    SELECT error FROM ai_usage_events
+    WHERE task = ? AND created_at > datetime('now', '${STOP_PAUSE}')
+    ORDER BY id DESC LIMIT 1
+  `).bind(task).first<{ error: string | null }>();
+  return row?.error && isStopError(row.error) ? row.error : null;
+}
+
 // ── Anthropic Models API ────────────────────────────────────
 
 export interface AnthropicModel {

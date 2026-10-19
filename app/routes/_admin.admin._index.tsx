@@ -151,6 +151,11 @@ function MaintenanceRunner({ task, label, help, initialPending }: {
         const batch = await res.json() as BatchResult;
         setRemaining(batch.remaining);
         setLog((prev) => [...batch.items, ...prev].slice(0, 50));
+        // Every later item would fail the same way (e.g. out of AI credits)
+        if (batch.stopped) {
+          setError(`Stopped: ${batch.stopped}`);
+          break;
+        }
         if (batch.processed === 0 || batch.remaining === 0) break;
       }
     } catch (err) {
