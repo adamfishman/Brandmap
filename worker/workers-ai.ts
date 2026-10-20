@@ -82,6 +82,8 @@ export async function callWorkersAi(
         messages,
         max_tokens: request.max_tokens,
         ...(canSearch ? { tools: [SEARCH_TOOL] } : {}),
+        // Models without a thinking switch ignore it
+        ...(AI_TASKS[task].thinking ? {} : { chat_template_kwargs: { enable_thinking: false } }),
       }) as ChatOutput;
       rounds++;
       addUsage(usage, out.usage);

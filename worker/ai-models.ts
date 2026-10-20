@@ -13,11 +13,14 @@
 
 import type { Env } from "./index";
 
+// thinking: whether Workers AI reasoning models think before answering. The extraction tasks
+// only copy names out of a page; thinking there multiplied their output, and long stockist
+// pages ran into Workers AI's request timeout (3046).
 export const AI_TASKS = {
-  websites: { label: "Find store websites", help: "Web search for a store's own site (Dashboard → Find websites)", webSearch: true },
-  store_brands: { label: "Read store sites for brands", help: "Lists the brands a store's website sells", webSearch: false },
-  enrich_brands: { label: "Enrich brands", help: "Web search to fill in a brand and judge whether it fits", webSearch: true },
-  brand_stockists: { label: "Read brand stockist pages", help: "Pulls stores from a brand's stockist page (weekly scrape)", webSearch: false },
+  websites: { label: "Find store websites", help: "Web search for a store's own site (Dashboard → Find websites)", webSearch: true, thinking: true },
+  store_brands: { label: "Read store sites for brands", help: "Lists the brands a store's website sells", webSearch: false, thinking: false },
+  enrich_brands: { label: "Enrich brands", help: "Web search to fill in a brand and judge whether it fits", webSearch: true, thinking: true },
+  brand_stockists: { label: "Read brand stockist pages", help: "Pulls stores from a brand's stockist page (weekly scrape)", webSearch: false, thinking: false },
 } as const;
 
 export type AiTask = keyof typeof AI_TASKS;
