@@ -16,6 +16,7 @@ import {
   getStoreBySlug,
   getStoreById,
   getAllStoresAdmin,
+  getStoreStatusCounts,
   getStoreCountries,
   getStoresNearCity,
   createStore,
@@ -393,6 +394,34 @@ describe('getAllStoresAdmin', () => {
     const { stores, total } = await getAllStoresAdmin(ctx, 1, 50, { country: 'US' });
     expect(stores.map((s) => s.id).sort()).toEqual([1, 3]);
     expect(total).toBe(2);
+  });
+
+  it('filters by status, combined with country', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', country: 'US', active: 1 });
+    await insertStore(db, { id: 2, slug: 's2', country: 'US', active: 0 });
+    await insertStore(db, { id: 3, slug: 's3', country: 'CA', active: 0 });
+
+    const inactive = await getAllStoresAdmin(ctx, 1, 50, { status: 'inactive' });
+    expect(inactive.stores.map((s) => s.id).sort()).toEqual([2, 3]);
+    expect(inactive.total).toBe(2);
+
+    const usActive = await getAllStoresAdmin(ctx, 1, 50, { country: 'US', status: 'active' });
+    expect(usActive.stores.map((s) => s.id)).toEqual([1]);
+    expect(usActive.total).toBe(1);
+  });
+});
+
+describe('getStoreStatusCounts', () => {
+  it('counts active and inactive stores, optionally within a country', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', country: 'US', active: 1 });
+    await insertStore(db, { id: 2, slug: 's2', country: 'US', active: 0 });
+    await insertStore(db, { id: 3, slug: 's3', country: 'CA', active: 1 });
+
+    expect(await getStoreStatusCounts(ctx)).toEqual({ total: 3, active: 2, inactive: 1 });
+    expect(await getStoreStatusCounts(ctx, 'US')).toEqual({ total: 2, active: 1, inactive: 1 });
+    expect(await getStoreStatusCounts(ctx, 'FR')).toEqual({ total: 0, active: 0, inactive: 0 });
   });
 });
 

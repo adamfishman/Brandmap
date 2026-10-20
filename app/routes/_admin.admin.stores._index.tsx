@@ -5,7 +5,9 @@ import {
   ADMIN_STORES_PAGE_SIZE,
   getAllStoresAdmin,
   getStoreCountries,
+  getStoreStatusCounts,
   isAdminStoreSort,
+  isAdminStoreStatus,
 } from "~/lib/db.server";
 import type { AdminStoreSort } from "~/lib/db.server";
 import { countryName } from "~/lib/geo.server";
@@ -20,14 +22,18 @@ export async function loader({ request, url, context }: LoaderFunctionArgs) {
   const sort = isAdminStoreSort(sortParam) ? sortParam : undefined;
   const dir = params.get("dir") === "desc" ? "desc" : "asc";
   const country = params.get("country") || undefined;
+  const statusParam = params.get("status");
+  const status = isAdminStoreStatus(statusParam) ? statusParam : undefined;
 
-  const [{ stores, total }, countries] = await Promise.all([
-    getAllStoresAdmin(context, page, ADMIN_STORES_PAGE_SIZE, { sort, dir, country }),
+  const [{ stores, total }, countries, statusCounts] = await Promise.all([
+    getAllStoresAdmin(context, page, ADMIN_STORES_PAGE_SIZE, { sort, dir, country, status }),
     getStoreCountries(context),
+    getStoreStatusCounts(context, country),
   ]);
   const pageCount = Math.max(1, Math.ceil(total / ADMIN_STORES_PAGE_SIZE));
   return {
     stores, total, page, pageCount, sort: sort ?? null, dir, country: country ?? "",
+    status: status ?? "", statusCounts,
     countries: countries
       .map((code) => ({ code, name: countryName(code) }))
       .sort((a, b) => a.name.localeCompare(b.name)),
@@ -43,7 +49,7 @@ const COLUMNS: { key: AdminStoreSort; label: string }[] = [
 ];
 
 export default function AdminStoresIndex() {
-  const { stores, total, page, pageCount, sort, dir, country, countries } = useLoaderData<typeof loader>();
+  const { stores, total, page, pageCount, sort, dir, country, countries, status, statusCounts } = useLoaderData<typeof loader>();
   const [searchParams] = useSearchParams();
   const submit = useSubmit();
 
@@ -82,8 +88,16 @@ export default function AdminStoresIndex() {
             <option key={c.code} value={c.code}>{c.name}</option>
           ))}
         </select>
+        <label htmlFor="status" style={{ fontSize: "0.85rem" }}>Status</label>
+        <select id="status" name="status" className="input" defaultValue={status} key={status} style={{ width: "auto" }}>
+          <option value="">All statuses ({statusCounts.total})</option>
+          <option value="active">Active ({statusCounts.active})</option>
+          <option value="inactive">Inactive ({statusCounts.inactive})</option>
+        </select>
         <noscript><button type="submit" className="btn">Filter</button></noscript>
-        {country && <Link to={withParams({ country: null, page: null })} className="admin-link">Clear</Link>}
+        {(country || status) && (
+          <Link to={withParams({ country: null, status: null, page: null })} className="admin-link">Clear</Link>
+        )}
       </Form>
 
       <div className="admin-table-wrap">
