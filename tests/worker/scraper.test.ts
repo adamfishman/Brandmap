@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
-import { scrapeBrand, upsertStore, slugify, parseStockistsList, stripTags } from '../../worker/scraper';
+import {
+  scrapeBrand, upsertStore, slugify, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
+} from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -134,6 +136,92 @@ describe('scrapeBrand — html_static', () => {
 
     const stores = await db.prepare(`SELECT * FROM stores`).all<{ slug: string }>();
     expect(stores.results.length).toBeGreaterThan(0);
+  });
+});
+
+describe('long stockist pages', () => {
+  // "Store 1 Portland. Store 2 Portland. …", about 20 characters per store
+  const listing = (n: number) => Array.from({ length: n }, (_, i) => `Store ${i + 1} Portland.`).join(' ');
+
+  it('keeps a page that fits in one part whole', () => {
+    expect(splitPageText('Green Shop Seattle WA')).toEqual({ parts: ['Green Shop Seattle WA'], cutOffAt: null });
+  });
+
+  it('splits a long page at spaces into overlapping parts that cover all of it', () => {
+    const text = listing(1500); // ~31k characters
+    const { parts, cutOffAt } = splitPageText(text);
+    expect(parts).toHaveLength(3);
+    expect(cutOffAt).toBeNull();
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(PAGE_PART_CHARS);
+    // Every store appears whole in some part, and neighbouring parts share text
+    for (let i = 1; i <= 1500; i++) expect(parts.some((p) => p.includes(`Store ${i} Portland.`))).toBe(true);
+    expect(parts[0].slice(-500)).toContain(parts[1].slice(0, 50));
+  });
+
+  it('stops after MAX_PAGE_PARTS and says where', () => {
+    const text = listing(5000); // ~105k characters
+    const { parts, cutOffAt } = splitPageText(text);
+    expect(parts).toHaveLength(MAX_PAGE_PARTS);
+    expect(cutOffAt).toBeGreaterThan(MAX_PAGE_PARTS * (PAGE_PART_CHARS - 1000));
+    expect(cutOffAt).toBeLessThan(text.length);
+  });
+
+  it('drops repeats of the same store in the same city', () => {
+    expect(dedupeStores([
+      { name: 'Clutch Cafe', city: 'London' }, { name: 'CLUTCH CAFE ', city: 'london' }, { name: 'Clutch Cafe', city: 'Tokyo' },
+    ])).toEqual([{ name: 'Clutch Cafe', city: 'London' }, { name: 'Clutch Cafe', city: 'Tokyo' }]);
+  });
+
+  async function longPageBrand(answers: (() => any)[]) {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags) VALUES (1, 'Full Count', 'full-count', 'html_static', 'https://fullcount.example/stockists', '[]')`).run();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('fullcount.example')) return { ok: true, status: 200, text: async () => `<html><body>${listing(1000)}</body></html>` };
+      const next = answers.shift();
+      if (!next) throw new Error('unexpected AI call');
+      return next();
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const brand = { id: 1, name: 'Full Count', slug: 'full-count', store_locator_url: 'https://fullcount.example/stockists', scrape_strategy: 'html_static' as const };
+    return { db, env, brand, fetchMock };
+  }
+  const claude = (stores: object[]) => () => ({ ok: true, status: 200, json: async () => ({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(stores) }] }) });
+  const storeNames = (db: D1Database) => db.prepare(`SELECT name FROM stores ORDER BY name`).all<{ name: string }>().then((r) => r.results.map((s) => s.name));
+
+  it('reads each part with its own AI call and saves the stores from all of them once', async () => {
+    const { db, env, brand, fetchMock } = await longPageBrand([
+      claude([{ name: 'Store 1', city: 'Portland' }, { name: 'Store 590', city: 'Portland' }]),
+      claude([{ name: 'Store 590', city: 'Portland' }, { name: 'Store 1000', city: 'Portland' }]), // 590 is in the overlap
+    ]);
+
+    expect(await scrapeBrand(brand, env)).toMatchObject({ status: 'success', stores_found: 3 });
+    expect(await storeNames(db)).toEqual(['Store 1', 'Store 1000', 'Store 590']);
+
+    const prompts = fetchMock.mock.calls.slice(1).map(([, init]: any) => JSON.parse(init.body).messages[0].content);
+    expect(prompts[0]).toContain('This is part 1 of 2 of the page');
+    expect(prompts[0]).toContain('Store 1 Portland.');
+    expect(prompts[1]).toContain('Store 1000 Portland.');
+  });
+
+  it('saves the parts that worked and logs the scrape as an error when one fails', async () => {
+    const { db, env, brand } = await longPageBrand([
+      claude([{ name: 'Store 1', city: 'Portland' }]),
+      () => { throw new Error('socket hang up'); },
+    ]);
+
+    const result = await scrapeBrand(brand, env);
+    expect(result).toMatchObject({ status: 'error', stores_found: 1, message: expect.stringContaining('Read 1 of 2 parts of the page; part 2 failed: socket hang up') });
+    expect(await storeNames(db)).toEqual(['Store 1']);
+  });
+
+  it('stops at the first part when the AI account is out of credits', async () => {
+    const { db, env, brand, fetchMock } = await longPageBrand([
+      () => ({ ok: false, status: 400, text: async () => JSON.stringify({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }) }),
+    ]);
+
+    expect(await scrapeBrand(brand, env)).toMatchObject({ status: 'error', message: expect.stringContaining('credit balance is too low') });
+    expect(fetchMock).toHaveBeenCalledTimes(2); // the page, then one AI call
+    expect(await storeNames(db)).toEqual([]);
   });
 });
 

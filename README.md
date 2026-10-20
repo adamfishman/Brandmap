@@ -103,7 +103,7 @@ Each brand has a `scrape_strategy` that controls how its stores are sourced:
 
 | Strategy | How it works |
 |---|---|
-| `html_static` | Fetches `store_locator_url`, cleans the HTML, sends it to Claude to extract store locations as JSON |
+| `html_static` | Fetches `store_locator_url`, cleans the HTML, sends it to the `brand_stockists` model to extract store locations as JSON. Pages longer than 12,000 characters are read in overlapping parts, one AI call each, up to six (72,000 characters, which covers the longest seen, Sugar Cane's ~35,000); stores found in more than one part are saved once. If a part fails, the stores from the others are still saved and the scrape is logged as an error naming the part. Before this, everything past the first 12,000 characters was dropped (about half of Full Count's list). |
 | `stockist_api` | Calls the Stockist.app JSON API directly using a per-brand key |
 | `manual` | No scraping — stores are linked manually via the admin UI |
 

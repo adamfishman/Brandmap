@@ -9,6 +9,7 @@
 import type { Env } from "./index";
 import { finishScrapeLog, markScrapeRunning, startScrapeLog, type ScrapeStatus } from "./scrape-log";
 import { callAi } from "./ai";
+import { errorMessage, isStopError } from "./ai-models";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
 
@@ -100,11 +101,14 @@ export async function scrapeBrand(
     if (!brand.store_locator_url) return await finish("skipped", "No store locator URL");
 
     let stores: ScrapedStore[] = [];
+    // Set when part of a long page couldn't be read; the stores from the rest are still saved
+    let partialError: string | undefined;
+    let note: string | undefined;
 
     if (brand.scrape_strategy === "stockist_api") {
       stores = await scrapeStockistApi(brand, env);
     } else if (brand.scrape_strategy === "html_static") {
-      stores = await scrapeHtmlStatic(brand, env);
+      ({ stores, note, partialError } = await scrapeHtmlStatic(brand, env));
     }
 
     storesFound = stores.length;
@@ -124,7 +128,8 @@ export async function scrapeBrand(
     const unresolvedNote = unresolved.size
       ? `; unrecognized ${[...unresolved].slice(0, 10).join(", ")}${unresolved.size > 10 ? ", …" : ""}`
       : "";
-    return await finish("success", `Completed in ${Date.now() - startTime}ms${unresolvedNote}`);
+    if (partialError) return await finish("error", `${partialError}${unresolvedNote}`);
+    return await finish("success", `Completed in ${Date.now() - startTime}ms${note ? `; ${note}` : ""}${unresolvedNote}`);
   } catch (err) {
     if (retryRateLimited && err instanceof RateLimitedError) {
       return { status: "rate_limited", retryAfterSeconds: err.retryAfterSeconds, stores_found: 0, stores_added: 0, message: err.message };
@@ -189,23 +194,86 @@ export function stripTags(html: string): string {
 // ─────────────────────────────────────────────────────────────
 // STRATEGY: HTML Static → Claude extraction
 // ─────────────────────────────────────────────────────────────
-async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<ScrapedStore[]> {
+// Long pages are read in parts of PAGE_PART_CHARS, each its own AI call, so a long list isn't
+// cut off and no single answer grows long enough to time out. Parts overlap by
+// PAGE_PART_OVERLAP so a store split at a boundary is whole in one of them.
+export const PAGE_PART_CHARS = 12_000;
+const PAGE_PART_OVERLAP = 400;
+// Six parts covers the longest stockist pages seen (Sugar Cane's is ~35k characters)
+export const MAX_PAGE_PARTS = 6;
+
+async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<{ stores: ScrapedStore[]; note?: string; partialError?: string }> {
   const html = await fetchPageHtml(brand.store_locator_url!);
 
-  // Structured lists are parsed directly; they're often longer than the Claude text budget below
+  // Structured lists are parsed directly, without AI
   const listed = parseStockistsList(html);
-  if (listed.length) return listed;
+  if (listed.length) return { stores: listed };
 
   // Strip scripts/styles, keep text
-  const cleanHtml = stripTags(html)
-    .replace(/\s{2,}/g, " ")
-    .trim()
-    .slice(0, 12000); // Stay within Claude's context window budget
+  const text = stripTags(html).replace(/\s{2,}/g, " ").trim();
+  const { parts, cutOffAt } = splitPageText(text);
 
+  const stores: ScrapedStore[] = [];
+  const failures: string[] = [];
+  let firstError: unknown;
+  for (const [i, part] of parts.entries()) {
+    try {
+      stores.push(...await extractStores(brand, env, part, i, parts.length));
+    } catch (err) {
+      // The other parts would fail the same way (no credits) or should wait (rate limited)
+      if (isStopError(errorMessage(err)) || err instanceof RateLimitedError) throw err;
+      firstError ??= err;
+      failures.push(`part ${i + 1} failed: ${errorMessage(err)}`);
+    }
+  }
+  if (failures.length === parts.length) throw firstError;
+
+  const note = cutOffAt === null ? undefined
+    : `page cut off after ${cutOffAt.toLocaleString("en-US")} of ${text.length.toLocaleString("en-US")} characters`;
+  const partialError = failures.length
+    ? [`Read ${parts.length - failures.length} of ${parts.length} parts of the page`, ...failures, ...(note ? [note] : [])].join("; ")
+    : undefined;
+  return { stores: dedupeStores(stores), note, partialError };
+}
+
+// Splits at a space, each part overlapping the one before. cutOffAt is where the text
+// stops being read when it runs past MAX_PAGE_PARTS, else null.
+export function splitPageText(text: string): { parts: string[]; cutOffAt: number | null } {
+  const parts: string[] = [];
+  let start = 0;
+  for (;;) {
+    let end = Math.min(start + PAGE_PART_CHARS, text.length);
+    if (end < text.length) {
+      const space = text.lastIndexOf(" ", end);
+      if (space > start + PAGE_PART_CHARS / 2) end = space;
+    }
+    parts.push(text.slice(start, end));
+    if (end >= text.length) return { parts, cutOffAt: null };
+    if (parts.length === MAX_PAGE_PARTS) return { parts, cutOffAt: end };
+    const space = text.indexOf(" ", end - PAGE_PART_OVERLAP);
+    start = space !== -1 && space < end ? space + 1 : end;
+  }
+}
+
+// The overlap between parts, and pages that list a store twice, give repeats
+export function dedupeStores(stores: ScrapedStore[]): ScrapedStore[] {
+  const seen = new Set<string>();
+  return stores.filter((s) => {
+    const key = `${s.name.trim().toLowerCase()}|${(s.city ?? "").trim().toLowerCase()}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function extractStores(brand: Brand, env: Env, pageText: string, index: number, count: number): Promise<ScrapedStore[]> {
+  const partNote = count > 1
+    ? `\nThis is part ${index + 1} of ${count} of the page. Skip a store cut off at the very start or end; it appears whole in the neighbouring part.\n`
+    : "";
   const prompt = `You are extracting retail stockist/store data from a brand's stockist page.
 
 The following is text content from the stockist page for the brand "${brand.name}".
-
+${partNote}
 Extract ALL store/retailer locations mentioned. For each, return:
 - name (store name)
 - city
@@ -219,7 +287,7 @@ Return ONLY a JSON array. No explanation, no markdown, no code fences. Example:
 If no stores are found, return an empty array: []
 
 PAGE CONTENT:
-${cleanHtml}`;
+${pageText}`;
 
   const text = await callAi(env, "brand_stockists", {
     max_tokens: 16000,
