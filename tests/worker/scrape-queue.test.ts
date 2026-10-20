@@ -311,3 +311,91 @@ describe('queued rows that never run', () => {
     expect((await logs(db))[0]).toMatchObject({ status: 'timeout', message: 'Never ran: the queue dropped it before it started' });
   });
 });
+
+describe('daily maintenance', () => {
+  const insertStore = (db: D1Database, id: number) =>
+    db.prepare(`INSERT INTO stores (id, name, slug, city, active) VALUES (?, ?, ?, 'Portland', 1)`).bind(id, `Store ${id}`, `store-${id}`).run();
+  const creditError = () => new Response(JSON.stringify({ error: { message: 'Your credit balance is too low to access the Anthropic API.' } }), { status: 400 });
+  const claudeAnswer = (text: string) => Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
+  const usage = (db: D1Database) =>
+    db.prepare(`SELECT task, store_id, error FROM ai_usage_events ORDER BY id`).all<any>().then((r) => r.results);
+
+  it('queues website searches and brand enrichments instead of calling AI in the cron', async () => {
+    const { db, env, queue } = freshEnv();
+    await insertStore(db, 1);
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES
+      (5, 'Kapital', 'kapital', '[]', 1, NULL), (6, 'Found on a store site', 'found', '[]', 0, 'pending')`).run();
+    const fetchMock = vi.fn(async (_url: string) => Response.json([]));
+    vi.stubGlobal('fetch', fetchMock);
+    const waits: Promise<unknown>[] = [];
+
+    await worker.scheduled({ cron: '0 4 * * *', scheduledTime: Date.now(), noRetry() {} } as any, env, { waitUntil: (p: Promise<unknown>) => waits.push(p) } as any);
+    await Promise.all(waits);
+
+    const sent = queue.sendBatch.mock.calls.flatMap(([m]) => m.map((x) => x.body));
+    expect(sent).toEqual([
+      { kind: 'maintenance', task: 'websites', id: 1 },
+      { kind: 'maintenance', task: 'enrich_brands', id: 5 },
+    ]);
+    // Only geocoding (Nominatim) runs in the cron itself
+    expect(fetchMock.mock.calls.every(([url]) => String(url).includes('nominatim'))).toBe(true);
+  });
+
+  it('runs a queued website search, and skips it once done', async () => {
+    const { db, env } = freshEnv();
+    await insertStore(db, 1);
+    const fetchMock = vi.fn(async () => claudeAnswer('{"url": "https://store1.example", "confidence": "high"}'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { batch, message } = batchOf({ kind: 'maintenance', task: 'websites', id: 1 });
+    await handleScrapeBatch(batch, env);
+    expect(message.ack).toHaveBeenCalled();
+    expect(await db.prepare(`SELECT suggested_website_url FROM stores WHERE id = 1`).first('suggested_website_url')).toBe('https://store1.example');
+
+    // A duplicate message finds the store no longer pending
+    await handleScrapeBatch(batchOf({ kind: 'maintenance', task: 'websites', id: 1 }).batch, env);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips queued items for an hour after a call fails for lack of credits', async () => {
+    const { db, env } = freshEnv();
+    for (const id of [1, 2, 3]) await insertStore(db, id);
+    const fetchMock = vi.fn(async () => creditError());
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (const id of [1, 2, 3]) {
+      const { batch, message } = batchOf({ kind: 'maintenance', task: 'websites', id });
+      await handleScrapeBatch(batch, env);
+      expect(message.ack).toHaveBeenCalled();
+    }
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(await usage(db)).toMatchObject([{ task: 'websites', store_id: 1, error: expect.stringContaining('credit balance is too low') }]);
+    // All three stay pending for the next day's run
+    expect(await countPending(env, 'websites')).toBe(3);
+  });
+
+  it('tries again once the failure is over an hour old', async () => {
+    const { db, env } = freshEnv();
+    await insertStore(db, 1);
+    await db.prepare(`INSERT INTO ai_usage_events (task, model, error, created_at)
+      VALUES ('websites', 'claude-haiku-5-5', 'Claude API error: 400 Your credit balance is too low', datetime('now', '-2 hours'))`).run();
+    const fetchMock = vi.fn(async () => claudeAnswer('{"url": null, "confidence": "low"}'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await handleScrapeBatch(batchOf({ kind: 'maintenance', task: 'websites', id: 1 }).batch, env);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('dashboard batches stop at the first error every later item would hit', async () => {
+    const { db, env } = freshEnv();
+    for (const id of [1, 2, 3]) await insertStore(db, id);
+    const fetchMock = vi.fn(async () => creditError());
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await runMaintenanceBatch(env, 'websites', { maxItems: 3, maxMs: 60_000 });
+
+    expect(result).toMatchObject({ processed: 1, remaining: 3, stopped: expect.stringContaining('credit balance is too low') });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
