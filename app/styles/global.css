@@ -1302,6 +1302,42 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
 
 .admin-table tr:hover td { background: var(--surface-hover); }
 
+.admin-letter-index {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin-bottom: 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+.admin-letter-index a,
+.admin-letter-index span {
+  min-width: 1.6rem;
+  padding: 0.2rem 0.35rem;
+  text-align: center;
+  border-radius: var(--radius);
+}
+
+.admin-letter-index a {
+  color: var(--link);
+  text-decoration: none;
+  border: 1px solid var(--line);
+}
+
+.admin-letter-index a:hover { color: var(--accent); border-color: var(--accent); }
+
+.admin-letter-index span { color: var(--text-muted); opacity: 0.4; }
+
+.admin-table .admin-letter-row th {
+  padding: 0.4rem 1rem;
+  font-size: 0.75rem;
+  color: var(--accent);
+  scroll-margin-top: 1rem;
+}
+
+.admin-table tr.admin-letter-row:hover th { background: #172137; }
+
 .admin-link {
   font-family: var(--font-mono);
   font-size: 0.75rem;
