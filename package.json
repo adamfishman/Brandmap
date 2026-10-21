@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.64.0",
-    "@cloudflare/workers-types": "^5.20261014.1",
+    "@cloudflare/workers-types": "^5.20261016.1",
     "@react-router/dev": "^8.4.0",
     "@react-router/fs-routes": "^8.4.0",
     "@types/better-sqlite3": "^9.6.0",
@@ -36,6 +36,6 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.4",
     "vitest": "^5.0.5",
-    "wrangler": "^4.151.0"
+    "wrangler": "^4.151.1"
   }
 }
