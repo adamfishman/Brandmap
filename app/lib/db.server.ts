@@ -277,6 +277,27 @@ export interface AdminStoresQuery {
   sort?: AdminStoreSort;
   dir?: SortDir;
   country?: string;
+  status?: AdminStoreStatus;
+}
+
+export type AdminStoreStatus = "active" | "inactive";
+
+export function isAdminStoreStatus(value: string | null): value is AdminStoreStatus {
+  return value === "active" || value === "inactive";
+}
+
+function adminStoresWhere(query: Pick<AdminStoresQuery, "country" | "status">) {
+  const clauses: string[] = [];
+  const args: (string | number)[] = [];
+  if (query.country) {
+    clauses.push(`country = ?`);
+    args.push(query.country);
+  }
+  if (query.status) {
+    clauses.push(`active = ?`);
+    args.push(query.status === "active" ? 1 : 0);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", args };
 }
 
 // Paged: rendering every store in one request blows the Workers Free plan CPU limit.
@@ -288,8 +309,7 @@ export async function getAllStoresAdmin(
 ): Promise<{ stores: Store[]; total: number }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
-  const where = query.country ? `WHERE country = ?` : "";
-  const whereArgs = query.country ? [query.country] : [];
+  const { where, args: whereArgs } = adminStoresWhere(query);
 
   let orderBy = `country, state_region, city, name`;
   if (query.sort) {
@@ -306,6 +326,21 @@ export async function getAllStoresAdmin(
     db.prepare(`SELECT COUNT(*) AS n FROM stores ${where}`).bind(...whereArgs).first<{ n: number }>(),
   ]);
   return { stores: result.results, total: count?.n ?? 0 };
+}
+
+// Active/inactive counts for the admin status filter, within the given country (if any).
+export async function getStoreStatusCounts(
+  context: AppContext,
+  country?: string,
+): Promise<{ total: number; active: number; inactive: number }> {
+  const db = getDB(context);
+  const { where, args } = adminStoresWhere({ country });
+  const row = await db.prepare(
+    `SELECT COUNT(*) AS total, COALESCE(SUM(active = 1), 0) AS active FROM stores ${where}`
+  ).bind(...args).first<{ total: number; active: number }>();
+  const total = row?.total ?? 0;
+  const active = row?.active ?? 0;
+  return { total, active, inactive: total - active };
 }
 
 export async function getStoreCountries(context: AppContext): Promise<string[]> {
