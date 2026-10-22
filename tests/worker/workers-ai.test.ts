@@ -58,7 +58,8 @@ describe('Workers AI provider', () => {
 
     expect(await callAi(env, 'store_brands', { max_tokens: 16000, messages: hi }, { storeId: 7 })).toBe('["orSlow"]');
 
-    expect(run).toHaveBeenCalledWith(GEMMA, { messages: hi, max_tokens: 16000 });
+    // An extraction task, so the model doesn't think first
+    expect(run).toHaveBeenCalledWith(GEMMA, { messages: hi, max_tokens: 16000, chat_template_kwargs: { enable_thinking: false } });
     expect(fetchMock).not.toHaveBeenCalled();
     const row = await db.prepare(`SELECT * FROM ai_usage_events`).first<any>();
     expect(row).toMatchObject({ task: 'store_brands', model: GEMMA, effort: null, input_tokens: 1000, output_tokens: 200, web_search_requests: 0, store_id: 7 });
@@ -76,6 +77,7 @@ describe('Workers AI provider', () => {
 
     expect(websearch).toHaveBeenCalledWith({ gatewayId: 'default', query: 'Example Store Portland', limit: 5, provider: 'ceramic' });
     expect(run.mock.calls[0][1].tools[0].function.name).toBe('web_search');
+    expect(run.mock.calls[0][1].chat_template_kwargs).toBeUndefined(); // search tasks keep thinking
     const toolMessage = run.mock.calls[1][1].messages.at(-1);
     expect(toolMessage).toMatchObject({ role: 'tool', tool_call_id: 'call_1' });
     expect(toolMessage.content).toContain('1. Example Store\nhttps://example-store.com');
