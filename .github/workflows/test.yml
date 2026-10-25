@@ -4,9 +4,11 @@ on:
   pull_request:
     branches: [main]
 
+# Runs on GitHub's runners unless the RUNS_ON repository variable names others,
+# e.g. ["self-hosted", "macOS"] for the Mac mini when Actions minutes run out.
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

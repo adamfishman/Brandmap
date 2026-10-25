@@ -13,9 +13,10 @@ on:
 permissions:
   contents: read
 
+# RUNS_ON repository variable picks the runner; see test.yml
 jobs:
   npm-audit:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -25,16 +26,23 @@ jobs:
       - run: npm audit --audit-level=high
 
   gitleaks:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"ubuntu-latest"') }}
     env:
       GITLEAKS_VERSION: 8.28.0
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # Linux on GitHub's runners, macOS on the Mac mini
       - name: Install gitleaks
         run: |
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) PLATFORM=linux_x64 ;;
+            macOS-ARM64) PLATFORM=darwin_arm64 ;;
+            macOS-X64) PLATFORM=darwin_x64 ;;
+            *) echo "::error::No gitleaks build for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          esac
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_${PLATFORM}.tar.gz" \
             | tar xz -C "$RUNNER_TEMP" gitleaks
       # Scans full history on push/schedule, only the PR's commits on pull_request.
       # Allowlisted false positives live in .gitleaks.toml.
@@ -49,7 +57,7 @@ jobs:
   # main: the merged code was already scanned on its PR.
   codeql:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"ubuntu-latest"') }}
     permissions:
       contents: read
       actions: read

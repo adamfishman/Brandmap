@@ -4,9 +4,10 @@ on:
   push:
     branches: [main]
 
+# RUNS_ON repository variable picks the runner; see test.yml
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '"ubuntu-latest"') }}
     steps:
       - uses: actions/checkout@v7
 
