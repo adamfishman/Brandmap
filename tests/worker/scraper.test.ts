@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import {
-  scrapeBrand, upsertStore, slugify, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
+  scrapeBrand, upsertStore, upsertStores, slugify, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
 } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -439,5 +439,41 @@ describe('upsertStore', () => {
 
     const link = await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1`).first<{ store_id: number }>();
     expect(link?.store_id).toBe(10);
+  });
+});
+
+// ─── upsertStores ────────────────────────────────────────────
+
+describe('upsertStores', () => {
+  it('matches repeats within one scrape like separate upserts', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (10, 'Old Shop', 'old-shop-leeds', 'Leeds', 'GB')`).run();
+
+    const added = await upsertStores(env, 1, [
+      { name: 'Son of a Stag', city: 'London', country: 'GB' },
+      { name: 'SON OF A STAG', country: 'GB' }, // same shop, no city
+      { name: 'Old Shop', city: 'Leeds', country: 'GB' },
+      { name: 'Rivet & Hide', city: 'London', country: 'GB' },
+      { name: 'Rivet & Hide', city: 'London', country: 'GB' }, // exact repeat
+    ]);
+    expect(added).toBe(3);
+
+    const linked = await db.prepare(`SELECT s.slug FROM brand_stores bs JOIN stores s ON s.id = bs.store_id WHERE bs.brand_id = 1 ORDER BY s.slug`).all<{ slug: string }>();
+    expect(linked.results.map((r) => r.slug)).toEqual(['old-shop-leeds', 'rivet-hide-london', 'son-of-a-stag-london']);
+  });
+
+  it('uses the same few D1 calls however many stores there are', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    const prepare = vi.spyOn(db, 'prepare');
+    const batch = vi.spyOn(db, 'batch');
+
+    const stores = Array.from({ length: 150 }, (_, i) => ({ name: `Shop ${i}`, city: 'Paris', country: 'FR' }));
+    expect(await upsertStores(env, 1, stores)).toBe(150);
+
+    // 150 stores and 300 slugs: two candidate lookups, then two insert and two link batches
+    expect(batch).toHaveBeenCalledTimes(4);
+    expect(prepare.mock.calls.filter(([sql]) => String(sql).includes('json_each'))).toHaveLength(2);
   });
 });
