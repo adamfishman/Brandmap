@@ -427,11 +427,14 @@ async function findExistingStore(
   const city = (store.city ?? "").trim().toLowerCase();
   const country = (store.country ?? "").trim().toLowerCase();
 
+  // Range rather than LIKE so the slug index is used: LIKE is case-insensitive
+  // and scanned the whole table on every scraped store. Slugs are [a-z0-9-],
+  // and "." sorts right after "-", so this matches every "<nameSlug>-..." slug.
   const { results } = await env.DB.prepare(
     `SELECT id, name, city, country FROM stores
-     WHERE active = 1 AND (slug = ? OR slug LIKE ? || '-%')
+     WHERE active = 1 AND (slug = ? OR (slug >= ? || '-' AND slug < ? || '.'))
      ORDER BY id`
-  ).bind(nameSlug, nameSlug).all<{ id: number; name: string; city: string | null; country: string | null }>();
+  ).bind(nameSlug, nameSlug, nameSlug).all<{ id: number; name: string; city: string | null; country: string | null }>();
 
   const matches = results.filter((s) => {
     if (slugify(s.name) !== nameSlug) return false;
