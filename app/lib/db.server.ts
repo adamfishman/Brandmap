@@ -153,11 +153,15 @@ export async function setBrandActive(context: AppContext, id: number, active: bo
   `).bind(active ? 1 : 0, active ? 1 : 0, id).run();
 }
 
-export async function getAllBrandsAdmin(context: AppContext): Promise<Brand[]> {
+// Just the columns the admin brands list shows: it lists every brand, and the
+// full rows (notes, URLs, timestamps) more than doubled what each view sent
+export type AdminBrandRow = Pick<Brand, "id" | "name" | "slug" | "scrape_strategy" | "tags" | "active" | "review_status">;
+
+export async function getAllBrandsAdmin(context: AppContext): Promise<AdminBrandRow[]> {
   const db = getDB(context);
   const result = await db.prepare(
-    `SELECT * FROM brands ORDER BY name ASC`
-  ).all<Brand>();
+    `SELECT id, name, slug, scrape_strategy, tags, active, review_status FROM brands ORDER BY name ASC`
+  ).all<AdminBrandRow>();
   return result.results;
 }
 

@@ -186,6 +186,8 @@ describe('getAllBrandsAdmin', () => {
     expect(brands).toHaveLength(2);
     expect(brands[0].name).toBe('Alpha');
     expect(brands[1].name).toBe('Beta');
+    // Only what the list shows, not notes, URLs or timestamps
+    expect(Object.keys(brands[0]).sort()).toEqual(['active', 'id', 'name', 'review_status', 'scrape_strategy', 'slug', 'tags']);
   });
 });
 

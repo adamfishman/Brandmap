@@ -1,15 +1,14 @@
 import { redirect, Form, Link, useLoaderData, useSubmit } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
-import { getAllBrandsAdmin, setBrandActive } from "~/lib/db.server";
+import { getAllBrandsAdmin, setBrandActive, type AdminBrandRow } from "~/lib/db.server";
 import { parseTags } from "~/lib/types";
-import type { Brand } from "~/lib/types";
 
 const STATUSES = [
-  { value: "active", label: "Active", test: (b: Brand) => Boolean(b.active) },
-  { value: "inactive", label: "Inactive", test: (b: Brand) => !b.active },
-  { value: "pending", label: "Pending review", test: (b: Brand) => b.review_status === "pending" },
-  { value: "rejected", label: "Rejected", test: (b: Brand) => b.review_status === "rejected" },
+  { value: "active", label: "Active", test: (b: AdminBrandRow) => Boolean(b.active) },
+  { value: "inactive", label: "Inactive", test: (b: AdminBrandRow) => !b.active },
+  { value: "pending", label: "Pending review", test: (b: AdminBrandRow) => b.review_status === "pending" },
+  { value: "rejected", label: "Rejected", test: (b: AdminBrandRow) => b.review_status === "rejected" },
 ] as const;
 
 const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
