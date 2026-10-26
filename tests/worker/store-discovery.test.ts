@@ -179,6 +179,28 @@ describe('scrapeStoreBrands — Shopify', () => {
   });
 });
 
+describe('scrapeStoreBrands — batching', () => {
+  it('writes a long brand list in a few D1 calls', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Kapital', 'kapital', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, 'Shop', 'shop', 'https://shop.example')`).run();
+
+    const vendors = ['Kapital', ...Array.from({ length: 150 }, (_, i) => `Maker ${i}`)];
+    stubFetch([['/products.json', (url) => url.includes('page=1')
+      ? json({ products: vendors.map((vendor) => ({ vendor })) })
+      : json({ products: [] })]]);
+    const prepare = vi.spyOn(db, 'prepare');
+    const batch = vi.spyOn(db, 'batch');
+
+    const r = await scrapeStoreBrands({ id: 10, name: 'Shop', website_url: 'https://shop.example' }, env);
+    expect(r).toMatchObject({ found: 151, linked: 151, newBrands: 150 });
+
+    // 150 new brands and 151 links: two insert batches and four link batches, no per-brand lookups
+    expect(batch).toHaveBeenCalledTimes(6);
+    expect(prepare.mock.calls.filter(([sql]) => String(sql).includes('SELECT 1 FROM brands'))).toHaveLength(0);
+  });
+});
+
 describe('splitCollabLabel', () => {
   const tracked = new Set(['sacai', 'tom-and-teddy']);
   const isKnown = (s: string) => tracked.has(brandKey(s));
