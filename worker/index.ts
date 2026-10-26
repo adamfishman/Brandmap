@@ -2,6 +2,7 @@ import { createRequestHandler, RouterContextProvider } from "react-router";
 import { requireAdminForEnv } from "../app/lib/auth.server";
 import { cloudflareContext } from "../app/load-context";
 import type { ScrapeMessage } from "./scrape-queue";
+import { withPageCache } from "./page-cache";
 
 const handler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -22,7 +23,10 @@ export default {
     }
     const context = new RouterContextProvider();
     context.set(cloudflareContext, { env, ctx });
-    return handler(request, context);
+    if (isAdminPath(request.url) || env.ENVIRONMENT === "development") return handler(request, context);
+    // The DOM lib's CacheStorage type hides the Workers-only `default` cache
+    const cache = (caches as unknown as { default: Cache }).default;
+    return withPageCache(request, ctx, cache, () => handler(request, context));
   },
 
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext) {
