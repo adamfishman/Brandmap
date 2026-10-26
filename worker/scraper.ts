@@ -117,9 +117,8 @@ export async function scrapeBrand(
       const loc = normalizeLocation(store);
       if (loc.unresolved.country) unresolved.add(`country "${loc.unresolved.country}"`);
       if (loc.unresolved.state_region) unresolved.add(`region "${loc.country}/${loc.unresolved.state_region}"`);
-      const added = await upsertStore(env, brand.id, store);
-      if (added) storesAdded++;
     }
+    storesAdded = await upsertStores(env, brand.id, stores);
 
     await env.DB.prepare(
       `UPDATE brands SET last_scraped_at = datetime('now') WHERE id = ?`
@@ -381,60 +380,99 @@ export function parseStoreArray(text: string): ScrapedStore[] {
 }
 
 // ─────────────────────────────────────────────────────────────
-// UPSERT store + brand_store link
+// UPSERT stores + brand_store links
 // ─────────────────────────────────────────────────────────────
 export async function upsertStore(env: Env, brandId: number, scraped: ScrapedStore): Promise<boolean> {
+  return (await upsertStores(env, brandId, [scraped])) > 0;
+}
+
+type StoreCandidate = { id: number; name: string; slug: string; city: string | null; country: string | null; active: number };
+
+// Saves a scrape's stores in a few D1 calls rather than three per store: a big
+// locator page used to go past the Worker's per-invocation subrequest limit,
+// and the queue retried the whole brand. Returns how many links were added.
+export async function upsertStores(env: Env, brandId: number, scraped: ScrapedStore[]): Promise<number> {
   // Sources disagree on "US" vs "United States", "Tokyo" vs "13"; store ISO codes
-  const { country, state_region } = normalizeLocation(scraped);
-  const store = { ...scraped, country, state_region: state_region ?? undefined };
-  const slug = slugify(`${store.name}-${store.city ?? ""}`);
+  const stores = scraped.map((s) => {
+    const { country, state_region } = normalizeLocation(s);
+    const store = { ...s, country, state_region: state_region ?? undefined };
+    return { store, slug: slugify(`${store.name}-${store.city ?? ""}`) };
+  });
+  if (!stores.length) return 0;
 
-  const existing = await findExistingStore(env, store, slug);
+  const candidates = await loadStoreCandidates(env, stores.flatMap(({ store, slug }) => [slugify(store.name), slug]));
 
-  let storeId: number;
+  // Stores this scrape creates are matched like existing ones, so a repeat later in the list reuses them
+  const pending: { candidate: StoreCandidate; store: typeof stores[number]["store"] }[] = [];
+  const storeRefs = stores.map(({ store, slug }) => {
+    const existing = matchExistingStore(candidates, store, slug);
+    if (existing) return existing;
+    const candidate: StoreCandidate = { id: 0, name: store.name, slug, city: store.city ?? null, country: store.country ?? null, active: 1 };
+    candidates.push(candidate);
+    pending.push({ candidate, store });
+    return candidate;
+  });
 
-  if (existing) {
-    storeId = existing.id;
-  } else {
-    const result = await env.DB.prepare(`
+  for (const chunk of chunks(pending, BATCH_SIZE)) {
+    const inserted = await env.DB.batch<{ id: number }>(chunk.map(({ candidate, store }) => env.DB.prepare(`
       INSERT INTO stores (name, slug, address, city, state_region, country, postal_code, lat, lng, website_url, phone)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
     `).bind(
-      store.name, slug, store.address ?? null, store.city ?? null,
+      store.name, candidate.slug, store.address ?? null, store.city ?? null,
       store.state_region ?? null, store.country, store.postal_code ?? null,
       store.lat ?? null, store.lng ?? null, safeHttpUrl(store.website_url), store.phone ?? null
-    ).run();
-
-    storeId = result.meta.last_row_id as number;
+    )));
+    inserted.forEach((r, i) => { chunk[i].candidate.id = r.results[0].id; });
   }
 
   // Link brand <-> store (ignore if already exists)
-  const link = await env.DB.prepare(
-    `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 0, 'scraped')`
-  ).bind(brandId, storeId).run();
+  let added = 0;
+  for (const chunk of chunks([...new Set(storeRefs.map((s) => s.id))], BATCH_SIZE)) {
+    const links = await env.DB.batch(chunk.map((storeId) => env.DB.prepare(
+      `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 0, 'scraped')`
+    ).bind(brandId, storeId)));
+    added += links.filter((l) => (l.meta.changes ?? 0) > 0).length;
+  }
+  return added;
+}
 
-  return (link.meta.changes ?? 0) > 0;
+const BATCH_SIZE = 100;
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+// Every store whose slug is one of these or starts with one plus "-". A range
+// rather than LIKE so the slug index is used: LIKE is case-insensitive and
+// scanned the whole table. Slugs are [a-z0-9-], and "." sorts right after "-".
+async function loadStoreCandidates(env: Env, slugs: string[]): Promise<StoreCandidate[]> {
+  const byId = new Map<number, StoreCandidate>();
+  for (const chunk of chunks([...new Set(slugs)], 200)) {
+    const { results } = await env.DB.prepare(
+      `SELECT DISTINCT s.id, s.name, s.slug, s.city, s.country, s.active FROM json_each(?) j
+       JOIN stores s ON s.slug = j.value OR (s.slug >= j.value || '-' AND s.slug < j.value || '.')`
+    ).bind(JSON.stringify(chunk)).all<StoreCandidate>();
+    for (const r of results) byId.set(r.id, r);
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
 // Slugs embed the city, so the same shop scraped with and without a city
 // ("Son of a Stag" vs "Son of a Stag, London") gets two slugs. Before
 // inserting, look for an active store with the same name whose city and
 // country don't conflict, and only fall back to an exact slug match.
-async function findExistingStore(
-  env: Env, store: ScrapedStore, slug: string
-): Promise<{ id: number } | null> {
+function matchExistingStore(
+  candidates: StoreCandidate[], store: ScrapedStore, slug: string
+): StoreCandidate | null {
   const nameSlug = slugify(store.name);
   const city = (store.city ?? "").trim().toLowerCase();
   const country = (store.country ?? "").trim().toLowerCase();
 
-  const { results } = await env.DB.prepare(
-    `SELECT id, name, city, country FROM stores
-     WHERE active = 1 AND (slug = ? OR slug LIKE ? || '-%')
-     ORDER BY id`
-  ).bind(nameSlug, nameSlug).all<{ id: number; name: string; city: string | null; country: string | null }>();
-
-  const matches = results.filter((s) => {
-    if (slugify(s.name) !== nameSlug) return false;
+  const matches = candidates.filter((s) => {
+    if (!s.active || slugify(s.name) !== nameSlug) return false;
+    if (s.slug !== nameSlug && !s.slug.startsWith(`${nameSlug}-`)) return false;
     const sCity = (s.city ?? "").trim().toLowerCase();
     // Rows written before normalization may still hold names ("United States")
     const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toLowerCase();
@@ -448,7 +486,7 @@ async function findExistingStore(
   if (sameCity) return sameCity;
   if (matches.length === 1) return matches[0];
 
-  return env.DB.prepare(`SELECT id FROM stores WHERE slug = ?`).bind(slug).first<{ id: number }>();
+  return candidates.find((s) => s.slug === slug) ?? null;
 }
 
 // ─────────────────────────────────────────────────────────────
