@@ -1,0 +1,66 @@
+name: Claude Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+    # Optional: Only run on specific file changes
+    # paths:
+    #   - "src/**/*.ts"
+    #   - "src/**/*.tsx"
+    #   - "src/**/*.js"
+    #   - "src/**/*.jsx"
+
+jobs:
+  claude-review:
+    # Dependency bumps from Dependabot don't need a Claude review.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code Review
+        id: claude-review
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Keep on until a full review of a code PR runs with no permission
+          # denials or early stops; without it the log hides both. The repo is
+          # private, so the output stays private.
+          show_full_output: true
+          plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
+          plugins: 'code-review@claude-code-plugins'
+          # The plugin skips PRs it judges "trivial" without posting anything.
+          # Review every PR instead, so a silent run never means a skipped one.
+          # Subagents run in the background by default; in CI the session exits
+          # as soon as Claude ends its turn, killing them before the review runs.
+          prompt: |
+            /code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
+
+            Override for step 1: do NOT skip this PR for being trivial, small, or
+            obviously correct. Only stop early if the PR is closed, a draft, an
+            automated PR, or Claude has already commented on it. Every other PR gets
+            the full review and a posted comment, even if no issues are found.
+
+            Run every subagent in the foreground (run_in_background: false) and wait
+            for each result before moving to the next step. This is a non-interactive
+            CI run: background agents are killed when your turn ends.
+
+            Run every step of the review, including the review and validation
+            agents, even when the diff is small or only touches docs. Do not read the
+            diff yourself in place of the agents.
+
+            Always call `gh pr view` with `--json <fields>`, and tell every subagent
+            to do the same. A bare `gh pr view` also requests check statuses, which
+            this token cannot read, so it fails with "Resource not accessible by
+            integration".
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
