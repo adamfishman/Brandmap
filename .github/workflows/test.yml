@@ -3,10 +3,16 @@ name: Test
 on:
   pull_request:
     branches: [main]
+  # Called by deploy.yml so a push to main is tested before it ships.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

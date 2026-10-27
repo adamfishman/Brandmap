@@ -4,9 +4,25 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+# One deploy at a time, in push order: two quick merges must not run D1
+# migrations concurrently. A queued deploy waits instead of being cancelled.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 jobs:
+  # Same typecheck + tests as PRs. Private repos on GitHub Free can't block
+  # direct pushes to main, so this is what keeps untested code from shipping.
+  test:
+    uses: ./.github/workflows/test.yml
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
