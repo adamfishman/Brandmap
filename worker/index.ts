@@ -11,6 +11,9 @@ const handler = createRequestHandler(
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    // Scanners probe for /.env, /.git/config, wp-login.php and the like; answer
+    // without rendering the app, which cost ~18ms of CPU per probe
+    if (isProbePath(request.url)) return new Response("Not found", { status: 404 });
     // Gate every /admin request (pages, .data fetches, actions) before Remix sees it.
     // Routes also check, but this catches anything a route forgets.
     if (isAdminPath(request.url)) {
@@ -49,6 +52,21 @@ export default {
 
 // Must match the daily entry in wrangler.toml [triggers]
 const DAILY_MAINTENANCE_CRON = "0 4 * * *";
+
+// No app URL has a dot-file segment or a file extension, except React Router's
+// ".data" fetches; real files under /assets are served before the Worker runs
+export function isProbePath(url: string): boolean {
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(url).pathname);
+  } catch {
+    return false; // Leave malformed paths to the router (and the admin gate)
+  }
+  const segments = path.split("/").filter(Boolean);
+  if (segments.some((s) => s.startsWith("."))) return true;
+  const last = segments.at(-1) ?? "";
+  return /\.[a-z0-9]+$/i.test(last) && !last.endsWith(".data");
+}
 
 // Route matching is case-insensitive and percent-decoded, so compare the same way
 function isAdminPath(url: string): boolean {
