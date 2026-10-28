@@ -45,6 +45,19 @@ The dev server runs the worker in Cloudflare's local runtime (`@cloudflare/vite-
 
 Workers AI only runs remotely, so dev leaves it off and needs no Cloudflare login. Tasks set to a Workers AI model fail in dev unless you start it with `REMOTE_BINDINGS=1 npm run dev` while logged in to Wrangler; those calls run on, and bill, your Cloudflare account.
 
+## Tests and coverage
+
+```bash
+npm test                 # vitest
+npm run test:coverage    # same, with v8 coverage and the floor check
+npm run typecheck
+```
+
+`vitest.config.ts` sets coverage floors (`coverage.thresholds`) over `app/` and `worker/`. CI fails a
+PR or deploy that drops below any of them, and PRs get a coverage comment. Running
+`npm run test:coverage` locally raises the floors to the new whole-number coverage whenever it
+improves, and never lowers them; commit the updated config with your tests.
+
 ## Database setup
 
 The schema lives in `migrations/` and is managed with [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/). Wrangler records applied files in the database's `d1_migrations` table and only runs new ones.

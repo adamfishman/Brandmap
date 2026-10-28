@@ -18,6 +18,12 @@ jobs:
   # direct pushes to main, so this is what keeps untested code from shipping.
   test:
     uses: ./.github/workflows/test.yml
+    # A called workflow can't hold more than its caller grants. test.yml's job
+    # asks for pull-requests: write for the PR coverage comment, which it only
+    # posts on pull_request events, never on these pushes.
+    permissions:
+      contents: read
+      pull-requests: write
 
   deploy:
     needs: test
