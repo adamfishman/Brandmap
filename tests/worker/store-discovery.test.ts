@@ -5,7 +5,7 @@ import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
 import { geocodeStore } from '../../worker/geocode';
 import {
-  brandKey, cleanBrandNames, findBrandPageUrl, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
+  brandKey, cleanBrandNames, findBrandPageUrl, parseNameArray, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
 } from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
@@ -569,3 +569,36 @@ describe('enrichment', () => {
 function env0(db: D1Database) {
   return { DB: db } as any;
 }
+
+describe('parseNameArray', () => {
+  it('parses a clean array, with or without code fences', () => {
+    expect(parseNameArray('["orSlow","Gitman Vintage"]')).toEqual(['orSlow', 'Gitman Vintage']);
+    expect(parseNameArray('```json\n["Kapital"]\n```')).toEqual(['Kapital']);
+    expect(parseNameArray('[]')).toEqual([]);
+  });
+
+  it('ignores brackets in text after the array', () => {
+    expect(parseNameArray('["A.P.C.", "Kapital"]\n\nNote: I skipped [Sale] and [New].')).toEqual(['A.P.C.', 'Kapital']);
+  });
+
+  it('keeps brackets inside names', () => {
+    expect(parseNameArray('["Brand [Japan]", "Other"] trailing ]')).toEqual(['Brand [Japan]', 'Other']);
+  });
+
+  it('accepts raw tabs and newlines inside names', () => {
+    expect(parseNameArray('["Our\tLegacy", "Story\nmfg."]')).toEqual(['Our Legacy', 'Story mfg.']);
+  });
+
+  it('recovers names one per line when a quote is unescaped', () => {
+    expect(parseNameArray('[\n  "Kapital",\n  "Levi"s Vintage Clothing",\n  "orSlow"\n]'))
+      .toEqual(['Kapital', 'Levi"s Vintage Clothing', 'orSlow']);
+  });
+
+  it('recovers names on one line when a comma is missing', () => {
+    expect(parseNameArray('["Kapital" "orSlow", "Merz b. Schwanen"]')).toEqual(['Kapital', 'orSlow', 'Merz b. Schwanen']);
+  });
+
+  it('still fails when there is no array at all', () => {
+    expect(() => parseNameArray('I could not find any brands.')).toThrow(/Failed to parse/);
+  });
+});
