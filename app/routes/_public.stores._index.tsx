@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { Link, useLoaderData, useSearchParams } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { getAllStores } from "~/lib/db.server";
+import { getAllStores, type StoreListItem } from "~/lib/db.server";
 import {
   filterStores,
   isStoreKind,
@@ -8,7 +9,6 @@ import {
   storeCountryOptions,
   storeRegionOptions,
 } from "~/lib/filters";
-import type { StoreWithBrands } from "~/lib/types";
 import { useSearchQuery } from "~/lib/useSearchQuery";
 
 export const meta: MetaFunction = () => [
@@ -16,6 +16,10 @@ export const meta: MetaFunction = () => [
 ];
 
 export const shouldRevalidate = skipRevalidateOnFilterChange;
+
+// Rows drawn at first and per "Show more": drawing all 2,000+ stores took most of
+// the page's server CPU, and filters still search every store in the browser
+export const STORES_PER_PAGE = 200;
 
 export async function loader({ context }: LoaderFunctionArgs) {
   const stores = await getAllStores(context);
@@ -38,6 +42,11 @@ export default function StoresIndexPage() {
   const hasFilters = Boolean(q || country || kind);
 
   const filtered = filterStores(stores, { q, country, region, kind });
+  // Back to the first rows whenever the filters change
+  const filterKey = [q, country, region, kind].join("|");
+  const [shown, setShown] = useState({ key: filterKey, count: STORES_PER_PAGE });
+  const shownCount = shown.key === filterKey ? shown.count : STORES_PER_PAGE;
+  const visible = filtered.slice(0, shownCount);
   const countryCount = new Set(stores.map((s) => s.country)).size;
 
   // Update params, keeping the others
@@ -56,8 +65,8 @@ export default function StoresIndexPage() {
   }
 
   // Group by country, then state_region, alphabetically by display name
-  const grouped: Record<string, Record<string, StoreWithBrands[]>> = {};
-  for (const store of filtered) {
+  const grouped: Record<string, Record<string, StoreListItem[]>> = {};
+  for (const store of visible) {
     const country = store.country_label || store.country || "Other";
     const state = store.region_label || store.state_region || "—";
     if (!grouped[country]) grouped[country] = {};
@@ -198,6 +207,20 @@ export default function StoresIndexPage() {
           ))}
         </div>
       ))}
+
+      {visible.length < filtered.length && (
+        <p className="list-filters__count" style={{ textAlign: "center" }}>
+          Showing {visible.length} of {filtered.length}
+          {" · "}
+          <button
+            type="button"
+            className="list-filters__clear"
+            onClick={() => setShown({ key: filterKey, count: shownCount + STORES_PER_PAGE })}
+          >
+            Show {Math.min(STORES_PER_PAGE, filtered.length - visible.length)} more
+          </button>
+        </p>
+      )}
     </div>
   );
 }

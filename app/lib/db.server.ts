@@ -201,13 +201,20 @@ export async function updateBrand(context: AppContext, id: number, data: Partial
 
 // ── Stores ───────────────────────────────────────────────────
 
-export async function getAllStores(context: AppContext): Promise<StoreWithBrands[]> {
+// Just what the public stores list shows and filters on: it sends every active store
+// to the browser, so the full rows (coordinates, hours, timestamps) added up
+export type StoreListItem = Pick<Store,
+  "id" | "name" | "slug" | "address" | "city" | "state_region" | "country" | "phone" | "is_online_only"
+> & { country_label: string; region_label: string | null };
+
+export async function getAllStores(context: AppContext): Promise<StoreListItem[]> {
   const db = getDB(context);
   const stores = await db.prepare(
-    `SELECT * FROM stores WHERE active = 1 ORDER BY country, state_region, city`
-  ).all<Store>();
+    `SELECT id, name, slug, address, city, state_region, country, phone, is_online_only
+     FROM stores WHERE active = 1 ORDER BY country, state_region, city`
+  ).all<Omit<StoreListItem, "country_label" | "region_label">>();
 
-  return stores.results.map(s => ({ ...withGeoLabels(s), brands: [] }));
+  return stores.results.map(withGeoLabels);
 }
 
 export async function getStoreBySlug(context: AppContext, slug: string): Promise<StoreWithBrands | null> {

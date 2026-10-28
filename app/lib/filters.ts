@@ -1,6 +1,6 @@
 // Client-side filtering for the public brands and stores lists. State lives in
 // the URL search params so filtered views are shareable.
-import type { BrandListItem, StoreWithBrands } from "~/lib/types";
+import type { BrandListItem, Store } from "~/lib/types";
 
 // Case- and accent-insensitive comparison form ("Café" matches "cafe")
 export function normalize(s: string): string {
@@ -32,7 +32,13 @@ export interface StoreFilters {
   kind?: StoreKind | null;
 }
 
-export function filterStores(stores: StoreWithBrands[], f: StoreFilters): StoreWithBrands[] {
+// The store fields the list filters read
+type FilterableStore = Pick<Store, "name" | "city" | "address" | "country" | "state_region" | "is_online_only"> & {
+  country_label?: string;
+  region_label?: string | null;
+};
+
+export function filterStores<T extends FilterableStore>(stores: T[], f: StoreFilters): T[] {
   const needle = normalize(f.q ?? "");
   return stores.filter((s) => {
     if (f.country && s.country !== f.country) return false;
@@ -51,7 +57,7 @@ export interface Option {
 
 const byOptionName = (a: Option, b: Option) => a.name.localeCompare(b.name);
 
-export function storeCountryOptions(stores: StoreWithBrands[]): Option[] {
+export function storeCountryOptions(stores: FilterableStore[]): Option[] {
   const seen = new Map<string, string>();
   for (const s of stores) {
     if (!seen.has(s.country)) seen.set(s.country, s.country_label || s.country);
@@ -59,7 +65,7 @@ export function storeCountryOptions(stores: StoreWithBrands[]): Option[] {
   return [...seen].map(([code, name]) => ({ code, name })).sort(byOptionName);
 }
 
-export function storeRegionOptions(stores: StoreWithBrands[], country: string | null): Option[] {
+export function storeRegionOptions(stores: FilterableStore[], country: string | null): Option[] {
   if (!country) return [];
   const seen = new Map<string, string>();
   for (const s of stores) {
