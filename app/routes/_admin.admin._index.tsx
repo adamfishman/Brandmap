@@ -5,7 +5,7 @@ import { requireAdmin } from "~/lib/auth.server";
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { getScrapableBrands } from "../../worker/scraper";
 import { queueBrandScrapes } from "../../worker/scrape-queue";
-import { countPending, type BatchResult, type MaintenanceTask } from "../../worker/maintenance";
+import { MAINTENANCE_TASKS, pendingCountColumns, type BatchResult, type MaintenanceTask } from "../../worker/maintenance";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
 import { getEnv } from "~/load-context";
 
@@ -14,9 +14,21 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   const db = getEnv(context).DB;
 
   const env = { DB: db };
-  const [brandsRow, storesRow, logsRow, runningRow, scrapable, mapped, review, geocode, websites, storeBrands, enrich] = await Promise.all([
-    db.prepare(`SELECT COUNT(*) as count FROM brands WHERE active = 1`).first<{ count: number }>(),
-    db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1`).first<{ count: number }>(),
+  // Every stores count in one scan and every brands count in another, rather than one each
+  type Pending = { [K in MaintenanceTask as `pending_${K}`]?: number };
+  const [storesRow, brandsRow, logsRow, runningRow, scrapable] = await Promise.all([
+    db.prepare(`
+      SELECT COALESCE(SUM(active = 1), 0) AS stores,
+        COALESCE(SUM(active = 1 AND lat IS NOT NULL AND lng IS NOT NULL), 0) AS mapped,
+        COALESCE(SUM(active = 1 AND suggested_website_url IS NOT NULL), 0) AS review,
+        ${pendingCountColumns("stores")}
+      FROM stores
+    `).first<{ stores: number; mapped: number; review: number } & Pending>(),
+    db.prepare(`
+      SELECT COALESCE(SUM(active = 1), 0) AS brands,
+        ${pendingCountColumns("brands")}
+      FROM brands
+    `).first<{ brands: number } & Pending>(),
     db.prepare(`SELECT ran_at, ${scrapeLogStatusSql("l")} AS status FROM scrape_logs l ORDER BY ran_at DESC, id DESC LIMIT 1`)
       .first<{ ran_at: string; status: string }>(),
     db.prepare(`
@@ -24,26 +36,19 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       FROM scrape_logs l WHERE l.status IN ('running', 'queued')
     `).first<{ running: number | null; queued: number | null }>(),
     getScrapableBrands(env),
-    db.prepare(`SELECT COUNT(*) as count FROM stores WHERE active = 1 AND lat IS NOT NULL AND lng IS NOT NULL`).first<{ count: number }>(),
-    db.prepare(
-      `SELECT COUNT(*) AS websites FROM stores WHERE active = 1 AND suggested_website_url IS NOT NULL`
-    ).first<{ websites: number }>(),
-    countPending(env, "geocode"),
-    countPending(env, "websites"),
-    countPending(env, "store_brands"),
-    countPending(env, "enrich_brands"),
   ]);
+  const pending = { ...storesRow, ...brandsRow } as Pending;
 
   return {
-    brandCount: brandsRow?.count ?? 0,
-    storeCount: storesRow?.count ?? 0,
-    mappedCount: mapped?.count ?? 0,
-    reviewCount: review?.websites ?? 0,
+    brandCount: brandsRow?.brands ?? 0,
+    storeCount: storesRow?.stores ?? 0,
+    mappedCount: storesRow?.mapped ?? 0,
+    reviewCount: storesRow?.review ?? 0,
     lastScrape: logsRow ?? null,
     runningScrapes: runningRow?.running ?? 0,
     queuedScrapes: runningRow?.queued ?? 0,
     scrapableBrands: scrapable.map((b) => ({ id: b.id, name: b.name })),
-    pending: { geocode, websites, store_brands: storeBrands, enrich_brands: enrich } as Record<MaintenanceTask, number>,
+    pending: Object.fromEntries(MAINTENANCE_TASKS.map((t) => [t, pending[`pending_${t}`] ?? 0])) as Record<MaintenanceTask, number>,
   };
 }
 

@@ -55,6 +55,26 @@ describe('admin dashboard loader', () => {
     expect(data.scrapableBrands).toEqual([{ id: 2, name: 'B' }]); // active, non-manual only
   });
 
+  it('counts pending maintenance like countPending, in one scan per table', async () => {
+    const { db, ctx } = await setup();
+    // S1 has no coordinates and no website; S2 is online-only with a stale website scrape
+    await db.prepare(`INSERT INTO stores (name, slug, country, active, is_online_only, website_url, lat, lng, suggested_website_url)
+      VALUES ('S2', 's2', 'US', 1, 1, 'https://s2.example', 1, 2, 'https://s2.example')`).run();
+    await db.prepare(`INSERT INTO stores (name, slug, country, active) VALUES ('Gone', 'gone', 'US', 0)`).run();
+    const { loader } = await import('~/routes/_admin.admin._index');
+    const { countPending, MAINTENANCE_TASKS } = await import('../../worker/maintenance');
+    const prepare = vi.spyOn(db, 'prepare');
+    const data = await loader(routeArgs({ request: await adminRequest('http://localhost/admin'), context: ctx, params: {} })) as any;
+    const loaderSql = prepare.mock.calls.map(([sql]) => String(sql));
+    prepare.mockRestore();
+
+    for (const task of MAINTENANCE_TASKS) expect(data.pending[task], task).toBe(await countPending({ DB: db }, task));
+    expect(data.pending).toMatchObject({ geocode: 1, websites: 1, store_brands: 1 });
+    expect(data).toMatchObject({ storeCount: 2, mappedCount: 1, reviewCount: 1 });
+    // All six stores counts come from one query
+    expect(loaderSql.filter((sql) => /\bFROM stores\b/.test(sql) && !/brand_stores/.test(sql))).toHaveLength(1);
+  });
+
   it('returns lastScrape=null when no logs exist', async () => {
     const db = makeD1(MIGRATIONS);
     const ctx = adminContext(db);
