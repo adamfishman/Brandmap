@@ -107,6 +107,12 @@ export async function action({ params, request, url, context }: ActionFunctionAr
     }
   }
 
+  // The edit form posts no _action. Anything else is a renamed or unknown action, and
+  // falling through to the update would overwrite the brand with an empty form.
+  if (_action !== null) throw new Response("Bad Request", { status: 400 });
+  const name = String(form.get("name") ?? "").trim();
+  if (!name) return { error: "Name is required." };
+
   // Update
   const tagsRaw = String(form.get("tags") ?? "");
   const tags = JSON.stringify(
@@ -115,7 +121,7 @@ export async function action({ params, request, url, context }: ActionFunctionAr
   const include_in_global = form.get("include_in_global") === "1" ? 1 : 0;
 
   await updateBrand(context, id, {
-    name: String(form.get("name")),
+    name,
     website_url: String(form.get("website_url") || "") || undefined,
     store_locator_url: String(form.get("store_locator_url") || "") || undefined,
     instagram_url: String(form.get("instagram_url") || "") || undefined,
@@ -153,6 +159,9 @@ export default function EditBrandPage() {
 
       {"ok" in (actionData ?? {}) && (
         <p style={{ color: "var(--success)", marginBottom: "1rem" }}>Saved.</p>
+      )}
+      {actionData && "error" in actionData && (
+        <p style={{ color: "var(--danger)", marginBottom: "1rem" }}>{actionData.error}</p>
       )}
       {brand.review_note && (
         <p style={{ fontSize: "0.85rem", color: brand.review_status === "rejected" ? "var(--danger)" : "var(--text-muted)", marginBottom: "1rem" }}>

@@ -35,22 +35,30 @@ export async function action({ request, context }: ActionFunctionArgs) {
   const lat = form.get("lat") ? Number(form.get("lat")) : undefined;
   const lng = form.get("lng") ? Number(form.get("lng")) : undefined;
 
-  const id = await createStore(context, {
-    name,
-    slug,
-    address: String(form.get("address") || "") || undefined,
-    city: String(form.get("city") || "") || undefined,
-    state_region: location.state_region,
-    country: location.country,
-    postal_code: String(form.get("postal_code") || "") || undefined,
-    lat: !isNaN(lat as number) ? lat : undefined,
-    lng: !isNaN(lng as number) ? lng : undefined,
-    website_url: String(form.get("website_url") || "") || undefined,
-    instagram_url: String(form.get("instagram_url") || "") || undefined,
-    google_place_id: String(form.get("google_place_id") || "") || undefined,
-    phone: String(form.get("phone") || "") || undefined,
-    is_online_only: form.get("is_online_only") === "1" ? 1 : 0,
-  });
+  let id: number;
+  try {
+    id = await createStore(context, {
+      name,
+      slug,
+      address: String(form.get("address") || "") || undefined,
+      city: String(form.get("city") || "") || undefined,
+      state_region: location.state_region,
+      country: location.country,
+      postal_code: String(form.get("postal_code") || "") || undefined,
+      lat: !isNaN(lat as number) ? lat : undefined,
+      lng: !isNaN(lng as number) ? lng : undefined,
+      website_url: String(form.get("website_url") || "") || undefined,
+      instagram_url: String(form.get("instagram_url") || "") || undefined,
+      google_place_id: String(form.get("google_place_id") || "") || undefined,
+      phone: String(form.get("phone") || "") || undefined,
+      is_online_only: form.get("is_online_only") === "1" ? 1 : 0,
+    });
+  } catch (err) {
+    if (/UNIQUE constraint failed/i.test(String((err as Error)?.message ?? err))) {
+      return { error: `A store with the slug "${slug}" already exists.` };
+    }
+    throw err;
+  }
 
   return redirect(`/admin/stores/${id}`);
 }
