@@ -29,17 +29,25 @@ export async function action({ request, context }: ActionFunctionArgs) {
 
   const include_in_global = form.get("include_in_global") === "1" ? 1 : 0;
 
-  const id = await createBrand(context, {
-    name,
-    slug,
-    website_url: String(form.get("website_url") || "") || undefined,
-    store_locator_url: String(form.get("store_locator_url") || "") || undefined,
-    instagram_url: String(form.get("instagram_url") || "") || undefined,
-    scrape_strategy: (form.get("scrape_strategy") as any) ?? "manual",
-    sustainability_notes: String(form.get("sustainability_notes") || "") || undefined,
-    tags,
-    include_in_global,
-  });
+  let id: number;
+  try {
+    id = await createBrand(context, {
+      name,
+      slug,
+      website_url: String(form.get("website_url") || "") || undefined,
+      store_locator_url: String(form.get("store_locator_url") || "") || undefined,
+      instagram_url: String(form.get("instagram_url") || "") || undefined,
+      scrape_strategy: (form.get("scrape_strategy") as any) ?? "manual",
+      sustainability_notes: String(form.get("sustainability_notes") || "") || undefined,
+      tags,
+      include_in_global,
+    });
+  } catch (err) {
+    if (/UNIQUE constraint failed/i.test(String((err as Error)?.message ?? err))) {
+      return { error: `A brand with the slug "${slug}" already exists.` };
+    }
+    throw err;
+  }
 
   return redirect(`/admin/brands/${id}`);
 }

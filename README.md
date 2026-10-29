@@ -58,6 +58,11 @@ PR or deploy that drops below any of them, and PRs get a coverage comment. Runni
 `npm run test:coverage` locally raises the floors to the new whole-number coverage whenever it
 improves, and never lowers them; commit the updated config with your tests.
 
+`tests/routes/admin.access.test.ts` finds every admin route module on disk and checks that each
+loader and action rejects a request without a valid Cloudflare Access token (401), fails closed
+when Access isn't configured (503), and writes nothing first. A new admin route is covered as soon
+as it exists; if it forgets `await requireAdmin(...)`, that test fails.
+
 ## Database setup
 
 The schema lives in `migrations/` and is managed with [D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/). Wrangler records applied files in the database's `d1_migrations` table and only runs new ones.

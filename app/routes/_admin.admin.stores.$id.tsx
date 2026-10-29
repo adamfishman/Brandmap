@@ -52,6 +52,12 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
     return result.ok ? { message: result.detail } : { error: result.detail };
   }
 
+  // The edit form posts no _action. Anything else is a renamed or unknown action, and
+  // falling through to the update would overwrite the store with an empty form.
+  if (_action !== null) throw new Response("Bad Request", { status: 400 });
+  const name = String(form.get("name") ?? "").trim();
+  if (!name) return { error: "Name is required." };
+
   const location = parseLocationForm(form);
   if ("error" in location) return location;
 
@@ -59,7 +65,7 @@ export async function action({ params, request, context }: ActionFunctionArgs) {
   const lng = form.get("lng") ? Number(form.get("lng")) : null;
 
   await updateStore(context, id, {
-    name: String(form.get("name")),
+    name,
     address: String(form.get("address") || "") || undefined,
     city: String(form.get("city") || "") || undefined,
     state_region: location.state_region,
