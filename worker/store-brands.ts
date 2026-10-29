@@ -140,13 +140,51 @@ ${text}`;
   return parseNameArray(answer);
 }
 
+// Models sometimes break the JSON: a raw tab or newline inside a name, text with
+// brackets after the array, or an unescaped quote ("Levi"s"). Parse the first whole
+// array, and if it still isn't valid JSON, recover the names one item at a time.
 export function parseNameArray(text: string): string[] {
   const unfenced = text.replace(/```(?:json)?/gi, "").trim();
   const start = unfenced.indexOf("[");
-  const end = unfenced.lastIndexOf("]");
-  if (start === -1 || end < start) throw new Error(`Failed to parse Claude response: ${text.slice(0, 200)}`);
-  const parsed = JSON.parse(unfenced.slice(start, end + 1));
-  return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+  if (start === -1) throw new Error(`Failed to parse Claude response: ${text.slice(0, 200)}`);
+  // A stray quote can throw the bracket matching off; then fall back to the last "]"
+  let end = closingBracket(unfenced, start);
+  if (end === -1) end = unfenced.lastIndexOf("]");
+  const body = end > start ? unfenced.slice(start, end + 1) : unfenced.slice(start);
+  try {
+    // Outside strings control characters are only whitespace, so spaces are safe
+    const parsed = JSON.parse(body.replace(/[\u0000-\u001f]/g, " "));
+    return Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+  } catch {
+    return salvageNames(body);
+  }
+}
+
+// Index of the "]" closing the array opened at `start`, skipping brackets inside strings
+function closingBracket(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === "[") depth++;
+    else if (c === "]" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+// One name per line when the model put them on lines, else split between quoted
+// items, with or without the comma
+function salvageNames(body: string): string[] {
+  const inner = body.replace(/^\[/, "").replace(/\]$/, "");
+  const items = inner.includes("\n") ? inner.split("\n") : inner.split(/"\s*,?\s*"/);
+  return items
+    .map((item) => item.trim().replace(/,$/, "").trim().replace(/^"/, "").replace(/"$/, "")
+      .replace(/\\(["\\])/g, "$1").trim())
+    .filter((name) => name.length > 0 && name.length <= 100);
 }
 
 // Picks the first same-site link that looks like a brand index ("Brands", "Designers", …)

@@ -66,6 +66,13 @@ export interface BatchResult { processed: number; remaining: number; items: Batc
 
 export interface BatchLimits { maxItems: number; maxMs: number }
 
+// One SUM per pending task on this table, so a page can count every task in one scan
+export function pendingCountColumns(table: "stores" | "brands"): string {
+  return MAINTENANCE_TASKS.filter((t) => TABLE[t] === table)
+    .map((t) => `COALESCE(SUM(CASE WHEN ${PENDING_WHERE[t]} THEN 1 ELSE 0 END), 0) AS pending_${t}`)
+    .join(",\n    ");
+}
+
 export async function countPending(env: Pick<Env, "DB">, task: MaintenanceTask): Promise<number> {
   const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${TABLE[task]} WHERE ${PENDING_WHERE[task]}`)
     .first<{ n: number }>();

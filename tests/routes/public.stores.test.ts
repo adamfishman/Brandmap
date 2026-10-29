@@ -32,6 +32,42 @@ describe('stores index loader', () => {
 
     expect(data.stores).toHaveLength(1);
     expect(data.stores[0].slug).toBe('active-store');
+    // Only the columns the list shows and filters on, plus display labels
+    expect(Object.keys(data.stores[0]).sort()).toEqual([
+      'address', 'city', 'country', 'country_label', 'id', 'is_online_only', 'name', 'phone', 'region_label', 'slug', 'state_region',
+    ]);
+  });
+});
+
+describe('stores index page', () => {
+  async function render(storeCount: number, url = '/stores') {
+    const { renderToString } = await import('react-dom/server');
+    const { createElement } = await import('react');
+    const { StaticRouterProvider, createStaticHandler, createStaticRouter } = await import('react-router');
+    const { default: Page } = await import('~/routes/_public.stores._index');
+    const stores = Array.from({ length: storeCount }, (_, i) => ({
+      id: i, name: `Store ${i}`, slug: `store-${i}`, address: null, city: 'Portland', state_region: 'OR', country: 'US',
+      country_label: 'United States', region_label: 'Oregon', phone: null, is_online_only: 0,
+    }));
+    const handler = createStaticHandler([{ path: '/stores', Component: Page, loader: () => ({ stores }) }]);
+    const context = await handler.query(new Request(`http://localhost${url}`)) as any;
+    const router = createStaticRouter(handler.dataRoutes, context);
+    return renderToString(createElement(StaticRouterProvider, { router, context, hydrate: false })).replace(/<!-- -->/g, "");
+  }
+  const rows = (html: string) => html.match(/class="store-row"/g)?.length ?? 0;
+
+  it('draws the first page of stores and offers the rest', async () => {
+    const { STORES_PER_PAGE } = await import('~/routes/_public.stores._index');
+    const html = await render(STORES_PER_PAGE + 50);
+    expect(rows(html)).toBe(STORES_PER_PAGE);
+    expect(html).toContain(`Showing ${STORES_PER_PAGE} of ${STORES_PER_PAGE + 50}`);
+    expect(html).toContain('Show 50 more');
+  });
+
+  it('draws every store when they fit on one page', async () => {
+    const html = await render(30);
+    expect(rows(html)).toBe(30);
+    expect(html).not.toContain('more</button>');
   });
 });
 
