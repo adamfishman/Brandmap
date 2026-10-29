@@ -3,10 +3,19 @@ name: Test
 on:
   pull_request:
     branches: [main]
+  # Called by deploy.yml so a push to main is tested before it ships.
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write   # post the coverage comment (PRs only)
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -15,4 +24,8 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # Fails if coverage drops below the floors in vitest.config.ts
+      - run: npm run test:coverage
+      - name: Coverage report
+        if: always() && github.event_name == 'pull_request'
+        uses: davelosert/vitest-coverage-report-action@v2

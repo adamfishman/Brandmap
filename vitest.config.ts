@@ -7,6 +7,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   test: {
     environment: 'node',
+    coverage: {
+      provider: 'v8',
+      include: ['app/**/*.{ts,tsx}', 'worker/**/*.ts'],
+      // json-summary + json feed the PR coverage comment in CI.
+      reporter: ['text', 'json-summary', 'json'],
+      reportOnFailure: true,
+      // Floors: CI fails if coverage drops below these. Running
+      // `npm run test:coverage` locally raises them (whole numbers, never lower)
+      // whenever coverage improves; commit the change with your tests.
+      thresholds: {
+        autoUpdate: process.env.CI ? false : (value) => Math.floor(value),
+        statements: 66,
+        branches: 47,
+        functions: 54,
+        lines: 67,
+      },
+    },
   },
   resolve: {
     alias: {
