@@ -289,6 +289,8 @@ export interface AdminStoresQuery {
   dir?: SortDir;
   country?: string;
   status?: AdminStoreStatus;
+  /** Free-text search over name, city, state/region, address and postal code. */
+  q?: string;
 }
 
 export type AdminStoreStatus = "active" | "inactive";
@@ -297,9 +299,20 @@ export function isAdminStoreStatus(value: string | null): value is AdminStoreSta
   return value === "active" || value === "inactive";
 }
 
-function adminStoresWhere(query: Pick<AdminStoresQuery, "country" | "status">) {
+// LIKE pattern matching `term` literally anywhere (used with ESCAPE '\').
+function likeContains(term: string): string {
+  return `%${term.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+function adminStoresWhere(query: Pick<AdminStoresQuery, "country" | "status" | "q">) {
   const clauses: string[] = [];
   const args: (string | number)[] = [];
+  const q = query.q?.trim();
+  if (q) {
+    const cols = ["name", "city", "state_region", "address", "postal_code"];
+    clauses.push(`(${cols.map((c) => `${c} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+    args.push(...cols.map(() => likeContains(q)));
+  }
   if (query.country) {
     clauses.push(`country = ?`);
     args.push(query.country);
@@ -339,13 +352,15 @@ export async function getAllStoresAdmin(
   return { stores: result.results, total: count?.n ?? 0 };
 }
 
-// Active/inactive counts for the admin status filter, within the given country (if any).
+// Active/inactive counts for the admin status filter, within the given country and
+// search (if any).
 export async function getStoreStatusCounts(
   context: AppContext,
   country?: string,
+  q?: string,
 ): Promise<{ total: number; active: number; inactive: number }> {
   const db = getDB(context);
-  const { where, args } = adminStoresWhere({ country });
+  const { where, args } = adminStoresWhere({ country, q });
   const row = await db.prepare(
     `SELECT COUNT(*) AS total, COALESCE(SUM(active = 1), 0) AS active FROM stores ${where}`
   ).bind(...args).first<{ total: number; active: number }>();
@@ -360,6 +375,24 @@ export async function getStoreCountries(context: AppContext): Promise<string[]> 
     `SELECT DISTINCT country FROM stores WHERE country IS NOT NULL AND country != '' ORDER BY country`
   ).all<{ country: string }>();
   return result.results.map((r) => r.country);
+}
+
+// Bulk activate/deactivate from the admin list. Returns how many rows changed.
+export async function setStoresActive(context: AppContext, ids: number[], active: boolean): Promise<number> {
+  const unique = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+  if (unique.length === 0) return 0;
+  const db = getDB(context);
+  let changed = 0;
+  // Chunked to stay under D1's 100 bound-parameter limit.
+  for (let i = 0; i < unique.length; i += 90) {
+    const chunk = unique.slice(i, i + 90);
+    const result = await db.prepare(
+      `UPDATE stores SET active = ?, updated_at = datetime('now')
+       WHERE active != ? AND id IN (${chunk.map(() => "?").join(", ")})`
+    ).bind(active ? 1 : 0, active ? 1 : 0, ...chunk).run();
+    changed += result.meta?.changes ?? 0;
+  }
+  return changed;
 }
 
 export async function updateStore(context: AppContext, id: number, data: Partial<Store>): Promise<void> {

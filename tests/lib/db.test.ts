@@ -17,6 +17,7 @@ import {
   getStoreById,
   getAllStoresAdmin,
   getStoreStatusCounts,
+  setStoresActive,
   getStoreCountries,
   getStoresNearCity,
   createStore,
@@ -412,6 +413,65 @@ describe('getAllStoresAdmin', () => {
     expect(usActive.stores.map((s) => s.id)).toEqual([1]);
     expect(usActive.total).toBe(1);
   });
+
+  it('searches name, city and region case-insensitively, combined with filters', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', name: 'Blue Moon Goods', city: 'Austin', state_region: 'TX' });
+    await insertStore(db, { id: 2, slug: 's2', name: 'Harbor', city: 'Moonachie', state_region: 'NJ', active: 0 });
+    await insertStore(db, { id: 3, slug: 's3', name: 'Other', city: 'Paris', state_region: 'Île-de-France', country: 'FR' });
+
+    const moon = await getAllStoresAdmin(ctx, 1, 50, { q: '  MOON ' });
+    expect(moon.stores.map((s) => s.id).sort()).toEqual([1, 2]);
+    expect(moon.total).toBe(2);
+
+    const region = await getAllStoresAdmin(ctx, 1, 50, { q: 'de-france' });
+    expect(region.stores.map((s) => s.id)).toEqual([3]);
+
+    const activeMoon = await getAllStoresAdmin(ctx, 1, 50, { q: 'moon', status: 'active' });
+    expect(activeMoon.stores.map((s) => s.id)).toEqual([1]);
+  });
+
+  it('treats LIKE wildcards in the search literally', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', name: '100% Cotton' });
+    await insertStore(db, { id: 2, slug: 's2', name: '1000 Threads' });
+    await insertStore(db, { id: 3, slug: 's3', name: 'a_b' });
+
+    expect((await getAllStoresAdmin(ctx, 1, 50, { q: '100%' })).stores.map((s) => s.id)).toEqual([1]);
+    expect((await getAllStoresAdmin(ctx, 1, 50, { q: '_' })).stores.map((s) => s.id)).toEqual([3]);
+  });
+});
+
+describe('setStoresActive', () => {
+  it('updates only the given stores and reports how many changed', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', active: 1 });
+    await insertStore(db, { id: 2, slug: 's2', active: 1 });
+    await insertStore(db, { id: 3, slug: 's3', active: 0 });
+
+    expect(await setStoresActive(ctx, [1, 3, 3], false)).toBe(1); // 3 was already inactive
+    expect((await getStoreById(ctx, 1))!.active).toBe(0);
+    expect((await getStoreById(ctx, 2))!.active).toBe(1);
+
+    expect(await setStoresActive(ctx, [1, 2, 3], true)).toBe(2);
+    expect((await getStoreStatusCounts(ctx)).inactive).toBe(0);
+  });
+
+  it('does nothing for an empty or invalid id list', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', active: 1 });
+    expect(await setStoresActive(ctx, [], false)).toBe(0);
+    expect(await setStoresActive(ctx, [NaN, -1, 0], false)).toBe(0);
+    expect((await getStoreById(ctx, 1))!.active).toBe(1);
+  });
+
+  it('handles more ids than one statement can bind', async () => {
+    const { db, ctx } = fresh();
+    const ids = Array.from({ length: 150 }, (_, i) => i + 1);
+    for (const id of ids) await insertStore(db, { id, slug: `s${id}` });
+    expect(await setStoresActive(ctx, ids, false)).toBe(150);
+    expect((await getStoreStatusCounts(ctx)).inactive).toBe(150);
+  });
 });
 
 describe('getStoreStatusCounts', () => {
@@ -424,6 +484,15 @@ describe('getStoreStatusCounts', () => {
     expect(await getStoreStatusCounts(ctx)).toEqual({ total: 3, active: 2, inactive: 1 });
     expect(await getStoreStatusCounts(ctx, 'US')).toEqual({ total: 2, active: 1, inactive: 1 });
     expect(await getStoreStatusCounts(ctx, 'FR')).toEqual({ total: 0, active: 0, inactive: 0 });
+  });
+
+  it('applies the search term to the counts', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1', name: 'Alpha', active: 1 });
+    await insertStore(db, { id: 2, slug: 's2', name: 'Alphabet', active: 0 });
+    await insertStore(db, { id: 3, slug: 's3', name: 'Beta', active: 1 });
+
+    expect(await getStoreStatusCounts(ctx, undefined, 'alpha')).toEqual({ total: 2, active: 1, inactive: 1 });
   });
 });
 
