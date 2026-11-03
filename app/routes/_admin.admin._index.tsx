@@ -21,14 +21,16 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       SELECT COALESCE(SUM(active = 1), 0) AS stores,
         COALESCE(SUM(active = 1 AND lat IS NOT NULL AND lng IS NOT NULL), 0) AS mapped,
         COALESCE(SUM(active = 1 AND suggested_website_url IS NOT NULL), 0) AS review,
+        COALESCE(SUM(active = 1 AND created_at >= datetime('now', '-7 days')), 0) AS new_week,
         ${pendingCountColumns("stores")}
       FROM stores
-    `).first<{ stores: number; mapped: number; review: number } & Pending>(),
+    `).first<{ stores: number; mapped: number; review: number; new_week: number } & Pending>(),
     db.prepare(`
       SELECT COALESCE(SUM(active = 1), 0) AS brands,
+        COALESCE(SUM((active = 1 OR review_status = 'pending') AND created_at >= datetime('now', '-7 days')), 0) AS new_week,
         ${pendingCountColumns("brands")}
       FROM brands
-    `).first<{ brands: number } & Pending>(),
+    `).first<{ brands: number; new_week: number } & Pending>(),
     db.prepare(`SELECT ran_at, ${scrapeLogStatusSql("l")} AS status FROM scrape_logs l ORDER BY ran_at DESC, id DESC LIMIT 1`)
       .first<{ ran_at: string; status: string }>(),
     db.prepare(`
@@ -44,6 +46,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     storeCount: storesRow?.stores ?? 0,
     mappedCount: storesRow?.mapped ?? 0,
     reviewCount: storesRow?.review ?? 0,
+    newStoresWeek: storesRow?.new_week ?? 0,
+    newBrandsWeek: brandsRow?.new_week ?? 0,
     lastScrape: logsRow ?? null,
     runningScrapes: runningRow?.running ?? 0,
     queuedScrapes: runningRow?.queued ?? 0,
@@ -67,7 +71,7 @@ const MAINTENANCE: { task: MaintenanceTask; label: string; help: string }[] = [
 ];
 
 export default function AdminDashboard() {
-  const { brandCount, storeCount, mappedCount, reviewCount, lastScrape, runningScrapes, queuedScrapes, scrapableBrands, pending } = useLoaderData<typeof loader>();
+  const { brandCount, storeCount, mappedCount, reviewCount, newStoresWeek, newBrandsWeek, lastScrape, runningScrapes, queuedScrapes, scrapableBrands, pending } = useLoaderData<typeof loader>();
   const scrapeAll = useFetcher<typeof action>();
 
   return (
@@ -94,6 +98,11 @@ export default function AdminDashboard() {
           <div className="admin-stat__value">{reviewCount}</div>
           <div className="admin-stat__label">Awaiting Review</div>
           <Link to="/admin/review" className="admin-stat__link">Review →</Link>
+        </div>
+        <div className="admin-stat">
+          <div className="admin-stat__value">+{newStoresWeek}</div>
+          <div className="admin-stat__label">New stores this week · +{newBrandsWeek} brands</div>
+          <Link to="/admin/stats" className="admin-stat__link">Stats →</Link>
         </div>
         <div className="admin-stat">
           <div className="admin-stat__value" style={{ fontSize: "1rem" }}>
