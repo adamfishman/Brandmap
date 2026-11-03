@@ -88,6 +88,8 @@ export interface Env {
   SCRAPE_QUEUE: Queue<ScrapeMessage>;
   AI_GATEWAY_ID?: string;             // gateway for Workers AI web searches; "default" if unset
   WORKERS_AI_DAILY_NEURONS?: string;  // stop Workers AI calls once today's neurons reach this
+  BRAVE_SEARCH_API_KEY?: string;      // secret, for Workers AI models searching with "brave"
+  BRAVE_MONTHLY_SEARCHES?: string;    // stop Brave searches once this month's reach this
   ENVIRONMENT: string;
   CF_ACCESS_TEAM_DOMAIN: string;
   CF_ACCESS_AUD: string;

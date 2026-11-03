@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
-import { geocodeStore } from '../../worker/geocode';
+import { geocodeStore, sameName } from '../../worker/geocode';
 import {
   brandKey, cleanBrandNames, findBrandPageUrl, parseNameArray, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
 } from '../../worker/store-brands';
@@ -351,19 +351,84 @@ describe('parseWebsiteAnswer', () => {
 });
 
 describe('findStoreWebsite', () => {
-  it('saves the suggestion with web search enabled', async () => {
+  const insert = (db: D1Database) =>
+    db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (1, 'Son of a Stag', 'sos', 'London', 'GB')`).run();
+  const saved = (db: D1Database) =>
+    db.prepare(`SELECT website_url, suggested_website_url, website_searched_at FROM stores`).first<any>();
+  const osmHit = (over: object = {}) => ({
+    lat: '51.5', lon: '-0.1', name: 'Son of a Stag', category: 'shop', type: 'clothes',
+    extratags: { website: 'https://sonofastag.com/' }, ...over,
+  });
+
+  it('takes the website OpenStreetMap lists, without an AI call', async () => {
     const { db, env } = freshEnv();
-    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (1, 'Son of a Stag', 'sos', 'London', 'GB')`).run();
-    const fetchMock = stubFetch([['api.anthropic.com', () => claudeText('{"url": "https://sonofastag.com", "confidence": "high"}')]]);
+    await insert(db);
+    const fetchMock = stubFetch([['nominatim', () => Response.json([osmHit()])]]);
+    const sleep = vi.fn(noSleep);
 
-    expect(await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env)).toBe('https://sonofastag.com');
+    expect(await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, sleep))
+      .toEqual({ url: 'https://sonofastag.com/', source: 'osm' });
 
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body.tools[0].type).toMatch(/^web_search/);
-    const s = await db.prepare(`SELECT website_url, suggested_website_url, website_searched_at FROM stores`).first<any>();
-    expect(s.website_url).toBeNull();
-    expect(s.suggested_website_url).toBe('https://sonofastag.com');
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.searchParams.get('q')).toBe('Son of a Stag, London');
+    expect(url.searchParams.get('extratags')).toBe('1');
+    expect(url.searchParams.get('countrycodes')).toBe('gb');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleep).toHaveBeenCalledWith(1100); // Nominatim's one request a second
+    const s = await saved(db);
+    expect(s).toMatchObject({ website_url: null, suggested_website_url: 'https://sonofastag.com/' });
     expect(s.website_searched_at).toBeTruthy();
+  });
+
+  it('accepts a bare contact:website, but not another shop, a street, or a social profile', async () => {
+    const { db, env } = freshEnv();
+    await insert(db);
+    stubFetch([['nominatim', () => Response.json([
+      osmHit({ name: 'Stag Hardware' }),
+      osmHit({ category: 'highway', type: 'residential' }),
+      osmHit({ extratags: { website: 'https://www.instagram.com/sonofastag' } }),
+    ])], ['api.anthropic.com', () => claudeText('{"url": null, "confidence": "low"}')]]);
+    expect(await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, noSleep)).toEqual({ url: null, source: 'ai' });
+
+    stubFetch([['nominatim', () => Response.json([osmHit({ name: 'The Son of a Stag', extratags: { 'contact:website': 'sonofastag.com' } })])]]);
+    expect((await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, noSleep)).url).toBe('https://sonofastag.com');
+  });
+
+  it('searches with AI when OpenStreetMap has no site or fails', async () => {
+    for (const nominatim of [() => Response.json([osmHit({ extratags: {} })]), () => new Response('busy', { status: 503 })]) {
+      const { db, env } = freshEnv();
+      await insert(db);
+      const fetchMock = stubFetch([
+        ['nominatim', nominatim],
+        ['api.anthropic.com', () => claudeText('{"url": "https://sonofastag.com", "confidence": "high"}')],
+      ]);
+
+      expect(await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, noSleep))
+        .toEqual({ url: 'https://sonofastag.com', source: 'ai' });
+
+      const claude = fetchMock.mock.calls.find(([u]) => String(u).includes('anthropic'))!;
+      expect(JSON.parse(claude[1].body).tools[0].type).toMatch(/^web_search/);
+      expect((await saved(db)).suggested_website_url).toBe('https://sonofastag.com');
+    }
+  });
+
+  it('skips OpenStreetMap for a store with no city', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (1, 'Son of a Stag', 'sos')`).run();
+    const fetchMock = stubFetch([['api.anthropic.com', () => claudeText('{"url": null, "confidence": "low"}')]]);
+    await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, noSleep);
+    expect(fetchMock.mock.calls.map(([u]) => new URL(u).hostname)).toEqual(['api.anthropic.com']);
+  });
+});
+
+describe('sameName', () => {
+  it('matches the same name written differently, not a different shop', () => {
+    expect(sameName('Son Of A Stag Ltd', 'Son of a Stag')).toBe(true);
+    expect(sameName('The Son of a Stag', 'Son of a Stag')).toBe(true);
+    expect(sameName('Café Kitsuné', 'Cafe Kitsune')).toBe(true);
+    expect(sameName('Stag Hardware', 'Son of a Stag')).toBe(false);
+    expect(sameName(undefined, 'Son of a Stag')).toBe(false);
+    expect(sameName('A', 'A')).toBe(false); // too short to tell
   });
 });
 
@@ -458,10 +523,54 @@ describe('enrichment', () => {
     });
     expect(b.enriched_at).toBeTruthy();
 
-    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const body = JSON.parse(fetchMock.mock.calls.find(([u]) => u.includes('anthropic'))![1].body);
     expect(body.model).toBe('claude-haiku-5-5');
     expect(body.messages[0].content).toContain('FERA (https://www.fera.co)');
     expect(body.messages[0].content).toContain('denim, japanese'); // existing tag vocabulary
+  });
+
+  it('puts what Wikidata lists in the prompt and searches less', async () => {
+    const { db, env } = await setup();
+    await discovered(db, 2, 'IRON HEART');
+    const wikidata = (url: string) => {
+      const p = new URL(url).searchParams;
+      if (p.get('action') === 'wbsearchentities') return json({ search: [
+        { id: 'Q1', label: 'Iron Heart', description: '2008 film' },
+        { id: 'Q2', label: 'Iron Heart', description: 'Japanese denim and clothing brand' },
+        { id: 'Q3', label: 'Iron Heart Records', description: 'record label' },
+      ] });
+      expect(p.get('ids')).toBe('Q2');
+      return json({ entities: { Q2: { claims: {
+        P856: [{ mainsnak: { datavalue: { value: 'https://www.ironheart.co.uk' } } }],
+        P2003: [{ mainsnak: { datavalue: { value: 'ironheartuk' } } }],
+      } } } });
+    };
+    const fetchMock = stubFetch([['wikidata.org', wikidata], ['api.anthropic.com', () => claudeText('{"is_brand": true, "fits": true}')]]);
+
+    await enrichBrand((await row(db, 2))!, env);
+
+    const wiki = fetchMock.mock.calls.filter(([u]) => u.includes('wikidata.org'));
+    expect(new URL(wiki[0][0]).searchParams.get('search')).toBe('IRON HEART');
+    expect(wiki[0][1].headers['User-Agent']).toMatch(/^Brandmap\//);
+    const body = JSON.parse(fetchMock.mock.calls.find(([u]) => u.includes('anthropic'))![1].body);
+    expect(body.messages[0].content).toContain(
+      'Wikidata (Q2, "Japanese denim and clothing brand") lists:\n- official website: https://www.ironheart.co.uk\n- Instagram: https://www.instagram.com/ironheartuk');
+    expect(body.tools[0].max_uses).toBe(2);
+  });
+
+  it('searches as before when Wikidata has no matching brand or fails', async () => {
+    for (const wikidata of [() => json({ search: [{ id: 'Q1', label: 'Kapital', description: 'work by Karl Marx' }] }), () => new Response('', { status: 503 })]) {
+      const { db, env } = await setup();
+      await discovered(db, 2, 'Kapital');
+      const fetchMock = stubFetch([['wikidata.org', wikidata], ['api.anthropic.com', () => claudeText('{"is_brand": true, "fits": true}')]]);
+
+      await enrichBrand((await row(db, 2))!, env);
+
+      const body = JSON.parse(fetchMock.mock.calls.find(([u]) => u.includes('anthropic'))![1].body);
+      expect(body.messages[0].content).not.toContain('Wikidata');
+      expect(body.tools[0].max_uses).toBe(4);
+      expect(fetchMock.mock.calls.filter(([u]) => u.includes('wikidata.org'))).toHaveLength(1);
+    }
   });
 
   it('rejects a discovered brand that does not fit, keeping its links hidden', async () => {

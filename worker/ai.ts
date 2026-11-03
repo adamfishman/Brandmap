@@ -4,7 +4,7 @@ import { callClaude } from "./claude";
 import { callWorkersAi } from "./workers-ai";
 
 // What an AI call needs from the environment. AI is only used by tasks on a Workers AI model.
-export type AiEnv = Pick<Env, "DB" | "ANTHROPIC_API_KEY"> & Partial<Pick<Env, "AI" | "AI_GATEWAY_ID" | "WORKERS_AI_DAILY_NEURONS">>;
+export type AiEnv = Pick<Env, "DB" | "ANTHROPIC_API_KEY"> & Partial<Pick<Env, "AI" | "AI_GATEWAY_ID" | "WORKERS_AI_DAILY_NEURONS" | "BRAVE_SEARCH_API_KEY" | "BRAVE_MONTHLY_SEARCHES">>;
 
 export interface AiRequest {
   max_tokens: number;

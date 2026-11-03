@@ -1,14 +1,17 @@
 /**
  * AI calls on Cloudflare Workers AI, for tasks set to a Workers AI model (worker/ai-models.ts).
  *   - Runs on the AI binding's chat completions (OpenAI-style messages and tool calls).
- *   - Searching tasks get a web_search function. The model asks for a search, we run it on
- *     Cloudflare's Web Search API and hand back the results, until it answers or runs out of
- *     searches. Searches go through an AI Gateway (AI_GATEWAY_ID) and need credits on it.
+ *   - Searching tasks get a web_search function. The model asks for a search, we run it and
+ *     hand back the results, until it answers or runs out of searches. The model's
+ *     web_search_tool picks where: "brave" calls Brave's API with our own key (worker/brave.ts,
+ *     capped per month); the others go through Cloudflare's Web Search API on an AI Gateway
+ *     (AI_GATEWAY_ID), which needs credits on it.
  *   - Calls stop for the day once today's neurons reach WORKERS_AI_DAILY_NEURONS, so the
  *     free allowance isn't overrun; the item then fails and is retried on a later batch.
  */
 
 import type { AiEnv, AiRequest } from "./ai";
+import { braveSearch, type SearchItem } from "./brave";
 import {
   AI_TASKS, dailyNeuronLimit, errorMessage, neuronsUsedToday, recordUsage,
   type AiTask, type AiTaskConfig, type ClaudeUsage, type UsageSubject,
@@ -119,7 +122,19 @@ async function runToolCall(
   if (!query) return "The search needs a query.";
   if (usage.server_tool_use.web_search_requests >= searches) return "No searches left; answer with what you have found.";
 
-  usage.server_tool_use.web_search_requests++;
+  let items: SearchItem[];
+  if (config.model.web_search_tool === "brave") {
+    // Counted once Brave answers, so a search refused at the monthly cap isn't counted against it
+    items = await braveSearch(env, query.slice(0, QUERY_CHARS), SEARCH_RESULTS, usage.server_tool_use.web_search_requests);
+    usage.server_tool_use.web_search_requests++;
+  } else {
+    usage.server_tool_use.web_search_requests++;
+    items = await cloudflareSearch(env, config, query);
+  }
+  return renderResults(query, items);
+}
+
+async function cloudflareSearch(env: AiEnv, config: AiTaskConfig, query: string): Promise<SearchItem[]> {
   const res = await env.AI!.websearch({
     gatewayId: env.AI_GATEWAY_ID || "default",
     query: query.slice(0, QUERY_CHARS),
@@ -131,8 +146,8 @@ async function runToolCall(
     const detail = (await res.text().catch(() => "")).slice(0, 200);
     throw new Error(`Workers AI web search error: ${res.status}${detail ? ` ${detail}` : ""}`);
   }
-  const data = await res.json() as { items?: { url?: string; title?: string; description?: string }[] };
-  return renderResults(query, data.items ?? []);
+  const data = await res.json() as { items?: SearchItem[] };
+  return data.items ?? [];
 }
 
 // Tool arguments arrive as a JSON string from most models, as an object from some
@@ -149,7 +164,7 @@ export function searchQuery(args: unknown): string | null {
   return typeof query === "string" && query.trim() ? query.trim() : null;
 }
 
-export function renderResults(query: string, items: { url?: string; title?: string; description?: string }[]): string {
+export function renderResults(query: string, items: SearchItem[]): string {
   const results = items.filter((r) => r.url);
   if (!results.length) return `No results for "${query}".`;
   const lines = results.map((r, i) => {

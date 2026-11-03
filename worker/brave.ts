@@ -1,0 +1,72 @@
+/**
+ * Brave Search API, a web search provider for Workers AI models (web_search_tool "brave").
+ *   - Called directly with our own key (BRAVE_SEARCH_API_KEY secret), not through AI Gateway:
+ *     Brave isn't one of Cloudflare's Web Search API providers.
+ *   - Brave gives about $5 of free credit a month (~1,000 searches) and bills anything past it
+ *     to the card on file, with no cap of its own. So searches stop for the month once
+ *     BRAVE_MONTHLY_SEARCHES have been recorded since the 1st (UTC), counted in ai_usage_events.
+ * https://api-dashboard.search.brave.com/app/documentation/web-search/get-started
+ */
+
+import type { Env } from "./index";
+
+const BRAVE_URL = "https://api.search.brave.com/res/v1/web/search";
+export const DEFAULT_BRAVE_MONTHLY_SEARCHES = 950;
+
+export type BraveEnv = Pick<Env, "DB"> & Partial<Pick<Env, "BRAVE_SEARCH_API_KEY" | "BRAVE_MONTHLY_SEARCHES">>;
+
+export interface SearchItem { url?: string; title?: string; description?: string }
+
+export function braveMonthlyLimit(env: { BRAVE_MONTHLY_SEARCHES?: string }): number {
+  const n = Number(env.BRAVE_MONTHLY_SEARCHES);
+  return env.BRAVE_MONTHLY_SEARCHES && Number.isFinite(n) && n >= 0 ? n : DEFAULT_BRAVE_MONTHLY_SEARCHES;
+}
+
+// Brave searches recorded since the 1st of this month (UTC)
+export async function braveSearchesThisMonth(env: Pick<Env, "DB">): Promise<number> {
+  const row = await env.DB.prepare(`
+    SELECT COALESCE(SUM(web_search_requests), 0) AS n FROM ai_usage_events
+    WHERE search_provider = 'brave' AND created_at >= date('now', 'start of month')
+  `).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+// One search. `pending` is the searches this call already made, which aren't recorded yet.
+// Throws when the key is missing, the month's searches are used up, or Brave refuses.
+export async function braveSearch(env: BraveEnv, query: string, count: number, pending = 0): Promise<SearchItem[]> {
+  if (!env.BRAVE_SEARCH_API_KEY) {
+    throw new Error("No Brave Search API key; set it with: wrangler secret put BRAVE_SEARCH_API_KEY");
+  }
+  const limit = braveMonthlyLimit(env);
+  const used = (await braveSearchesThisMonth(env)) + pending;
+  if (used >= limit) {
+    throw new Error(`Brave search monthly limit reached (${used} of ${limit} searches); retry next month or raise BRAVE_MONTHLY_SEARCHES`);
+  }
+
+  const url = new URL(BRAVE_URL);
+  url.searchParams.set("q", query);
+  url.searchParams.set("count", String(count));
+  url.searchParams.set("text_decorations", "false");
+  const res = await fetch(url.toString(), {
+    headers: { Accept: "application/json", "X-Subscription-Token": env.BRAVE_SEARCH_API_KEY },
+  });
+  if (!res.ok) {
+    // 401/403 bad key, 402 out of credit, 429 rate limited
+    const detail = (await res.text().catch(() => "")).slice(0, 200);
+    throw new Error(`Brave search error: ${res.status}${detail ? ` ${detail}` : ""}`);
+  }
+  const data = await res.json() as { web?: { results?: { url?: string; title?: string; description?: string; extra_snippets?: string[] }[] } };
+  return (data.web?.results ?? []).map((r) => ({
+    url: r.url,
+    title: stripTags(r.title),
+    description: stripTags([r.description, ...(r.extra_snippets ?? [])].filter(Boolean).join(" ")),
+  }));
+}
+
+// text_decorations=false should leave no markup, but entities and stray tags still turn up
+function stripTags(text: string | undefined): string | undefined {
+  if (!text) return text;
+  return text.replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+    .trim();
+}

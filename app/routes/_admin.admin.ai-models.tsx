@@ -207,8 +207,10 @@ export default function AdminAiModelsPage() {
         Workers AI models come from Cloudflare's model catalog; prices are on{" "}
         <a href="https://developers.cloudflare.com/workers-ai/platform/pricing/" target="_blank" rel="noopener noreferrer">its pricing page</a>.
         The Workers Free plan includes 10,000 neurons a day, and Workers AI calls stop for the day at the
-        WORKERS_AI_DAILY_NEURONS limit. Pick a model that supports function calling for tasks that search: its
-        searches use Cloudflare's Web Search API, which needs credits on the AI Gateway.
+        WORKERS_AI_DAILY_NEURONS limit. Pick a model that supports function calling for tasks that search. The
+        brave search provider uses the BRAVE_SEARCH_API_KEY secret and stops at BRAVE_MONTHLY_SEARCHES a month, inside
+        Brave's free monthly credit; ceramic, linkup and exa use Cloudflare's Web Search API, which needs credits on the
+        AI Gateway.
       </p>
 
       {editing !== null && (

@@ -47,12 +47,15 @@ export type Effort = typeof EFFORTS[number];
 // USD per Claude web search; the same on every Claude model
 export const WEB_SEARCH_PRICE = 10 / 1000;
 
-// Workers AI searches go through Cloudflare's Web Search API, billed to AI Gateway credits at
-// each provider's list price (developers.cloudflare.com/web-search/providers), USD per search
+// Search providers for Workers AI models, USD per search at list price. ceramic, linkup and exa
+// go through Cloudflare's Web Search API, billed to AI Gateway credits
+// (developers.cloudflare.com/web-search/providers). brave is called directly with our own key
+// (worker/brave.ts); Brave's ~$5 monthly free credit covers BRAVE_MONTHLY_SEARCHES of them.
 export const WORKERS_AI_SEARCH_PROVIDERS = {
   ceramic: 0.25 / 1000,
   linkup: 5 / 1000,
   exa: 7 / 1000,
+  brave: 5 / 1000,
 } as const;
 
 // USD per neuron past the free allowance; Workers AI token prices are neurons at this rate
@@ -194,13 +197,15 @@ export async function recordUsage(
   try {
     await env.DB.prepare(`
       INSERT INTO ai_usage_events (task, model, effort, input_tokens, output_tokens, cache_creation_input_tokens,
-        cache_read_input_tokens, web_search_requests, cost_usd, neurons, brand_id, store_id, error)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        cache_read_input_tokens, web_search_requests, search_provider, cost_usd, neurons, brand_id, store_id, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       task, config.model.id, config.effort,
       u.input_tokens ?? 0, u.output_tokens ?? 0,
       u.cache_creation_input_tokens ?? 0, u.cache_read_input_tokens ?? 0,
       u.server_tool_use?.web_search_requests ?? 0,
+      // Which provider ran the searches, so Brave's monthly cap can count its own
+      u.server_tool_use?.web_search_requests ? config.model.web_search_tool : null,
       estimateCost(config.model, u), estimateNeurons(config.model, u), subject.brandId ?? null, subject.storeId ?? null,
       error ? error.slice(0, 500) : null,
     ).run();
@@ -214,14 +219,18 @@ export function errorMessage(err: unknown): string {
 }
 
 // Failures every later call would hit too until someone acts: no Anthropic credits or a bad
-// key, no AI Gateway credits for Workers AI searches, the day's neurons spent, or the
-// invocation's subrequests used up. Batches stop on these rather than fail each item.
+// key, no AI Gateway credits for Workers AI searches, no Brave key or its monthly searches
+// spent, the day's neurons spent, or the invocation's subrequests used up. Batches stop on
+// these rather than fail each item.
 const STOP_ERRORS = [
   /credit balance is too low/i,
   /Claude API error: 401\b/,
   /web search error: 402\b/,
   /payment_required/i,
   /daily limit reached/i,
+  /monthly limit reached/i,
+  /No Brave Search API key/i,
+  /Brave search error: (401|402|403)\b/,
   /Too many subrequests/i,
 ];
 

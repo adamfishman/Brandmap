@@ -1,5 +1,5 @@
 /**
- * Geocoding via OpenStreetMap Nominatim.
+ * Geocoding, and store website lookups, via OpenStreetMap Nominatim.
  * Usage policy: at most 1 request/second and an identifying User-Agent.
  * https://operations.osmfoundation.org/policies/nominatim/
  */
@@ -31,9 +31,11 @@ export interface GeocodeResult {
 interface NominatimHit {
   lat: string;
   lon: string;
+  name?: string;
   category?: string;
   type?: string;
   addresstype?: string;
+  extratags?: Record<string, string> | null;
 }
 
 // OSM categories that mean the search matched the shop itself rather than a street or town
@@ -80,18 +82,56 @@ export async function geocodeStore(
 }
 
 async function nominatimSearch(params: Record<string, string | undefined>): Promise<NominatimHit | null> {
+  return (await nominatimHits(params, 1))[0] ?? null;
+}
+
+async function nominatimHits(
+  params: Record<string, string | undefined>, limit: number, retry = true,
+): Promise<NominatimHit[]> {
   const url = new URL(NOMINATIM_URL);
   url.searchParams.set("format", "jsonv2");
-  url.searchParams.set("limit", "1");
+  url.searchParams.set("limit", String(limit));
   for (const [k, v] of Object.entries(params)) {
     if (v) url.searchParams.set(k, v);
   }
-  const res = await fetchWithRetry(url.toString(), {
-    headers: { "User-Agent": USER_AGENT, "Accept-Language": "en" },
-  });
+  const init = { headers: { "User-Agent": USER_AGENT, "Accept-Language": "en" } };
+  const res = retry ? await fetchWithRetry(url.toString(), init) : await fetch(url.toString(), init);
   if (!res.ok) throw new Error(`Nominatim returned ${res.status}`);
-  const hits = await res.json() as NominatimHit[];
-  return hits[0] ?? null;
+  return await res.json() as NominatimHit[];
+}
+
+// ── Store websites from OpenStreetMap ───────────────────────
+
+// Tags OSM mappers put a shop's site under, most common first
+const WEBSITE_TAGS = ["website", "contact:website", "url"];
+
+// The website OSM lists for this shop, found by name within its city: one Nominatim request,
+// without retries (a miss just leaves the search to the AI). Only a shop-like place whose name
+// matches the store's counts, so a same-named street or a neighbour's site isn't taken.
+export async function osmStoreWebsite(
+  store: Pick<GeocodeInput, "name" | "city" | "country">,
+): Promise<string | null> {
+  const city = store.city?.trim();
+  if (!city || !store.name.trim()) return null;
+  const hits = await nominatimHits(
+    { q: `${store.name}, ${city}`, countrycodes: normalizeCountry(store.country)?.toLowerCase(), extratags: "1" },
+    3, false,
+  );
+  for (const hit of hits) {
+    if (!PLACE_CATEGORIES.has(hit.category ?? "") || !sameName(hit.name, store.name)) continue;
+    const site = WEBSITE_TAGS.map((t) => hit.extratags?.[t]?.trim()).find(Boolean);
+    if (site) return /^https?:\/\//i.test(site) ? site : `https://${site}`;
+  }
+  return null;
+}
+
+// "Son of a Stag" matches "Son Of A Stag Ltd" and "The Son of a Stag"; one name must hold the other
+export function sameName(a: string | undefined, b: string): boolean {
+  const norm = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/&/g, " and ").replace(/^the\s+/, "").replace(/[^a-z0-9]+/g, "");
+  const x = norm(a ?? "");
+  const y = norm(b);
+  return x.length >= 3 && y.length >= 3 && (x.includes(y) || y.includes(x));
 }
 
 function coords(hit: NominatimHit): { lat: number; lng: number } {

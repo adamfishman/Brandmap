@@ -1,11 +1,12 @@
 /**
- * Finds a store's official website with Claude + web search. Results are saved as
- * stores.suggested_website_url for an admin to accept or dismiss; nothing is applied
- * automatically.
+ * Finds a store's official website. OpenStreetMap is asked first: it often lists a shop's
+ * site, and costs no AI call or web search. Otherwise the AI searches the web (the model set
+ * for the "websites" task). Either way the result is saved as stores.suggested_website_url
+ * for an admin to accept or dismiss; nothing is applied automatically.
  */
 
-import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
+import { NOMINATIM_GAP_MS, osmStoreWebsite } from "./geocode";
 import { safeHttpUrl } from "../app/lib/url";
 
 export interface StoreForWebsiteSearch {
@@ -24,10 +25,21 @@ const NOT_A_STORE_SITE = [
   "wikipedia.org", "mapquest.com", "yellowpages.com", "stockist.co",
 ];
 
+export type WebsiteSource = "osm" | "ai";
+
 export async function findStoreWebsite(
   store: StoreForWebsiteSearch,
   env: AiEnv,
-): Promise<string | null> {
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<{ url: string | null; source: WebsiteSource }> {
+  const osm = await osmWebsite(store);
+  if (osm) {
+    await saveSuggestion(env, store.id, osm);
+    // Nominatim allows one request a second, and batches run the next store straight away
+    await sleep(NOMINATIM_GAP_MS);
+    return { url: osm, source: "osm" };
+  }
+
   const location = [store.address, store.city, store.state_region, store.country].filter(Boolean).join(", ");
   const prompt = `Find the official website of this independent retail store:
 
@@ -46,12 +58,25 @@ Use the store's own website — not Instagram, Facebook, Google Maps, Yelp, a br
   }, { storeId: store.id });
 
   const url = parseWebsiteAnswer(answer);
+  await saveSuggestion(env, store.id, url);
+  return { url, source: "ai" };
+}
 
+// OSM's site for the store, checked like an AI answer; null on a miss or if Nominatim fails
+async function osmWebsite(store: StoreForWebsiteSearch): Promise<string | null> {
+  try {
+    const site = await osmStoreWebsite(store);
+    return site ? checkedStoreUrl(site) : null;
+  } catch (err) {
+    console.log(`[website-finder] store ${store.id}: OpenStreetMap lookup failed, searching instead: ${err instanceof Error ? err.message : err}`);
+    return null;
+  }
+}
+
+async function saveSuggestion(env: Pick<AiEnv, "DB">, storeId: number, url: string | null): Promise<void> {
   await env.DB.prepare(`
     UPDATE stores SET suggested_website_url = ?, website_searched_at = datetime('now') WHERE id = ?
-  `).bind(url, store.id).run();
-
-  return url;
+  `).bind(url, storeId).run();
 }
 
 export function parseWebsiteAnswer(text: string): string | null {
@@ -65,7 +90,12 @@ export function parseWebsiteAnswer(text: string): string | null {
     return null;
   }
   if (typeof parsed.url !== "string" || parsed.confidence === "low") return null;
-  const url = safeHttpUrl(parsed.url.trim());
+  return checkedStoreUrl(parsed.url);
+}
+
+// An http(s) URL that isn't a listing or social profile, or null
+function checkedStoreUrl(raw: string): string | null {
+  const url = safeHttpUrl(raw.trim());
   if (!url) return null;
   const host = new URL(url).hostname.replace(/^www\./, "");
   if (NOT_A_STORE_SITE.some(h => host === h || host.endsWith(`.${h}`))) return null;

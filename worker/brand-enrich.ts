@@ -1,6 +1,7 @@
 /**
  * Brand enrichment: fills in a brand's missing website, Instagram, store locator,
- * description and tags with Claude + web search.
+ * description and tags with AI + web search. Wikidata is asked first (worker/wikidata.ts);
+ * what it lists goes into the prompt, and the AI gets fewer searches.
  *   - Brands discovered on store sites (review_status 'pending') wait until an admin picks
  *     one to research on /admin/review. Researched, it is published once filled in, or rejected (with the reason in review_note) when they aren't a brand at
  *     all or don't fit Brandmap: fast fashion, mass-market, or no evidence of quality.
@@ -14,6 +15,7 @@ import { callAi, type AiEnv } from "./ai";
 import { brandKey } from "./store-brands";
 import { safeHttpUrl } from "../app/lib/url";
 import { parseTags } from "../app/lib/types";
+import { wikidataBrandFacts, wikidataPromptLines } from "./wikidata";
 
 export interface BrandToEnrich {
   id: number;
@@ -53,12 +55,14 @@ export async function enrichBrand(
   brand: BrandToEnrich,
   env: AiEnv,
 ): Promise<{ outcome: EnrichOutcome; detail: string }> {
-  const [stores, vocabulary] = await Promise.all([seenAtStores(env, brand.id), tagVocabulary(env)]);
+  const [stores, vocabulary, wikidata] = await Promise.all([
+    seenAtStores(env, brand.id), tagVocabulary(env), wikidataBrandFacts(brand.name),
+  ]);
 
   const prompt = `Research this clothing/lifestyle brand for Brandmap, a directory of independent, heritage, craft and sustainable brands.
 
 Brand name as listed by a retailer: ${brand.name}
-${brand.website_url ? `Known website: ${brand.website_url}\n` : ""}${stores.length ? `Sold at: ${stores.join("; ")}\n` : ""}
+${brand.website_url ? `Known website: ${brand.website_url}\n` : ""}${stores.length ? `Sold at: ${stores.join("; ")}\n` : ""}${wikidata ? `${wikidataPromptLines(wikidata)}\n` : ""}
 Search the web, then reply with ONLY a JSON object and nothing else:
 {
   "is_brand": true,
@@ -78,7 +82,8 @@ Set "is_brand": false if this isn't a product brand (for example the retailer's 
 
   const answerText = await callAi(env, "enrich_brands", {
     max_tokens: 4096,
-    webSearchMaxUses: 4,
+    // Wikidata's website and Instagram leave mostly the store locator and the fit to search for
+    webSearchMaxUses: wikidata ? 2 : 4,
     messages: [{ role: "user", content: prompt }],
   }, { brandId: brand.id });
 
