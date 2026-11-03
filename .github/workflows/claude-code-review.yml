@@ -19,7 +19,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      pull-requests: read
+      # write: lets the "Post review summary" step create/update its PR comment.
+      pull-requests: write
       issues: read
       id-token: write
 
@@ -64,4 +65,72 @@ jobs:
             to do the same. A bare `gh pr view` also requests check statuses, which
             this token cannot read, so it fails with "Resource not accessible by
             integration".
-          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
+
+            Extra reporting (do this in addition to the plugin's normal output,
+            even if the review stopped early or found nothing):
+            The plugin only posts findings that score 80+, so everything else is
+            lost. Before you end your turn, use the Write tool to save a Markdown
+            report to `review-summary.md` in the current working directory with
+            exactly these sections:
+
+            ## TL;DR
+            2-4 lines: overall verdict, how many issues were posted, and the single
+            most important thing for the author to check.
+            <!-- end-tldr -->
+
+            ## What this PR does
+            A short summary of the change in your own words.
+
+            ## Risk areas
+            The parts of the diff most likely to break something (data, auth,
+            migrations, edge cases, performance), and why.
+
+            ## Posted findings (score >= 80)
+            Each issue posted as an inline comment: file:line, one-sentence
+            description, score. Write "None" if there were none.
+
+            ## Lower-confidence findings (score < 80)
+            Every finding the review or validation agents raised that was filtered
+            out: file:line, description, score, and why it was dropped (false
+            positive, pre-existing, nitpick, unverified). These are "worth a look",
+            not confirmed bugs. Write "None" if there were none.
+
+            ## Coverage
+            Which files and CLAUDE.md files were reviewed, which agents ran, and
+            anything that was skipped or failed (and why).
+
+            If the review stopped early, still write the file and say why in TL;DR.
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment,Write"'
+
+      - name: Add review report to job summary
+        if: always() && hashFiles('review-summary.md') != ''
+        run: cat review-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post review summary
+        if: always() && hashFiles('review-summary.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- claude-review-summary -->';
+            const report = fs.readFileSync('review-summary.md', 'utf8');
+            const cut = report.indexOf('<!-- end-tldr -->');
+            const tldr = (cut >= 0 ? report.slice(0, cut) : report.split('\n').slice(0, 8).join('\n')).trim();
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const body = [
+              marker,
+              '### Claude review summary',
+              tldr,
+              '',
+              `Full report (risk areas, lower-confidence findings, coverage): [job summary](${runUrl}) for commit \`${sha}\`.`,
+            ].join('\n');
+            const issue_number = context.payload.pull_request.number;
+            const { owner, repo } = context.repo;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+            const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
