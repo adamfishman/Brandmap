@@ -161,7 +161,7 @@ describe('Workers AI provider', () => {
 
 describe('Brave search provider', () => {
   const braveBody = (n = 1) => ({ web: { results: Array.from({ length: n }, (_, i) => ({
-    url: `https://store${i + 1}.example`, title: `Store &amp; Co <strong>${i + 1}</strong>`, description: 'An <strong>independent</strong> shop.',
+    url: `https://store${i + 1}.example`, title: `Store &amp; Co <strong>${i + 1}</strong>`, description: 'An <strong>independent</strong> shop &lt;script&gt; <scr<script>ipt>.',
   })) } });
   async function braveSetup(replies: object[], brave: () => Response = () => Response.json(braveBody())) {
     const s = setup(replies);
@@ -187,7 +187,7 @@ describe('Brave search provider', () => {
     expect(new URL(url).searchParams.get('count')).toBe('5');
     expect(init.headers['X-Subscription-Token']).toBe('brave-key');
     // Markup and entities are stripped before the model sees them
-    expect(run.mock.calls[1][1].messages.at(-1).content).toBe('1 result for "Example Store Portland":\n\n1. Store & Co 1\nhttps://store1.example\nAn independent shop.');
+    expect(run.mock.calls[1][1].messages.at(-1).content).toBe('1 result for "Example Store Portland":\n\n1. Store & Co 1\nhttps://store1.example\nAn independent shop script ipt.');
 
     const [row] = await usageRows(db);
     expect(row).toEqual({ web_search_requests: 1, search_provider: 'brave', error: null });

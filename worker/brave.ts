@@ -63,10 +63,13 @@ export async function braveSearch(env: BraveEnv, query: string, count: number, p
   }));
 }
 
-// text_decorations=false should leave no markup, but entities and stray tags still turn up
+// text_decorations=false should leave no markup, but entities and stray tags still turn up.
+// The text only goes into a model prompt; tags are dropped, then any angle bracket left over
+// (from a broken tag or a decoded &lt;) so nothing tag-like survives.
 function stripTags(text: string | undefined): string | undefined {
   if (!text) return text;
-  return text.replace(/<[^>]+>/g, "")
-    .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+  return text.replace(/<[^>]*>/g, "")
+    .replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&lt;|&gt;/g, "").replace(/&amp;/g, "&")
+    .replace(/[<>]/g, "")
     .trim();
 }

@@ -549,7 +549,7 @@ describe('enrichment', () => {
 
     await enrichBrand((await row(db, 2))!, env);
 
-    const wiki = fetchMock.mock.calls.filter(([u]) => u.includes('wikidata.org'));
+    const wiki = fetchMock.mock.calls.filter(([u]) => new URL(u).hostname === 'www.wikidata.org');
     expect(new URL(wiki[0][0]).searchParams.get('search')).toBe('IRON HEART');
     expect(wiki[0][1].headers['User-Agent']).toMatch(/^Brandmap\//);
     const body = JSON.parse(fetchMock.mock.calls.find(([u]) => u.includes('anthropic'))![1].body);
@@ -569,7 +569,7 @@ describe('enrichment', () => {
       const body = JSON.parse(fetchMock.mock.calls.find(([u]) => u.includes('anthropic'))![1].body);
       expect(body.messages[0].content).not.toContain('Wikidata');
       expect(body.tools[0].max_uses).toBe(4);
-      expect(fetchMock.mock.calls.filter(([u]) => u.includes('wikidata.org'))).toHaveLength(1);
+      expect(fetchMock.mock.calls.filter(([u]) => new URL(u).hostname === 'www.wikidata.org')).toHaveLength(1);
     }
   });
 
