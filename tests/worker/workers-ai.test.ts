@@ -3,7 +3,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { callAi } from '../../worker/ai';
-import { getTaskConfig, AI_TASKS, type AiTask } from '../../worker/ai-models';
+import { getTaskConfig, isStopError, AI_TASKS, type AiTask } from '../../worker/ai-models';
+import { braveMonthlyLimit } from '../../worker/brave';
 import { renderResults, searchQuery, stripThinking } from '../../worker/workers-ai';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -155,6 +156,81 @@ describe('Workers AI provider', () => {
     await setTask(db, 'store_brands', GEMMA);
     await expect(callAi({ DB: env.DB, ANTHROPIC_API_KEY: 'k' }, 'store_brands', { max_tokens: 100, messages: hi }))
       .rejects.toThrow('No Workers AI binding');
+  });
+});
+
+describe('Brave search provider', () => {
+  const braveBody = (n = 1) => ({ web: { results: Array.from({ length: n }, (_, i) => ({
+    url: `https://store${i + 1}.example`, title: `Store &amp; Co ${i + 1}`, description: 'An &quot;independent&quot; shop &lt;script&gt; <b>.',
+  })) } });
+  async function braveSetup(replies: object[], brave: () => Response = () => Response.json(braveBody())) {
+    const s = setup(replies);
+    s.fetchMock.mockImplementation(async (url: string) => {
+      if (!String(url).startsWith('https://api.search.brave.com/')) throw new Error(`unexpected fetch ${url}`);
+      return brave();
+    });
+    await setTask(s.db, 'websites', GEMMA);
+    await s.db.prepare(`UPDATE ai_models SET web_search_tool = 'brave' WHERE id = ?`).bind(GEMMA).run();
+    return { ...s, env: { ...s.env, BRAVE_SEARCH_API_KEY: 'brave-key' } };
+  }
+  const usageRows = (db: D1Database) =>
+    db.prepare(`SELECT web_search_requests, search_provider, error FROM ai_usage_events ORDER BY id`).all().then((r) => r.results);
+
+  it('searches Brave with our key instead of the AI Gateway', async () => {
+    const { db, env, run, websearch, fetchMock } = await braveSetup([searchCall('Example Store Portland'), answer('{"url": null}')]);
+
+    await callAi(env, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: hi });
+
+    expect(websearch).not.toHaveBeenCalled();
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(new URL(url).searchParams.get('q')).toBe('Example Store Portland');
+    expect(new URL(url).searchParams.get('count')).toBe('5');
+    expect(init.headers['X-Subscription-Token']).toBe('brave-key');
+    // Entities are decoded and angle brackets dropped before the model sees them
+    expect(run.mock.calls[1][1].messages.at(-1).content).toBe('1 result for "Example Store Portland":\n\n1. Store & Co 1\nhttps://store1.example\nAn "independent" shop script b.');
+
+    const [row] = await usageRows(db);
+    expect(row).toEqual({ web_search_requests: 1, search_provider: 'brave', error: null });
+    // Brave's $5 per 1,000 list price, before its free monthly credit
+    expect(await db.prepare(`SELECT cost_usd FROM ai_usage_events`).first('cost_usd')).toBeCloseTo((1500 * 0.1 + 220 * 0.3) / 1e6 + 0.005, 9);
+  });
+
+  it('stops at the monthly limit, counting only this month\'s Brave searches', async () => {
+    const { db, env, fetchMock } = await braveSetup([searchCall('a'), searchCall('b', 'call_2'), answer('{}')]);
+    const insert = (n: number, provider: string, when = "datetime('now')") =>
+      db.prepare(`INSERT INTO ai_usage_events (task, model, web_search_requests, search_provider, created_at) VALUES ('websites', ?, ?, ?, ${when})`)
+        .bind(GEMMA, n, provider).run();
+    await insert(8, 'brave');
+    await insert(500, 'ceramic');
+    await insert(500, 'brave', "datetime('now', 'start of month', '-1 day')");
+
+    // 8 recorded + 1 in this call reaches 9; the second search is refused before Brave is called
+    await expect(callAi({ ...env, BRAVE_MONTHLY_SEARCHES: '9' }, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: hi }))
+      .rejects.toThrow('Brave search monthly limit reached (9 of 9 searches)');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((await usageRows(db)).at(-1)).toMatchObject({ web_search_requests: 1, search_provider: 'brave' });
+    expect(isStopError('Brave search monthly limit reached (9 of 9 searches)')).toBe(true);
+  });
+
+  it('defaults to 950 searches a month', async () => {
+    expect(braveMonthlyLimit({})).toBe(950);
+    expect(braveMonthlyLimit({ BRAVE_MONTHLY_SEARCHES: '0' })).toBe(0);
+    expect(braveMonthlyLimit({ BRAVE_MONTHLY_SEARCHES: 'lots' })).toBe(950);
+  });
+
+  it('fails clearly, and stops the batch, without a key or when Brave refuses it', async () => {
+    const { env, fetchMock } = await braveSetup([searchCall('q')]);
+    const err = await callAi({ ...env, BRAVE_SEARCH_API_KEY: undefined }, 'websites', { max_tokens: 4096, messages: hi }).catch((e) => e.message);
+    expect(err).toContain('No Brave Search API key');
+    expect(isStopError(err)).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const refused = await braveSetup([searchCall('q')], () => new Response('{"error":"invalid token"}', { status: 401 }));
+    const err2 = await callAi(refused.env, 'websites', { max_tokens: 4096, messages: hi }).catch((e) => e.message);
+    expect(err2).toBe('Brave search error: 401 {"error":"invalid token"}');
+    expect(isStopError(err2)).toBe(true);
+    // A rate limit is worth retrying, not a reason to stop
+    expect(isStopError('Brave search error: 429 rate limited')).toBe(false);
   });
 });
 

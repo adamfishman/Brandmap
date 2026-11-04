@@ -319,6 +319,13 @@ describe('daily maintenance', () => {
   const claudeAnswer = (text: string) => Response.json({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
   const usage = (db: D1Database) =>
     db.prepare(`SELECT task, store_id, error FROM ai_usage_events ORDER BY id`).all<any>().then((r) => r.results);
+  // Website searches ask OpenStreetMap first; it finds nothing here, and the returned mock
+  // counts only the AI calls
+  const stubClaude = (respond: () => Response) => {
+    const claude = vi.fn(respond);
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => String(url).includes('nominatim') ? Response.json([]) : claude()));
+    return claude;
+  };
 
   it('queues website searches and brand enrichments instead of calling AI in the cron', async () => {
     const { db, env, queue } = freshEnv();
@@ -344,8 +351,7 @@ describe('daily maintenance', () => {
   it('runs a queued website search, and skips it once done', async () => {
     const { db, env } = freshEnv();
     await insertStore(db, 1);
-    const fetchMock = vi.fn(async () => claudeAnswer('{"url": "https://store1.example", "confidence": "high"}'));
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = stubClaude(() => claudeAnswer('{"url": "https://store1.example", "confidence": "high"}'));
 
     const { batch, message } = batchOf({ kind: 'maintenance', task: 'websites', id: 1 });
     await handleScrapeBatch(batch, env);
@@ -360,8 +366,7 @@ describe('daily maintenance', () => {
   it('skips queued items for an hour after a call fails for lack of credits', async () => {
     const { db, env } = freshEnv();
     for (const id of [1, 2, 3]) await insertStore(db, id);
-    const fetchMock = vi.fn(async () => creditError());
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = stubClaude(() => creditError());
 
     for (const id of [1, 2, 3]) {
       const { batch, message } = batchOf({ kind: 'maintenance', task: 'websites', id });
@@ -380,8 +385,7 @@ describe('daily maintenance', () => {
     await insertStore(db, 1);
     await db.prepare(`INSERT INTO ai_usage_events (task, model, error, created_at)
       VALUES ('websites', 'claude-haiku-5-5', 'Claude API error: 400 Your credit balance is too low', datetime('now', '-2 hours'))`).run();
-    const fetchMock = vi.fn(async () => claudeAnswer('{"url": null, "confidence": "low"}'));
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = stubClaude(() => claudeAnswer('{"url": null, "confidence": "low"}'));
 
     await handleScrapeBatch(batchOf({ kind: 'maintenance', task: 'websites', id: 1 }).batch, env);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -390,8 +394,7 @@ describe('daily maintenance', () => {
   it('dashboard batches stop at the first error every later item would hit', async () => {
     const { db, env } = freshEnv();
     for (const id of [1, 2, 3]) await insertStore(db, id);
-    const fetchMock = vi.fn(async () => creditError());
-    vi.stubGlobal('fetch', fetchMock);
+    const fetchMock = stubClaude(() => creditError());
 
     const result = await runMaintenanceBatch(env, 'websites', { maxItems: 3, maxMs: 60_000 });
 

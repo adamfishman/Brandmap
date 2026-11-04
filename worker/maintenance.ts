@@ -2,8 +2,9 @@
  * Store data maintenance, run in time-boxed batches by the daily cron and by the
  * admin dashboard (one batch per request):
  *   geocode      — fill in lat/lng for stores missing coordinates
- *   websites     — web-search for stores missing a website (saved as suggestions; the daily
- *                  cron sends these to the scrape queue, one store per job)
+ *   websites     — find sites for stores missing one: OpenStreetMap first, then web search
+ *                  (saved as suggestions; the daily cron sends these to the scrape queue,
+ *                  one store per job)
  *   store_brands — scrape store websites for the brands they carry (sent to the scrape queue,
  *                  worker/scrape-queue.ts, which runs each store as its own job)
  *   enrich_brands — fill in curated brands' blank details by web search (discovered brands
@@ -156,8 +157,8 @@ export async function runOne(env: Env, task: MaintenanceTask, store: any): Promi
       return { ...base, ok: r.status !== "failed", detail: r.status };
     }
     if (task === "websites") {
-      const url = await findStoreWebsite(store, env);
-      return { ...base, ok: url !== null, detail: url ?? "not found" };
+      const { url, source } = await findStoreWebsite(store, env);
+      return { ...base, ok: url !== null, detail: url ? (source === "osm" ? `${url} (from OpenStreetMap)` : url) : "not found" };
     }
     const { queued } = await queueStoreScrapes(env, [store]);
     return { ...base, ok: true, detail: queued ? "Brand scrape queued; follow it in the scrape logs" : "A brand scrape for this store is already queued or running" };
