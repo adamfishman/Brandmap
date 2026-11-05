@@ -477,3 +477,94 @@ describe('upsertStores', () => {
     expect(prepare.mock.calls.filter(([sql]) => String(sql).includes('json_each'))).toHaveLength(2);
   });
 });
+
+// ─── store matching (match keys) ─────────────────────────────
+
+describe('upsertStores matching by match key', () => {
+  async function setup() {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    return { db, env };
+  }
+  const storeIds = async (db: D1Database) =>
+    (await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1 ORDER BY store_id`).all<{ store_id: number }>())
+      .results.map((r) => r.store_id);
+
+  it('finds a seeded row whose slug has another format, and rows without keys yet', async () => {
+    const { db, env } = await setup();
+    // Seed slug "standard-and-strange" never matched the scraped "standard-strange-berkeley"
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, match_key, city_key)
+      VALUES (1, 'Standard & Strange', 'standard-and-strange', 'Berkeley', 'US', 'standardandstrange', 'berkeley')`).run();
+    await upsertStores(env, 1, [{ name: 'STANDARD & STRANGE', city: 'Berkeley', state_region: 'CA', country: 'US' }]);
+    expect(await storeIds(db)).toEqual([1]);
+  });
+
+  it('matches across city spellings, suffixes and postal districts', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'Denimheads', city: 'Praha', country: 'CZ' }]);
+    await upsertStores(env, 1, [
+      { name: 'Denim Heads', city: 'Prague 1', country: 'CZ' },
+      { name: 'Denim Heads', city: 'Praha 1-Staré Město', country: 'CZ' },
+      { name: 'Dover St Market London', city: 'London', country: 'GB' },
+      { name: 'Dover St Market', city: 'London', country: 'GB' },
+    ]);
+    const { results } = await db.prepare(`SELECT name, match_key, city_key FROM stores ORDER BY id`).all();
+    expect(results).toEqual([
+      { name: 'Denimheads', match_key: 'denimheads', city_key: 'prague' },
+      { name: 'Dover St Market London', match_key: 'doverstmarket', city_key: 'london' },
+    ]);
+  });
+
+  it('keeps a chain\'s branches apart', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [
+      { name: 'REI', city: 'Denver', state_region: 'CO', country: 'US' },
+      { name: 'REI', city: 'Boulder', state_region: 'CO', country: 'US' },
+      { name: 'REI', city: 'Boulder', state_region: 'CO', country: 'US' },
+    ]);
+    expect(await storeIds(db)).toHaveLength(2);
+    const { n } = (await db.prepare(`SELECT COUNT(*) AS n FROM store_match_candidates`).first<{ n: number }>())!;
+    expect(n).toBe(0);
+  });
+
+  it('matches a row with no usable city when it is the only one', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'Amboy', city: 'Nara', country: 'JP' }]);
+    await upsertStores(env, 1, [{ name: 'AMBOY', city: '奈良市', country: 'JP' }, { name: 'Amboy', country: 'JP' }]);
+    expect(await storeIds(db)).toHaveLength(1);
+  });
+
+  it('matches by coordinates when the city names disagree', async () => {
+    const { db, env } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, match_key, city_key, lat, lng)
+      VALUES (5, 'Hansen Garments', 'hansen-garments-kobenhavn', 'København', 'DK', 'hansengarments', 'copenhagen', 55.6800, 12.5800)`).run();
+    await upsertStores(env, 1, [{ name: 'HANSEN GARMENTS', city: 'Kbh', country: 'DK', lat: 55.6810, lng: 12.5805 }]);
+    expect(await storeIds(db)).toEqual([5]);
+  });
+
+  it('saves an ambiguous store as new and logs the possible twins', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [
+      { name: 'Stag', city: 'Austin', state_region: 'TX', country: 'US' },
+      { name: 'Stag', city: 'Nashville', state_region: 'TN', country: 'US' },
+    ]);
+    await upsertStores(env, 1, [{ name: 'STAG', country: 'US' }]);
+    const ids = await storeIds(db);
+    expect(ids).toHaveLength(3);
+    const { results } = await db.prepare(`SELECT store_id, candidate_id, reason FROM store_match_candidates ORDER BY candidate_id`).all();
+    expect(results).toEqual([
+      { store_id: ids[2], candidate_id: ids[0], reason: 'no city to compare' },
+      { store_id: ids[2], candidate_id: ids[1], reason: 'no city to compare' },
+    ]);
+  });
+
+  it('does not match across countries or inactive rows', async () => {
+    const { db, env } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, match_key, active)
+      VALUES (7, 'Trunk', 'trunk', NULL, 'CH', 'trunk', 1), (8, 'Old', 'old-paris', 'Paris', 'FR', 'old', 0)`).run();
+    await upsertStores(env, 1, [{ name: 'Trunk', city: 'London', country: 'GB' }, { name: 'Old', city: 'Lyon', country: 'FR' }]);
+    const linked = await storeIds(db);
+    expect(linked).not.toContain(7);
+    expect(linked).not.toContain(8);
+  });
+});

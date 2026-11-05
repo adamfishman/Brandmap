@@ -8,7 +8,7 @@ import {
   brandKey, cleanBrandNames, findBrandPageUrl, parseNameArray, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
 } from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
-import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
+import { backfillMatchKeys, countPending, runMaintenanceBatch } from '../../worker/maintenance';
 import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
 import {
   acceptSuggestedWebsite, getDiscoveredBrands, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
@@ -709,5 +709,47 @@ describe('parseNameArray', () => {
 
   it('still fails when there is no array at all', () => {
     expect(() => parseNameArray('I could not find any brands.')).toThrow(/Failed to parse/);
+  });
+});
+
+// ─── match keys ───────────────────────────────────────────────
+
+describe('match keys', () => {
+  it('brandKey ignores apostrophes and dots', () => {
+    expect(brandKey("Drake's")).toBe(brandKey('DRAKES'));
+    expect(brandKey('NN.07')).toBe(brandKey('NN07'));
+    expect(brandKey('Dolce & Gabbana')).toBe('dolce-and-gabbana');
+  });
+
+  it('backfills keys for rows written before they existed, in chunks up to the limit', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES
+      (1, 'Denimheads', 'denimheads-praha', 'Praha', 'CZ'), (2, '...', 'x', NULL, 'US'), (3, 'Biotop Tokyo', 'biotop-tokyo', 'Tokyo', 'JP')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Full Count', 'full-count', '[]'), (2, 'Fullcount', 'fullcount', '[]')`).run();
+
+    expect(await backfillMatchKeys(env, 2)).toEqual({ stores: 2, brands: 2 });
+    expect(await backfillMatchKeys(env, 2)).toEqual({ stores: 1, brands: 0 });
+    expect(await backfillMatchKeys(env, 2)).toEqual({ stores: 0, brands: 0 });
+
+    const stores = await db.prepare(`SELECT id, match_key, city_key FROM stores ORDER BY id`).all();
+    expect(stores.results).toEqual([
+      { id: 1, match_key: 'denimheads', city_key: 'prague' },
+      { id: 2, match_key: '', city_key: null },
+      { id: 3, match_key: 'biotop', city_key: 'tokyo' },
+    ]);
+    const brands = await db.prepare(`SELECT match_key FROM brands ORDER BY id`).all<{ match_key: string }>();
+    expect(brands.results.map((b) => b.match_key)).toEqual(['fullcount', 'fullcount']);
+  });
+
+  it('admin store edits keep the keys current', async () => {
+    const { db, env } = freshEnv();
+    const context = makeContext(db);
+    const id = await createStore(context, { name: 'The Foxhole Shop', slug: 'foxhole', city: 'Ottawa', country: 'CA' });
+    let row = await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = ?`).bind(id).first();
+    expect(row).toEqual({ match_key: 'foxhole', city_key: 'ottawa' });
+    await updateStore(context, id, { name: 'Foxhole', city: 'St. Louis', country: 'US' });
+    row = await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = ?`).bind(id).first();
+    expect(row).toEqual({ match_key: 'foxhole', city_key: 'saintlouis' });
+    void env;
   });
 });

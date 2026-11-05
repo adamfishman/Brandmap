@@ -12,6 +12,7 @@
 import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
 import { finishScrapeLog, markScrapeRunning, startScrapeLog } from "./scrape-log";
+import { brandMatchKey, brandWordKey } from "../app/lib/match";
 import { fetchWithRetry, RateLimitedError, slugify, stripTags, throwIfRateLimited } from "./scraper";
 
 export interface StoreForBrandScrape {
@@ -237,10 +238,10 @@ async function fetchHtml(url: string): Promise<string> {
 
 // Brand names compare by slug, ignoring trailing words brands drop inconsistently
 // ("Naked & Famous Denim" vs "Naked & Famous", "UES Mfg" vs "UES")
+// Apostrophes and dots don't split words ("Drake's" = "Drakes", "NN.07" = "NN07"), "&" reads
+// as "and", accents and HTML entities are folded (app/lib/match.ts)
 export function brandKey(name: string): string {
-  return slugify(name)
-    .replace(/^the-/, "")
-    .replace(/-(denim|clothing|apparel|co|company|mfg|inc|ltd|official|studio|japan|usa)$/, "");
+  return brandWordKey(name);
 }
 
 export function cleanBrandNames(names: string[], storeName: string): string[] {
@@ -367,9 +368,9 @@ async function linkBrandsToStore(
 
   for (const chunk of chunks(created, BATCH_SIZE)) {
     const inserted = await env.DB.batch<{ id: number }>(chunk.map(({ brand, slug }) => env.DB.prepare(`
-      INSERT INTO brands (name, slug, scrape_strategy, tags, active, include_in_global, review_status)
-      VALUES (?, ?, 'manual', '[]', 0, 0, 'pending') RETURNING id
-    `).bind(brand.name, slug)));
+      INSERT INTO brands (name, slug, match_key, scrape_strategy, tags, active, include_in_global, review_status)
+      VALUES (?, ?, ?, 'manual', '[]', 0, 0, 'pending') RETURNING id
+    `).bind(brand.name, slug, brandMatchKey(brand.name))));
     inserted.forEach((r, i) => { chunk[i].brand.id = r.results[0].id; });
   }
 

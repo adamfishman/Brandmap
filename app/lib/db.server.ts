@@ -5,6 +5,7 @@ import { parseTags } from "./types";
 import { findRegionsByName, withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
+import { brandMatchKey, cityKey, storeMatchKey } from "./match";
 
 function getDB(context: AppContext) {
   return getEnv(context).DB;
@@ -168,11 +169,11 @@ export async function getAllBrandsAdmin(context: AppContext): Promise<AdminBrand
 export async function createBrand(context: AppContext, data: Partial<Brand>): Promise<number> {
   const db = getDB(context);
   const result = await db.prepare(`
-    INSERT INTO brands (name, slug, website_url, store_locator_url, instagram_url, scrape_strategy,
+    INSERT INTO brands (name, slug, match_key, website_url, store_locator_url, instagram_url, scrape_strategy,
       sustainability_notes, tags, active, include_in_global)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
   `).bind(
-    data.name, data.slug,
+    data.name, data.slug, brandMatchKey(data.name ?? ""),
     data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual",
     data.sustainability_notes ?? null,
@@ -186,14 +187,14 @@ export async function updateBrand(context: AppContext, id: number, data: Partial
   const db = getDB(context);
   await db.prepare(`
     UPDATE brands SET
-      name = ?, website_url = ?, store_locator_url = ?, instagram_url = ?,
+      name = ?, match_key = ?, website_url = ?, store_locator_url = ?, instagram_url = ?,
       scrape_strategy = ?, sustainability_notes = ?,
       tags = ?, active = ?, include_in_global = ?,
       review_status = CASE WHEN ? = 1 THEN NULL ELSE review_status END,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
-    data.name, data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
+    data.name, brandMatchKey(data.name ?? ""), data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual", data.sustainability_notes ?? null,
     data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, data.active ?? 1, id
   ).run();
@@ -399,7 +400,7 @@ export async function updateStore(context: AppContext, id: number, data: Partial
   const db = getDB(context);
   await db.prepare(`
     UPDATE stores SET
-      name = ?, address = ?, city = ?, state_region = ?, country = ?,
+      name = ?, match_key = ?, city_key = ?, address = ?, city = ?, state_region = ?, country = ?,
       postal_code = ?, lat = ?, lng = ?, website_url = ?, instagram_url = ?,
       google_place_id = ?, phone = ?,
       hours = ?, is_online_only = ?, active = ?,
@@ -411,7 +412,8 @@ export async function updateStore(context: AppContext, id: number, data: Partial
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
-    data.name, data.address ?? null, data.city ?? null, data.state_region ?? null,
+    data.name, storeMatchKey(data.name ?? "", data.city), cityKey(data.city),
+    data.address ?? null, data.city ?? null, data.state_region ?? null,
     data.country ?? "US", data.postal_code ?? null,
     data.lat ?? null, data.lng ?? null,
     data.website_url ?? null, data.instagram_url ?? null,
@@ -430,11 +432,11 @@ export async function deleteStore(context: AppContext, id: number): Promise<void
 export async function createStore(context: AppContext, data: Partial<Store>): Promise<number> {
   const db = getDB(context);
   const result = await db.prepare(`
-    INSERT INTO stores (name, slug, address, city, state_region, country,
+    INSERT INTO stores (name, slug, match_key, city_key, address, city, state_region, country,
       postal_code, lat, lng, website_url, instagram_url, google_place_id, phone, hours, is_online_only, active)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).bind(
-    data.name, data.slug,
+    data.name, data.slug, storeMatchKey(data.name ?? "", data.city), cityKey(data.city),
     data.address ?? null, data.city ?? null, data.state_region ?? null,
     data.country ?? "US", data.postal_code ?? null,
     data.lat ?? null, data.lng ?? null,

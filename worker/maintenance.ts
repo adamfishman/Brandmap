@@ -21,6 +21,7 @@ import { activeScrapeIdsSql } from "./scrape-log";
 import { findStoreWebsite } from "./website-finder";
 import { enrichBrand, ENRICH_PENDING_WHERE } from "./brand-enrich";
 import { isStopError, recentStopError } from "./ai-models";
+import { brandMatchKey, cityKey, storeMatchKey } from "../app/lib/match";
 
 export const MAINTENANCE_TASKS = ["geocode", "websites", "store_brands", "enrich_brands"] as const;
 export type MaintenanceTask = typeof MAINTENANCE_TASKS[number];
@@ -176,6 +177,48 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   await queueMaintenance(env, "enrich_brands", 100);
   // Up to three Nominatim requests a store, within what's left of the 50 subrequests
   await runMaintenanceBatch(env, "geocode", { maxItems: 12, maxMs: 4 * 60_000 });
+  // Last: a few subrequests, and nothing else waits on it
+  try {
+    await backfillMatchKeys(env);
+  } catch (e) {
+    console.error("match key backfill failed", e);
+  }
+}
+
+// Rows written before migration 0007 have no match keys (app/lib/match.ts). Fills them in
+// up to `limit` rows a table per run: one read and one write per 500 rows, so the daily
+// cron spends about six subrequests. A row whose name has no key gets "" so it isn't retried.
+const BACKFILL_CHUNK = 500;
+
+export async function backfillMatchKeys(
+  env: Pick<Env, "DB">, limit = 1000,
+): Promise<{ stores: number; brands: number }> {
+  const { results: stores } = await env.DB.prepare(
+    `SELECT id, name, city FROM stores WHERE match_key IS NULL ORDER BY id LIMIT ?`
+  ).bind(limit).all<{ id: number; name: string; city: string | null }>();
+  for (let i = 0; i < stores.length; i += BACKFILL_CHUNK) {
+    const rows = stores.slice(i, i + BACKFILL_CHUNK)
+      .map((s) => ({ id: s.id, k: storeMatchKey(s.name, s.city) ?? "", c: cityKey(s.city) }));
+    await env.DB.prepare(`
+      UPDATE stores SET match_key = j.k, city_key = j.c
+      FROM (SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.k') AS k, json_extract(value, '$.c') AS c
+            FROM json_each(?)) AS j
+      WHERE stores.id = j.id
+    `).bind(JSON.stringify(rows)).run();
+  }
+
+  const { results: brands } = await env.DB.prepare(
+    `SELECT id, name FROM brands WHERE match_key IS NULL ORDER BY id LIMIT ?`
+  ).bind(limit).all<{ id: number; name: string }>();
+  for (let i = 0; i < brands.length; i += BACKFILL_CHUNK) {
+    const rows = brands.slice(i, i + BACKFILL_CHUNK).map((b) => ({ id: b.id, k: brandMatchKey(b.name) ?? "" }));
+    await env.DB.prepare(`
+      UPDATE brands SET match_key = j.k
+      FROM (SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.k') AS k FROM json_each(?)) AS j
+      WHERE brands.id = j.id
+    `).bind(JSON.stringify(rows)).run();
+  }
+  return { stores: stores.length, brands: brands.length };
 }
 
 function sleep(ms: number): Promise<void> {

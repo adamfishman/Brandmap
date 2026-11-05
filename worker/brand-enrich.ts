@@ -13,6 +13,7 @@
 import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
 import { brandKey } from "./store-brands";
+import { brandMatchKey } from "../app/lib/match";
 import { safeHttpUrl } from "../app/lib/url";
 import { parseTags } from "../app/lib/types";
 import { wikidataBrandFacts, wikidataPromptLines } from "./wikidata";
@@ -179,6 +180,7 @@ export async function applyEnrichment(
   await env.DB.prepare(`
     UPDATE brands SET
       name = ?,
+      match_key = ?,
       website_url = COALESCE(NULLIF(website_url, ''), ?),
       instagram_url = COALESCE(NULLIF(instagram_url, ''), ?),
       store_locator_url = COALESCE(NULLIF(store_locator_url, ''), ?),
@@ -191,7 +193,7 @@ export async function applyEnrichment(
       enriched_at = datetime('now'),
       updated_at = datetime('now')
     WHERE id = ?
-  `).bind(name, website, instagram, locator, description, JSON.stringify(tags),
+  `).bind(name, brandMatchKey(name), website, instagram, locator, description, JSON.stringify(tags),
     answer.fit_reason?.trim().slice(0, 300) || null, brand.id).run();
 
   const found = [website && "website", instagram && "instagram", locator && "locator", description && "description", tags.length && "tags"]
