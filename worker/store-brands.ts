@@ -302,6 +302,82 @@ export function resolveBrandPart<T>(part: string, byKey: Map<string, T>): T | un
   return best?.brand ?? (longer.length === 1 ? longer[0] : undefined);
 }
 
+// Every way a scraped name can find a brand we already have. Curated brands come first, so
+// where a curated brand and a discovered one share a key the curated one wins.
+export interface BrandLookup<T> {
+  byKey: Map<string, T>;      // brandKey of name and slug: word by word, for collab prefixes
+  byCompact: Map<string, T>;  // brandMatchKey: no word breaks ("Fullcount" = "Full Count")
+  curated: [string, T][];     // curated brands' match keys, for near misses
+}
+
+export function buildBrandLookup<T extends { name: string; review_status: string | null }>(
+  brands: (T & { slug: string })[],
+): BrandLookup<T> {
+  const rank = (b: T) => (b.review_status === null ? 0 : b.review_status === "pending" ? 1 : 2);
+  const ordered = [...brands].sort((a, b) => rank(a) - rank(b));
+  const lookup: BrandLookup<T> = { byKey: new Map(), byCompact: new Map(), curated: [] };
+  for (const b of ordered) addToLookup(lookup, b, b.slug);
+  return lookup;
+}
+
+function addToLookup<T extends { name: string; review_status: string | null }>(
+  lookup: BrandLookup<T>, brand: T, slug?: string,
+): void {
+  for (const name of slug ? [brand.name, slug] : [brand.name]) {
+    const key = brandKey(name);
+    if (key && !lookup.byKey.has(key)) lookup.byKey.set(key, brand);
+    const compact = brandMatchKey(name);
+    if (compact && !lookup.byCompact.has(compact)) lookup.byCompact.set(compact, brand);
+  }
+  const compact = brandMatchKey(brand.name);
+  if (brand.review_status === null && compact && compact.length >= NEAR_MISS_MIN) lookup.curated.push([compact, brand]);
+}
+
+// Near misses are only tried for names this long. Shorter ones hit different brands in prod:
+// "Salmon" / Salomon, "Doubleu" / doublet, "Jacques" / K.Jacques
+const NEAR_MISS_MIN = 8;
+
+// Finds the brand a scraped name refers to: by word key (or, with `resolve`, a collab's
+// first-named brand by word prefix), then without word breaks, then (with `nearMiss`)
+// one typo away from exactly one curated brand ("Fullcont" -> Full Count).
+export function findKnownBrand<T extends { review_status: string | null }>(
+  name: string, lookup: BrandLookup<T>, { resolve = false, nearMiss = false } = {},
+): T | undefined {
+  const found = resolve ? resolveBrandPart(name, lookup.byKey) : lookup.byKey.get(brandKey(name));
+  const compact = brandMatchKey(name);
+  const byCompact = compact ? lookup.byCompact.get(compact) : undefined;
+  // A discovered twin ("Fullcount") gives way to the curated brand ("Full Count")
+  if (found && (found.review_status === null || byCompact?.review_status !== null)) return found;
+  if (!compact) return found;
+  if (byCompact || found || !nearMiss || compact.length < NEAR_MISS_MIN) return byCompact ?? found;
+  const near = lookup.curated.filter(([k]) => withinOneEdit(k, compact));
+  return near.length === 1 ? near[0][1] : undefined;
+}
+
+// Levenshtein distance <= 1
+export function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  let i = 0;
+  while (i < s.length && s[i] === l[i]) i++;
+  // Substitution when the lengths match, else the longer string's extra character
+  return s.length === l.length ? s.slice(i + 1) === l.slice(i + 1) : s.slice(i) === l.slice(i + 1);
+}
+
+// A page that styles a word's first letter apart can read as "o.rslow", "d.antOn",
+// "l.avEnham" (BSHOP KOBE's list), or with the letter doubled: "o.orSlow", "g.goldwin".
+// Linked when it matches a brand we have; never added as new.
+export function looksGarbled(name: string): boolean {
+  return /^[a-z]\.[a-z]{2,}/i.test(name.trim()) && /^[a-z]/.test(name.trim());
+}
+
+// The doubled form without its stray first letter: "o.orSlow" -> "orSlow"
+export function ungarble(name: string): string | null {
+  const m = /^([a-z])\.(\1[\s\S]*)$/i.exec(name.trim());
+  return m ? m[2] : null;
+}
+
 // Works out every brand, link and collab in memory, then writes them in a few D1
 // batches: a store listing hundreds of brands used to make several calls per brand.
 async function linkBrandsToStore(
@@ -312,28 +388,27 @@ async function linkBrandsToStore(
     `SELECT id, name, slug, review_status FROM brands`
   ).all<{ id: number; name: string; slug: string; review_status: string | null }>();
 
-  const byKey = new Map<string, KnownBrand>();
-  for (const b of brands) {
-    for (const key of [brandKey(b.name), brandKey(b.slug)]) {
-      if (key && !byKey.has(key)) byKey.set(key, b);
-    }
-  }
+  const lookup = buildBrandLookup<KnownBrand>(brands);
   const takenSlugs = new Set(brands.map((b) => b.slug));
   const storeKey = brandKey(store.name).replace(/-/g, "");
   const isStore = (part: string) => brandKey(part).replace(/-/g, "") === storeKey;
-  const isTracked = (name: string) => byKey.has(brandKey(name));
+  const isTracked = (name: string) => findKnownBrand(name, lookup) !== undefined;
 
-  // Brands created by this scrape get their id once the insert batch runs
+  // Brands created by this scrape get their id once the insert batch runs. Null: a garbled
+  // name that matches nothing we have, which is skipped rather than added.
   const created: { brand: KnownBrand; slug: string }[] = [];
-  const findOrCreate = (name: string, resolve: boolean): KnownBrand => {
-    const key = brandKey(name);
-    let brand = resolve ? resolveBrandPart(name, byKey) : byKey.get(key);
+  const findOrCreate = (name: string, resolve: boolean): KnownBrand | null => {
+    let brand = findKnownBrand(name, lookup, { resolve, nearMiss: true });
+    if (!brand && looksGarbled(name)) {
+      const fixed = ungarble(name);
+      return (fixed && findKnownBrand(fixed, lookup, { nearMiss: true })) || null;
+    }
     if (!brand) {
       const slug = uniqueBrandSlug(takenSlugs, slugify(name));
       takenSlugs.add(slug);
       brand = { id: 0, name, review_status: "pending" };
       created.push({ brand, slug });
-      byKey.set(key, brand);
+      addToLookup(lookup, brand);
     }
     return brand;
   };
@@ -351,17 +426,21 @@ async function linkBrandsToStore(
   for (const name of names) {
     const parsed = splitCollabLabel(name, isTracked);
     if (parsed) collabs.push({ label: name, parsed });
-    else link(findOrCreate(name, false), 1);
+    else {
+      const brand = findOrCreate(name, false);
+      if (brand) link(brand, 1);
+    }
   }
 
   const collabRows: { owner: KnownBrand; partnerName: string; partner?: KnownBrand; exclusive: boolean; label: string }[] = [];
   for (const { label, parsed } of collabs) {
     const owner = findOrCreate(parsed.owner, true);
+    if (!owner) continue;
     link(owner, 0);
     for (const partner of parsed.partners) {
       const exclusive = isStore(partner);
-      // Partners are looked up by slug only; an untracked partner keeps just its name
-      const known = exclusive ? undefined : byKey.get(brandKey(partner));
+      // Partners are looked up by key only, never created; an untracked partner keeps just its name
+      const known = exclusive ? undefined : findKnownBrand(partner, lookup);
       collabRows.push({ owner, partnerName: exclusive ? store.name : known?.name ?? partner, partner: known, exclusive, label });
     }
   }

@@ -5,7 +5,8 @@ import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
 import { geocodeStore, sameName } from '../../worker/geocode';
 import {
-  brandKey, cleanBrandNames, findBrandPageUrl, parseNameArray, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
+  brandKey, buildBrandLookup, cleanBrandNames, findBrandPageUrl, findKnownBrand, looksGarbled, ungarble, parseNameArray, resolveBrandPart,
+  scrapeStoreBrands, splitCollabLabel, withinOneEdit,
 } from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { backfillMatchKeys, countPending, runMaintenanceBatch } from '../../worker/maintenance';
@@ -751,5 +752,66 @@ describe('match keys', () => {
     row = await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = ?`).bind(id).first();
     expect(row).toEqual({ match_key: 'foxhole', city_key: 'saintlouis' });
     void env;
+  });
+});
+
+// ─── brand lookup (match keys, near misses, garbled names) ───
+
+describe('brand lookup', () => {
+  const brand = (id: number, name: string, review_status: string | null = null) =>
+    ({ id, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), review_status });
+
+  it('finds brands without word breaks and prefers the curated one', () => {
+    const lookup = buildBrandLookup([brand(457, 'Fullcount', 'pending'), brand(18, 'Full Count')]);
+    expect(findKnownBrand('FULLCOUNT', lookup)?.id).toBe(18);
+    expect(findKnownBrand('Full-Count', lookup)?.id).toBe(18);
+    expect(findKnownBrand('Merz b. Schwanen', buildBrandLookup([brand(6, 'MerzbSchwanen')]))?.id).toBe(6);
+  });
+
+  it('matches one typo only against a single curated brand of eight letters or more', () => {
+    const lookup = buildBrandLookup([brand(1, 'Full Count'), brand(2, 'Kapitalism', 'pending'), brand(3, 'Salomon'), brand(4, "Buzz Rickson's")]);
+    expect(findKnownBrand('Fullcont', lookup, { nearMiss: true })?.id).toBe(1);
+    expect(findKnownBrand('Buzz Rickson', lookup, { nearMiss: true })?.id).toBe(4);
+    expect(findKnownBrand('Fullcont', lookup)).toBeUndefined();
+    expect(findKnownBrand('Kapitalisn', lookup, { nearMiss: true })).toBeUndefined(); // only near a pending brand
+    expect(findKnownBrand('Salmon', lookup, { nearMiss: true })).toBeUndefined();     // too short
+    const twoNear = buildBrandLookup([brand(1, 'Stevenson'), brand(2, 'Stevensen')]);
+    expect(findKnownBrand('Stevensan', twoNear, { nearMiss: true })).toBeUndefined();
+  });
+
+  it('measures one edit', () => {
+    expect(withinOneEdit('fullcount', 'fullcount')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fullcont')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fullcounts')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fulkcount')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fulcont')).toBe(false);
+    expect(withinOneEdit('abcdef', 'abcfed')).toBe(false);
+  });
+
+  it('spots names garbled by a styled first letter', () => {
+    for (const n of ['o.rslow', 'd.antOn', 'l.avEnham', 'r.hodolirioN']) expect(looksGarbled(n)).toBe(true);
+    for (const n of ['A.P.C.', 'C.O.F. Studio', 'e.u.n.o.i.a', 'NN.07', 'orSlow']) expect(looksGarbled(n)).toBe(false);
+    expect(looksGarbled('n.New balance')).toBe(true);
+    expect(ungarble('o.orSlow')).toBe('orSlow');
+    expect(ungarble('g.goldwin')).toBe('goldwin');
+    expect(ungarble('o.rslow')).toBeNull();
+  });
+
+  it('a store scrape links spelling variants and skips unknown garbled names', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (2, 'orSlow', 'orslow', '[]'), (18, 'Full Count', 'full-count', '[]')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (457, 'Fullcount', 'fullcount', '[]', 0, 'pending')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, 'BSHOP KOBE', 'bshop-kobe', 'https://bshop.example')`).run();
+
+    stubFetch([['/products.json', (url) => url.includes('page=1')
+      ? json({ products: [{ vendor: 'o.rslow' }, { vendor: 'o.orSlow' }, { vendor: 'FULLCOUNT' }, { vendor: 'd.antOn' }, { vendor: "Drake's" }] })
+      : json({ products: [] })]]);
+
+    const r = await scrapeStoreBrands({ id: 10, name: 'BSHOP KOBE', website_url: 'https://bshop.example' }, env);
+    expect(r).toMatchObject({ linked: 3, newBrands: 1 });
+    const links = await db.prepare(`SELECT b.name FROM brand_stores bs JOIN brands b ON b.id = bs.brand_id ORDER BY b.id`).all<{ name: string }>();
+    expect(links.results.map((l) => l.name)).toEqual(['orSlow', 'Full Count', "Drake's"]);
+    const drakes = await db.prepare(`SELECT match_key FROM brands WHERE name = ?`).bind("Drake's").first<{ match_key: string }>();
+    expect(drakes?.match_key).toBe('drakes');
   });
 });
