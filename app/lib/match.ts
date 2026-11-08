@@ -159,10 +159,14 @@ export function storeMatchKey(name: string, city?: string | null): string | null
       changed = true;
       continue;
     }
-    // The city at the end of the name, in one to three words ("... Santa Fe", "... NYC")
+    // The city at the end of the name, in one to three words ("... Santa Fe", "... NYC").
+    // Not a tail with a number or lone letter: cityKey drops those as postal districts,
+    // but in a name they tell branches apart ("Biotop Tokyo 1" / "Biotop Tokyo 2").
     if (cityK) {
       for (let n = Math.min(3, words.length - 1); n >= 1; n--) {
-        if (cityKey(words.slice(-n).join(" ")) === cityK) {
+        const tail = words.slice(-n);
+        if (tail.some((w) => /^\d+$/.test(w) || w.length === 1)) continue;
+        if (cityKey(tail.join(" ")) === cityK) {
           words = words.slice(0, -n);
           changed = true;
           break;

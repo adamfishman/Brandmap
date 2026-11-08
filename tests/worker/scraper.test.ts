@@ -527,6 +527,15 @@ describe('upsertStores matching by match key', () => {
     expect(n).toBe(0);
   });
 
+  it('keeps numbered branches in one city apart', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [
+      { name: 'Biotop Tokyo 1', city: 'Tokyo', country: 'JP' },
+      { name: 'Biotop Tokyo 2', city: 'Tokyo', country: 'JP' },
+    ]);
+    expect(await storeIds(db)).toHaveLength(2);
+  });
+
   it('matches a row with no usable city when it is the only one', async () => {
     const { db, env } = await setup();
     await upsertStores(env, 1, [{ name: 'Amboy', city: 'Nara', country: 'JP' }]);

@@ -110,6 +110,12 @@ describe('storeMatchKey', () => {
     expect(storeMatchKey('...', null)).toBeNull();
   });
 
+  it('keeps numbered or lettered branches in the same city apart', () => {
+    expect(storeMatchKey('Biotop Tokyo 1', 'Tokyo')).not.toBe(storeMatchKey('Biotop Tokyo 2', 'Tokyo'));
+    expect(storeMatchKey('Hansen Copenhagen K', 'Copenhagen')).not.toBe(storeMatchKey('Hansen', 'Copenhagen'));
+    expect(storeMatchKey('Biotop Tokyo', 'Tokyo')).toBe('biotop');
+  });
+
   it('only drops the city it is in', () => {
     expect(storeMatchKey('Dover St Market London', 'Tokyo')).toBe('doverstmarketlondon');
   });
