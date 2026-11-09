@@ -12,6 +12,7 @@ import { callAi } from "./ai";
 import { errorMessage, isStopError } from "./ai-models";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
+import { cityKey, decodeEntities, distanceKm, repairMojibake, storeMatchKey } from "../app/lib/match";
 
 export interface Brand {
   id: number;
@@ -274,14 +275,16 @@ async function extractStores(brand: Brand, env: Env, pageText: string, index: nu
 The following is text content from the stockist page for the brand "${brand.name}".
 ${partNote}
 Extract ALL store/retailer locations mentioned. For each, return:
-- name (store name)
-- city
+- name (the store's own name, without its city or a legal suffix: "Dover Street Market", not "Dover Street Market London" or "Dover Street Market Ltd"; keep a branch name or number that tells two stores in one city apart)
+- city (in English and Latin script: "Prague" not "Praha", "Nara" not "奈良市", "Munich" not "München"; a city, never a country, region or "Online")
 - state_region (state/province/territory abbreviation for US, Canada and Australia; the English name of the state, prefecture or region for others, e.g. "Tokyo", "Bavaria")
 - country (2-letter ISO code, default "US")
 - website_url (if mentioned)
 
 Return ONLY a JSON array. No explanation, no markdown, no code fences. Example:
 [{"name":"Store Name","city":"Portland","state_region":"OR","country":"US","website_url":"https://example.com"}]
+
+A store listed under two or more cities ("Bern/Basel") is one entry per city.
 
 If no stores are found, return an empty array: []
 
@@ -358,13 +361,6 @@ function cityAndRegion(country: string, address: string, group?: string): { city
   return { city: city || undefined };
 }
 
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-}
-
 // Claude sometimes wraps the array in code fences or a sentence despite instructions
 export function parseStoreArray(text: string): ScrapedStore[] {
   const unfenced = text.replace(/```(?:json)?/gi, "").trim();
@@ -373,10 +369,25 @@ export function parseStoreArray(text: string): ScrapedStore[] {
   try {
     if (start === -1 || end < start) throw new Error("no array");
     const parsed = JSON.parse(unfenced.slice(start, end + 1));
-    return Array.isArray(parsed) ? parsed.filter((s: any) => s && typeof s.name === "string" && s.name) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((s: any) => s && typeof s.name === "string" && s.name).map(cleanScrapedText)
+      : [];
   } catch {
     throw new Error(`Failed to parse Claude response as JSON: ${text.slice(0, 200)}`);
   }
+}
+
+// Pages hand the model HTML entities and mis-decoded UTF-8 ("Malm&ouml;", "DRINKWATERâ€™S"),
+// which it copies through. Fixed here so names and cities are stored readable.
+const TEXT_FIELDS = ["name", "address", "city", "state_region", "postal_code"] as const;
+
+function cleanScrapedText(store: ScrapedStore): ScrapedStore {
+  const out: ScrapedStore = { ...store };
+  for (const f of TEXT_FIELDS) {
+    const v = out[f];
+    if (typeof v === "string") out[f] = repairMojibake(decodeEntities(v)).trim();
+  }
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -386,7 +397,13 @@ export async function upsertStore(env: Env, brandId: number, scraped: ScrapedSto
   return (await upsertStores(env, brandId, [scraped])) > 0;
 }
 
-type StoreCandidate = { id: number; name: string; slug: string; city: string | null; country: string | null; active: number };
+export type StoreCandidate = {
+  id: number; name: string; slug: string; city: string | null; country: string | null; active: number;
+  match_key: string | null; city_key: string | null; lat: number | null; lng: number | null;
+};
+
+// An ambiguous match: the scraped store was saved as a new row, and these may be the same shop
+type PossibleTwins = { candidate: StoreCandidate; twins: StoreCandidate[]; reason: string };
 
 // Saves a scrape's stores in a few D1 calls rather than three per store: a big
 // locator page used to go past the Worker's per-invocation subrequest limit,
@@ -396,33 +413,52 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
   const stores = scraped.map((s) => {
     const { country, state_region } = normalizeLocation(s);
     const store = { ...s, country, state_region: state_region ?? undefined };
-    return { store, slug: slugify(`${store.name}-${store.city ?? ""}`) };
+    return {
+      store,
+      slug: slugify(`${store.name}-${store.city ?? ""}`),
+      key: storeMatchKey(store.name, store.city),
+      cityKey: cityKey(store.city),
+    };
   });
   if (!stores.length) return 0;
 
-  const candidates = await loadStoreCandidates(env, stores.flatMap(({ store, slug }) => [slugify(store.name), slug]));
+  const candidates = await loadStoreCandidates(env, stores);
 
   // Stores this scrape creates are matched like existing ones, so a repeat later in the list reuses them
   const pending: { candidate: StoreCandidate; store: typeof stores[number]["store"] }[] = [];
-  const storeRefs = stores.map(({ store, slug }) => {
-    const existing = matchExistingStore(candidates, store, slug);
-    if (existing) return existing;
-    const candidate: StoreCandidate = { id: 0, name: store.name, slug, city: store.city ?? null, country: store.country ?? null, active: 1 };
+  const possibleTwins: PossibleTwins[] = [];
+  const storeRefs = stores.map(({ store, slug, key, cityKey: ck }) => {
+    const result = matchExistingStore(candidates, store, slug);
+    if (result.match) return result.match;
+    const candidate: StoreCandidate = {
+      id: 0, name: store.name, slug, city: store.city ?? null, country: store.country ?? null, active: 1,
+      match_key: key, city_key: ck, lat: store.lat ?? null, lng: store.lng ?? null,
+    };
     candidates.push(candidate);
     pending.push({ candidate, store });
+    if (result.ambiguous?.length) possibleTwins.push({ candidate, twins: result.ambiguous, reason: result.reason ?? "ambiguous" });
     return candidate;
   });
 
   for (const chunk of chunks(pending, BATCH_SIZE)) {
     const inserted = await env.DB.batch<{ id: number }>(chunk.map(({ candidate, store }) => env.DB.prepare(`
-      INSERT INTO stores (name, slug, address, city, state_region, country, postal_code, lat, lng, website_url, phone)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+      INSERT INTO stores (name, slug, match_key, city_key, address, city, state_region, country, postal_code, lat, lng, website_url, phone)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
     `).bind(
-      store.name, candidate.slug, store.address ?? null, store.city ?? null,
+      store.name, candidate.slug, candidate.match_key, candidate.city_key, store.address ?? null, store.city ?? null,
       store.state_region ?? null, store.country, store.postal_code ?? null,
       store.lat ?? null, store.lng ?? null, safeHttpUrl(store.website_url), store.phone ?? null
     )));
     inserted.forEach((r, i) => { chunk[i].candidate.id = r.results[0].id; });
+  }
+
+  // Twins only known from this scrape have ids now too
+  const twinRows = possibleTwins.flatMap(({ candidate, twins, reason }) =>
+    twins.filter((t) => t.id > 0 && t.id !== candidate.id).map((t) => [candidate.id, t.id, reason] as const));
+  for (const chunk of chunks(twinRows, BATCH_SIZE)) {
+    await env.DB.batch(chunk.map(([storeId, twinId, reason]) => env.DB.prepare(
+      `INSERT OR IGNORE INTO store_match_candidates (store_id, candidate_id, reason) VALUES (?, ?, ?)`
+    ).bind(storeId, twinId, reason)));
   }
 
   // Link brand <-> store (ignore if already exists)
@@ -444,56 +480,99 @@ function chunks<T>(items: T[], size: number): T[][] {
   return out;
 }
 
-// Every store whose slug is one of these or starts with one plus "-". A range
-// rather than LIKE so the slug index is used: LIKE is case-insensitive and
-// scanned the whole table. Slugs are [a-z0-9-], and "." sorts right after "-".
-// The exact and prefix matches are separate seeks joined by UNION: with an OR
-// in one join condition SQLite scanned every store for every slug instead
-// (~100K rows read for 35 slugs, versus ~180 this way).
-async function loadStoreCandidates(env: Env, slugs: string[]): Promise<StoreCandidate[]> {
+// Every store sharing a match key with one of these, plus, for rows the match_keys
+// backfill hasn't reached yet, the old slug lookup: slugs equal to the name or city
+// slug, or starting with the name slug plus "-". A range rather than LIKE so the slug
+// index is used. Slugs are [a-z0-9-], and "." sorts right after "-".
+// The exact slug is needed whatever the key: slugs are unique, so a new row can't reuse one.
+// Each match is its own indexed seek, joined by UNION: with an OR in one join condition
+// SQLite scanned every store for every slug instead (~100K rows read for 35 slugs,
+// versus ~180 this way). CROSS JOIN keeps json_each as the outer loop.
+async function loadStoreCandidates(
+  env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[],
+): Promise<StoreCandidate[]> {
   const byId = new Map<number, StoreCandidate>();
-  for (const chunk of chunks([...new Set(slugs)], 200)) {
+  for (const chunk of chunks(stores, 100)) {
+    const keys = [...new Set(chunk.map((s) => s.key).filter((k): k is string => !!k))];
+    const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]))];
     const { results } = await env.DB.prepare(
-      `WITH j AS (SELECT value FROM json_each(?))
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active
+      `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?))
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+         FROM k CROSS JOIN stores s ON s.match_key = k.value
+       UNION
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
          FROM j CROSS JOIN stores s ON s.slug = j.value
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active
-         FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'`
-    ).bind(JSON.stringify(chunk)).all<StoreCandidate>();
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+         FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
+        WHERE s.match_key IS NULL`
+    ).bind(JSON.stringify(keys), JSON.stringify(slugs)).all<StoreCandidate>();
     for (const r of results) byId.set(r.id, r);
   }
   return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
-// Slugs embed the city, so the same shop scraped with and without a city
-// ("Son of a Stag" vs "Son of a Stag, London") gets two slugs. Before
-// inserting, look for an active store with the same name whose city and
-// country don't conflict, and only fall back to an exact slug match.
-function matchExistingStore(
-  candidates: StoreCandidate[], store: ScrapedStore, slug: string
-): StoreCandidate | null {
-  const nameSlug = slugify(store.name);
-  const city = (store.city ?? "").trim().toLowerCase();
-  const country = (store.country ?? "").trim().toLowerCase();
+// Coordinates this close, on a store with the same name, are the same shop whatever the
+// sources call the city ("Praha" / "Prague 1")
+const SAME_PLACE_KM = 0.3;
 
-  const matches = candidates.filter((s) => {
-    if (!s.active || slugify(s.name) !== nameSlug) return false;
-    if (s.slug !== nameSlug && !s.slug.startsWith(`${nameSlug}-`)) return false;
-    const sCity = (s.city ?? "").trim().toLowerCase();
+export interface StoreMatch {
+  match: StoreCandidate | null;
+  // No match was safe, but these could be the same shop: logged for review
+  ambiguous?: StoreCandidate[];
+  reason?: string;
+}
+
+// Finds the existing row for a scraped store. Candidates must share its match key
+// (name folded, suffixes and city dropped: app/lib/match.ts) and not conflict on country.
+//   1. same city key                             -> that row
+//   2. coordinates within 300 m                  -> that row
+//   3. one side has no usable city (missing, or a
+//      non-Latin "文京区"), and only one row fits   -> that row
+//   4. several rows fit and none is certain       -> no match; they're logged for review
+// Different city keys with nothing else in common are a chain's branches, not twins.
+// Falls back to an exact slug match, which a new row couldn't be inserted over anyway.
+export function matchExistingStore(
+  candidates: StoreCandidate[], store: ScrapedStore, slug: string,
+): StoreMatch {
+  const key = storeMatchKey(store.name, store.city);
+  const ck = cityKey(store.city);
+  const country = (normalizeCountry(store.country) ?? store.country ?? "").trim().toUpperCase();
+  const bySlug = () => candidates.find((s) => s.slug === slug) ?? null;
+  if (!key) return { match: bySlug() };
+
+  const sameName = candidates.filter((s) => {
+    if (!s.active) return false;
+    if ((s.match_key ?? storeMatchKey(s.name, s.city)) !== key) return false;
     // Rows written before normalization may still hold names ("United States")
-    const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toLowerCase();
-    if (city && sCity && city !== sCity) return false;
-    if (country && sCountry && country !== sCountry) return false;
-    return true;
+    const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toUpperCase();
+    return !country || !sCountry || country === sCountry;
   });
+  if (!sameName.length) return { match: bySlug() };
 
-  // Prefer the store in the same city; a city-less scrape only matches when unambiguous
-  const sameCity = city ? matches.find((s) => (s.city ?? "").trim().toLowerCase() === city) : undefined;
-  if (sameCity) return sameCity;
-  if (matches.length === 1) return matches[0];
+  const candidateCity = (s: StoreCandidate) => s.city_key ?? cityKey(s.city);
 
-  return candidates.find((s) => s.slug === slug) ?? null;
+  if (ck) {
+    const sameCity = sameName.find((s) => candidateCity(s) === ck);
+    if (sameCity) return { match: sameCity };
+  }
+
+  if (store.lat != null && store.lng != null) {
+    const here = { lat: store.lat, lng: store.lng };
+    const near = sameName.find((s) => s.lat != null && s.lng != null && distanceKm(here, { lat: s.lat, lng: s.lng }) <= SAME_PLACE_KM);
+    if (near) return { match: near };
+  }
+
+  // Rows that don't conflict: either side has no city to compare
+  const compatible = ck ? sameName.filter((s) => !candidateCity(s)) : sameName;
+  if (compatible.length === 1) return { match: compatible[0] };
+
+  const slugMatch = bySlug();
+  if (slugMatch) return { match: slugMatch };
+  if (compatible.length > 1) {
+    return { match: null, ambiguous: compatible.slice(0, 5), reason: ck ? "candidates have no city" : "no city to compare" };
+  }
+  return { match: null };
 }
 
 // ─────────────────────────────────────────────────────────────

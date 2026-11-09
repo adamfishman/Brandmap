@@ -5,10 +5,11 @@ import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
 import { geocodeStore, sameName } from '../../worker/geocode';
 import {
-  brandKey, cleanBrandNames, findBrandPageUrl, parseNameArray, resolveBrandPart, scrapeStoreBrands, splitCollabLabel,
+  brandKey, buildBrandLookup, cleanBrandNames, findBrandPageUrl, findKnownBrand, looksGarbled, ungarble, parseNameArray, resolveBrandPart,
+  scrapeStoreBrands, splitCollabLabel, withinOneEdit,
 } from '../../worker/store-brands';
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
-import { countPending, runMaintenanceBatch } from '../../worker/maintenance';
+import { backfillMatchKeys, countPending, runMaintenanceBatch } from '../../worker/maintenance';
 import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
 import {
   acceptSuggestedWebsite, getDiscoveredBrands, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
@@ -709,5 +710,140 @@ describe('parseNameArray', () => {
 
   it('still fails when there is no array at all', () => {
     expect(() => parseNameArray('I could not find any brands.')).toThrow(/Failed to parse/);
+  });
+});
+
+// ─── match keys ───────────────────────────────────────────────
+
+describe('match keys', () => {
+  it('brandKey ignores apostrophes and dots', () => {
+    expect(brandKey("Drake's")).toBe(brandKey('DRAKES'));
+    expect(brandKey('NN.07')).toBe(brandKey('NN07'));
+    expect(brandKey('Dolce & Gabbana')).toBe('dolce-and-gabbana');
+  });
+
+  it('backfills keys for rows written before they existed, in chunks up to the limit', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES
+      (1, 'Denimheads', 'denimheads-praha', 'Praha', 'CZ'), (2, '...', 'x', NULL, 'US'), (3, 'Biotop Tokyo', 'biotop-tokyo', 'Tokyo', 'JP')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Full Count', 'full-count', '[]'), (2, 'Fullcount', 'fullcount', '[]')`).run();
+
+    expect(await backfillMatchKeys(env, 2)).toEqual({ stores: 2, brands: 2 });
+    expect(await backfillMatchKeys(env, 2)).toEqual({ stores: 1, brands: 0 });
+    expect(await backfillMatchKeys(env, 2)).toEqual({ stores: 0, brands: 0 });
+
+    const stores = await db.prepare(`SELECT id, match_key, city_key FROM stores ORDER BY id`).all();
+    expect(stores.results).toEqual([
+      { id: 1, match_key: 'denimheads', city_key: 'prague' },
+      { id: 2, match_key: '', city_key: null },
+      { id: 3, match_key: 'biotop', city_key: 'tokyo' },
+    ]);
+    const brands = await db.prepare(`SELECT match_key FROM brands ORDER BY id`).all<{ match_key: string }>();
+    expect(brands.results.map((b) => b.match_key)).toEqual(['fullcount', 'fullcount']);
+  });
+
+  it('admin store edits keep the keys current', async () => {
+    const { db, env } = freshEnv();
+    const context = makeContext(db);
+    const id = await createStore(context, { name: 'The Foxhole Shop', slug: 'foxhole', city: 'Ottawa', country: 'CA' });
+    let row = await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = ?`).bind(id).first();
+    expect(row).toEqual({ match_key: 'foxhole', city_key: 'ottawa' });
+    await updateStore(context, id, { name: 'Foxhole', city: 'St. Louis', country: 'US' });
+    row = await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = ?`).bind(id).first();
+    expect(row).toEqual({ match_key: 'foxhole', city_key: 'saintlouis' });
+    void env;
+  });
+});
+
+// ─── brand lookup (match keys, near misses, garbled names) ───
+
+describe('brand lookup', () => {
+  const brand = (id: number, name: string, review_status: string | null = null) =>
+    ({ id, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), review_status });
+
+  it('finds brands without word breaks and prefers the curated one', () => {
+    const lookup = buildBrandLookup([brand(457, 'Fullcount', 'pending'), brand(18, 'Full Count')]);
+    expect(findKnownBrand('FULLCOUNT', lookup)?.id).toBe(18);
+    expect(findKnownBrand('Full-Count', lookup)?.id).toBe(18);
+    expect(findKnownBrand('Merz b. Schwanen', buildBrandLookup([brand(6, 'MerzbSchwanen')]))?.id).toBe(6);
+  });
+
+  it('matches one typo only against a single curated brand of eight letters or more', () => {
+    const lookup = buildBrandLookup([brand(1, 'Full Count'), brand(2, 'Kapitalism', 'pending'), brand(3, 'Salomon'), brand(4, "Buzz Rickson's")]);
+    expect(findKnownBrand('Fullcont', lookup, { nearMiss: true })?.id).toBe(1);
+    expect(findKnownBrand('Buzz Rickson', lookup, { nearMiss: true })?.id).toBe(4);
+    expect(findKnownBrand('Fullcont', lookup)).toBeUndefined();
+    expect(findKnownBrand('Kapitalisn', lookup, { nearMiss: true })).toBeUndefined(); // only near a pending brand
+    expect(findKnownBrand('Salmon', lookup, { nearMiss: true })).toBeUndefined();     // too short
+    const twoNear = buildBrandLookup([brand(1, 'Stevenson'), brand(2, 'Stevensen')]);
+    expect(findKnownBrand('Stevensan', twoNear, { nearMiss: true })).toBeUndefined();
+  });
+
+  it('measures one edit', () => {
+    expect(withinOneEdit('fullcount', 'fullcount')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fullcont')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fullcounts')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fulkcount')).toBe(true);
+    expect(withinOneEdit('fullcount', 'fulcont')).toBe(false);
+    expect(withinOneEdit('abcdef', 'abcfed')).toBe(false);
+  });
+
+  it('spots names garbled by a styled first letter', () => {
+    for (const n of ['o.rslow', 'd.antOn', 'l.avEnham', 'r.hodolirioN']) expect(looksGarbled(n)).toBe(true);
+    for (const n of ['A.P.C.', 'C.O.F. Studio', 'e.u.n.o.i.a', 'NN.07', 'orSlow']) expect(looksGarbled(n)).toBe(false);
+    expect(looksGarbled('n.New balance')).toBe(true);
+    expect(ungarble('o.orSlow')).toBe('orSlow');
+    expect(ungarble('g.goldwin')).toBe('goldwin');
+    expect(ungarble('o.rslow')).toBeNull();
+  });
+
+  it('a store scrape links spelling variants and skips unknown garbled names', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (2, 'orSlow', 'orslow', '[]'), (18, 'Full Count', 'full-count', '[]')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES (457, 'Fullcount', 'fullcount', '[]', 0, 'pending')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, 'BSHOP KOBE', 'bshop-kobe', 'https://bshop.example')`).run();
+
+    stubFetch([['/products.json', (url) => url.includes('page=1')
+      ? json({ products: [{ vendor: 'o.rslow' }, { vendor: 'o.orSlow' }, { vendor: 'FULLCOUNT' }, { vendor: 'd.antOn' }, { vendor: "Drake's" }] })
+      : json({ products: [] })]]);
+
+    const r = await scrapeStoreBrands({ id: 10, name: 'BSHOP KOBE', website_url: 'https://bshop.example' }, env);
+    expect(r).toMatchObject({ linked: 3, newBrands: 1 });
+    const links = await db.prepare(`SELECT b.name FROM brand_stores bs JOIN brands b ON b.id = bs.brand_id ORDER BY b.id`).all<{ name: string }>();
+    expect(links.results.map((l) => l.name)).toEqual(['orSlow', 'Full Count', "Drake's"]);
+    const drakes = await db.prepare(`SELECT match_key FROM brands WHERE name = ?`).bind("Drake's").first<{ match_key: string }>();
+    expect(drakes?.match_key).toBe('drakes');
+  });
+});
+
+// ─── enrichment twin by match key ─────────────────────────────
+
+describe('enrichment: discovered brand spelled like one we have', () => {
+  it('merges into the curated brand before any AI or web call', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (1, 'Shop', 'shop'), (2, 'Other', 'other')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, match_key) VALUES (18, 'Full Count', 'full-count', '[]', 'fullcount')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, match_key)
+      VALUES (457, 'Fullcount', 'fullcount', '[]', 0, 'pending', 'fullcount')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, mainline) VALUES (18, 1, 0), (457, 1, 1), (457, 2, 1)`).run();
+    const fetchMock = stubFetch([]);
+
+    const brand = await db.prepare(`SELECT * FROM brands WHERE id = 457`).first<any>();
+    expect(await enrichBrand(brand, env)).toEqual({ outcome: 'merged', detail: 'merged into Full Count (same name)' });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(await db.prepare(`SELECT id FROM brands WHERE id = 457`).first()).toBeNull();
+    const links = await db.prepare(`SELECT store_id, mainline FROM brand_stores WHERE brand_id = 18 ORDER BY store_id`).all();
+    expect(links.results).toEqual([{ store_id: 1, mainline: 1 }, { store_id: 2, mainline: 1 }]);
+  });
+
+  it('leaves curated brands and rejected twins alone', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, match_key)
+      VALUES (1, 'Fullcount', 'fullcount', '[]', 0, 'rejected', 'fullcount'), (2, 'Full Count', 'full-count', '[]', 0, 'pending', 'fullcount')`).run();
+    const { findBrandTwinByKey, mergeBrandInto } = await import('../../worker/merge');
+    expect(await findBrandTwinByKey(env, 'Full Count', 2)).toBeNull();
+    expect(await findBrandTwinByKey(env, '!!!', 2)).toBeNull();
+    await expect(mergeBrandInto(env, 2, 2)).rejects.toThrow();
   });
 });

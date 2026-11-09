@@ -174,6 +174,10 @@ const LIVE_LINKS_SQL = `
 
 type Named = { id: number; name: string; n: number };
 
+export interface Duplicates {
+  store_groups: number; store_extra: number; brand_groups: number; brand_extra: number; ambiguous: number; unkeyed: number;
+}
+
 export async function getStats(db: D1Database, range: Range, now = new Date()) {
   const status = scrapeLogStatusSql("l");
   const [storeDays, brandDays, linkDays, earliestRow] = await Promise.all([
@@ -199,7 +203,7 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
   const from = `${dates[0]} 00:00:00`;
 
   const [crawlRows, coverageRow, brandCoverageRow, histogramRows, topBrands, topStores, topCountries, topCities,
-    pairs, recentStores, recentBrands, points] = await Promise.all([
+    pairs, recentStores, recentBrands, points, duplicatesRow] = await Promise.all([
     db.prepare(`
       SELECT date(l.ran_at) AS d, CASE ${status} WHEN 'success' THEN 'success' WHEN 'skipped' THEN 'skipped' ELSE 'error' END AS outcome,
         COUNT(*) AS n
@@ -286,6 +290,23 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
       SELECT id, name, city, country, lat, lng FROM stores
       WHERE active = 1 AND is_online_only = 0 AND lat IS NOT NULL AND lng IS NOT NULL
     `).all<GeoPoint>(),
+    // Rows sharing a match key (app/lib/match.ts) that the duplicate cleanup would merge:
+    // stores in the same country and city, brands that aren't rejected. Rows the backfill
+    // hasn't reached have no key yet and aren't counted.
+    db.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM (SELECT 1 FROM stores WHERE active = 1 AND match_key != '' AND city_key IS NOT NULL
+          GROUP BY match_key, country, city_key HAVING COUNT(*) > 1)) AS store_groups,
+        (SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM stores WHERE active = 1 AND match_key != '' AND city_key IS NOT NULL
+          GROUP BY match_key, country, city_key HAVING n > 1)) AS store_extra,
+        (SELECT COUNT(*) FROM (SELECT 1 FROM brands WHERE match_key != '' AND COALESCE(review_status, '') != 'rejected'
+          GROUP BY match_key HAVING COUNT(*) > 1)) AS brand_groups,
+        (SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM brands WHERE match_key != '' AND COALESCE(review_status, '') != 'rejected'
+          GROUP BY match_key HAVING n > 1)) AS brand_extra,
+        (SELECT COUNT(DISTINCT c.store_id) FROM store_match_candidates c
+          JOIN stores a ON a.id = c.store_id AND a.active = 1 JOIN stores b ON b.id = c.candidate_id AND b.active = 1) AS ambiguous,
+        (SELECT COUNT(*) FROM stores WHERE match_key IS NULL) + (SELECT COUNT(*) FROM brands WHERE match_key IS NULL) AS unkeyed
+    `).first<Duplicates>(),
   ]);
 
   const brandRows = (kind: BrandKind) => brandDays.results.filter((r) => r.kind === kind);
@@ -334,6 +355,7 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
     recentBrands: recentBrands.results,
     coverage: { ...coverage, unlinked: (histogramRows.results.find((r) => r.n === 0)?.stores ?? 0) },
     brandCoverage,
+    duplicates: duplicatesRow ?? { store_groups: 0, store_extra: 0, brand_groups: 0, brand_extra: 0, ambiguous: 0, unkeyed: 0 },
     top: {
       brands: topBrands.results,
       stores: topStores.results,

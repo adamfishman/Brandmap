@@ -202,6 +202,15 @@ describe('createBrand', () => {
     expect(brand?.name).toBe('New Brand');
   });
 
+  it('stores the match key and keeps it current on rename', async () => {
+    const { db, ctx } = fresh();
+    const id = await createBrand(ctx, { name: "Drake's", slug: 'drakes', scrape_strategy: 'manual' });
+    const key = async () => (await db.prepare(`SELECT match_key FROM brands WHERE id = ?`).bind(id).first<{ match_key: string }>())?.match_key;
+    expect(await key()).toBe('drakes');
+    await updateBrand(ctx, id, { name: 'Full Count' });
+    expect(await key()).toBe('fullcount');
+  });
+
   it('enforces slug uniqueness', async () => {
     const { db, ctx } = fresh();
     await createBrand(ctx, { name: 'A', slug: 'same-slug', scrape_strategy: 'manual' });

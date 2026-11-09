@@ -32,7 +32,7 @@ const PER: Record<string, string> = { day: "day", week: "week", month: "month" }
 
 export default function AdminStats() {
   const data = useLoaderData<typeof loader>();
-  const { timeline, growth, totals, crawl, coverage, brandCoverage, top, trivia, pairs, brandsPerStore } = data;
+  const { timeline, growth, totals, crawl, coverage, brandCoverage, duplicates, top, trivia, pairs, brandsPerStore } = data;
   const { dates, granularity } = timeline;
 
   const brandSeries: Series[] = BRAND_KINDS.map((k) => ({ ...k, values: growth.brands[k.key] }));
@@ -184,6 +184,14 @@ export default function AdminStats() {
           {formatCount(brandCoverage.orphans)} orphan brand{brandCoverage.orphans === 1 ? "" : "s"} with no live store
           {" · "}{formatCount(coverage.online)} online-only store{coverage.online === 1 ? "" : "s"}
           {" · "}<Link to="/admin/review">{formatCount(brandCoverage.pending)} pending, {formatCount(brandCoverage.rejected)} auto-rejected brands →</Link>
+        </p>
+        <p className="stats-note">
+          Possible duplicates: {formatCount(duplicates.store_extra)} extra store row{duplicates.store_extra === 1 ? "" : "s"} in{" "}
+          {formatCount(duplicates.store_groups)} group{duplicates.store_groups === 1 ? "" : "s"}
+          {" · "}{formatCount(duplicates.brand_extra)} extra brand row{duplicates.brand_extra === 1 ? "" : "s"} in{" "}
+          {formatCount(duplicates.brand_groups)} group{duplicates.brand_groups === 1 ? "" : "s"}
+          {" · "}{formatCount(duplicates.ambiguous)} new store{duplicates.ambiguous === 1 ? "" : "s"} that may match an existing one
+          {duplicates.unkeyed > 0 && <>{" · "}{formatCount(duplicates.unkeyed)} row{duplicates.unkeyed === 1 ? "" : "s"} not checked yet (keys still being filled in)</>}
         </p>
       </section>
 

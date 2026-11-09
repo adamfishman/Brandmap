@@ -128,6 +128,27 @@ describe('admin stats loader', () => {
     expect(data.trivia.storesPerBrand).toBeCloseTo(6 / 3);
   });
 
+  it('counts possible duplicates by match key', async () => {
+    const { db, ctx } = await setup();
+    const exec = (sql: string) => db.prepare(sql).run();
+    await exec(`UPDATE stores SET match_key = lower(replace(name, ' ', '')), city_key = lower(city)`);
+    await exec(`UPDATE brands SET match_key = lower(name)`);
+    // A second Portland Shop in Portland (one group, one extra), one in another city (not a dupe),
+    // and a pending twin of Alpha; the rejected Nope twin doesn't count
+    await exec(`INSERT INTO stores (id, name, slug, city, country, match_key, city_key) VALUES
+      (7, 'PORTLAND SHOP', 'p2', 'Portland', 'US', 'portlandshop', 'portland'),
+      (8, 'Portland Shop', 'p3', 'Eugene', 'US', 'portlandshop', 'eugene'),
+      (9, 'Portland Shop', 'p4', NULL, 'US', 'portlandshop', NULL)`);
+    await exec(`INSERT INTO brands (id, name, slug, active, review_status, match_key) VALUES
+      (6, 'ALPHA', 'alpha-2', 0, 'pending', 'alpha'), (7, 'NOPE', 'nope-2', 0, 'pending', 'nope')`);
+    await exec(`INSERT INTO store_match_candidates (store_id, candidate_id, reason) VALUES (9, 1, 'no city to compare'), (9, 7, 'no city to compare')`);
+    await exec(`INSERT INTO stores (id, name, slug, country) VALUES (10, 'New', 'new', 'US')`);
+    await exec(`UPDATE stores SET match_key = NULL WHERE id = 10`);
+
+    const data = await load(ctx, '?range=all');
+    expect(data.duplicates).toEqual({ store_groups: 1, store_extra: 1, brand_groups: 1, brand_extra: 1, ambiguous: 1, unkeyed: 1 });
+  });
+
   it('works on an empty database', async () => {
     const db = makeD1(MIGRATIONS);
     const data = await load(makeContext(db, 'test', ACCESS_ENV), '?range=all');
@@ -135,5 +156,6 @@ describe('admin stats loader', () => {
     expect(data.totals).toMatchObject({ stores: 0, brands: 0, links: 0 });
     expect(data.trivia).toMatchObject({ isolated: null, northernmost: null, biggestDay: null });
     expect(data.pairs).toEqual([]);
+    expect(data.duplicates).toEqual({ store_groups: 0, store_extra: 0, brand_groups: 0, brand_extra: 0, ambiguous: 0, unkeyed: 0 });
   });
 });
