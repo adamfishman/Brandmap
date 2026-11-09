@@ -6,6 +6,12 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 10
+    # @cloudflare/vite-plugin pins an exact wrangler version. Bumping wrangler on
+    # its own leaves two copies (and two workerd runtimes) in the lockfile, with
+    # `npm run dev` on one and deploys on the other. Bumping the plugin moves the
+    # top-level wrangler to its pinned version, so wrangler follows the plugin.
+    ignore:
+      - dependency-name: "wrangler"
     groups:
       react-router:
         patterns:
