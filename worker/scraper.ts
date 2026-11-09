@@ -447,12 +447,19 @@ function chunks<T>(items: T[], size: number): T[][] {
 // Every store whose slug is one of these or starts with one plus "-". A range
 // rather than LIKE so the slug index is used: LIKE is case-insensitive and
 // scanned the whole table. Slugs are [a-z0-9-], and "." sorts right after "-".
+// The exact and prefix matches are separate seeks joined by UNION: with an OR
+// in one join condition SQLite scanned every store for every slug instead
+// (~100K rows read for 35 slugs, versus ~180 this way).
 async function loadStoreCandidates(env: Env, slugs: string[]): Promise<StoreCandidate[]> {
   const byId = new Map<number, StoreCandidate>();
   for (const chunk of chunks([...new Set(slugs)], 200)) {
     const { results } = await env.DB.prepare(
-      `SELECT DISTINCT s.id, s.name, s.slug, s.city, s.country, s.active FROM json_each(?) j
-       JOIN stores s ON s.slug = j.value OR (s.slug >= j.value || '-' AND s.slug < j.value || '.')`
+      `WITH j AS (SELECT value FROM json_each(?))
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active
+         FROM j CROSS JOIN stores s ON s.slug = j.value
+       UNION
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active
+         FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'`
     ).bind(JSON.stringify(chunk)).all<StoreCandidate>();
     for (const r of results) byId.set(r.id, r);
   }
