@@ -218,6 +218,15 @@ export async function getAllStores(context: AppContext): Promise<StoreListItem[]
   return stores.results.map(withGeoLabels);
 }
 
+// The slug a merged-away store or brand now lives at, for a redirect from its old URL
+export async function getMergedSlug(context: AppContext, kind: "stores" | "brands", slug: string): Promise<string | null> {
+  const row = await getDB(context).prepare(`
+    SELECT s.slug FROM ${kind} m JOIN ${kind} s ON s.id = m.merged_into_id
+    WHERE m.slug = ? AND s.active = 1
+  `).bind(slug).first<{ slug: string }>();
+  return row?.slug ?? null;
+}
+
 export async function getStoreBySlug(context: AppContext, slug: string): Promise<StoreWithBrands | null> {
   const db = getDB(context);
   const store = await db.prepare(

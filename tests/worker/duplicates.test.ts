@@ -1,0 +1,375 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { makeD1 } from '../mocks/d1';
+import { makeContext, routeArgs } from '../mocks/context';
+import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
+import {
+  applyAutoPlan, fixBrandText, fixStoreText, loadDuplicatePlan, pairKey, planBrands, planStores,
+  pickStoreSurvivor, type BrandRow, type StoreRow,
+} from '../../worker/duplicates';
+import { mergeBrandInto, mergeStoreInto } from '../../worker/merge';
+import { upsertStores } from '../../worker/scraper';
+import { scrapeStoreBrands } from '../../worker/store-brands';
+import { backfillMatchKeys } from '../../worker/maintenance';
+
+vi.mock('~/components/StoreMap', () => ({ default: () => null }));
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MIGRATIONS = path.resolve(__dirname, '../../migrations');
+
+function freshEnv() {
+  const db = makeD1(MIGRATIONS);
+  return { db, env: { DB: db, ANTHROPIC_API_KEY: 'test-key', ENVIRONMENT: 'test' } as any };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+let nextId = 1;
+const store = (o: Partial<StoreRow> & { name: string }): StoreRow => ({
+  id: nextId++, city: null, state_region: null, address: null, country: 'US', match_key: null, city_key: null,
+  lat: null, lng: null, geocode_status: null, website_url: null, links: 1, ...o,
+});
+const brand = (o: Partial<BrandRow> & { name: string }): BrandRow => ({
+  id: nextId++, review_status: 'pending', match_key: null, website_url: null, links: 1, ...o,
+});
+
+// ─── planning ─────────────────────────────────────────────────
+
+describe('planStores', () => {
+  it('merges same name and city, keeping the exactly geocoded row', () => {
+    const a = store({ name: 'Denimheads', city: 'Praha', country: 'CZ', match_key: 'denimheads', city_key: 'prague' });
+    const b = store({ name: 'Denim Heads', city: 'Prague 1', country: 'CZ', match_key: 'denimheads', city_key: 'prague', lat: 50, lng: 14, geocode_status: 'exact' });
+    const { auto, review } = planStores([a, b], new Set());
+    expect(auto).toHaveLength(1);
+    expect(auto[0]).toMatchObject({ tier: 'S1', survivor: { id: b.id }, loser: { id: a.id } });
+    expect(review).toEqual([]);
+  });
+
+  it('merges a city-less row into the only branch, and leaves a chain\'s branches alone', () => {
+    const dee = store({ name: 'Dee Cee Style', city: 'Zurich', country: 'CH', match_key: 'deeceestyle', city_key: 'zurich', links: 3 });
+    const deeNoCity = store({ name: 'DEE CEE STYLE', country: 'CH', match_key: 'deeceestyle' });
+    const rei1 = store({ name: 'REI', city: 'Denver', match_key: 'rei', city_key: 'denver' });
+    const rei2 = store({ name: 'REI', city: 'Boulder', match_key: 'rei', city_key: 'boulder' });
+    const { auto, review } = planStores([dee, deeNoCity, rei1, rei2], new Set());
+    expect(auto).toEqual([expect.objectContaining({ tier: 'S3', survivor: expect.objectContaining({ id: dee.id }), loser: expect.objectContaining({ id: deeNoCity.id }) })]);
+    expect(review).toEqual([]);
+  });
+
+  it('sends rows in different regions to review instead of merging them', () => {
+    // Same city name in two states, and a city-less row in another prefecture
+    const pdxOr = store({ name: 'Grain', city: 'Portland', state_region: 'OR', match_key: 'grain', city_key: 'portland' });
+    const pdxMe = store({ name: 'Grain', city: 'Portland', state_region: 'ME', match_key: 'grain', city_key: 'portland' });
+    const bird = store({ name: 'BIRD Ikebukuro Store', city: 'Ikebukuro', state_region: '13', country: 'JP', match_key: 'bird', city_key: 'ikebukuro' });
+    const bird14 = store({ name: 'BIRD', state_region: '14', country: 'JP', match_key: 'bird' });
+    // Messy regions ("Munich", kanji) aren't compared
+    const st = store({ name: 'Statement', city: 'Munich', state_region: 'Munich', country: 'DE', match_key: 'statement', city_key: 'munich' });
+    const st2 = store({ name: 'Statement Store', city: 'München', state_region: 'BY', country: 'DE', match_key: 'statement', city_key: 'munich' });
+    const { auto, review } = planStores([pdxOr, pdxMe, bird, bird14, st, st2], new Set());
+    expect(auto.map((p) => p.tier)).toEqual(['S1']);
+    expect(auto[0].loser.id === st.id || auto[0].loser.id === st2.id).toBe(true);
+    expect(review.map((p) => p.tier).sort()).toEqual(['R-region', 'R-region']);
+  });
+
+  it('sends a city-less row to review when several branches could be it', () => {
+    const a = store({ name: 'Stag', city: 'Austin', match_key: 'stag', city_key: 'austin', links: 5 });
+    const b = store({ name: 'Stag', city: 'Nashville', match_key: 'stag', city_key: 'nashville' });
+    const c = store({ name: 'STAG', match_key: 'stag' });
+    const { auto, review } = planStores([a, b, c], new Set());
+    expect(auto).toEqual([]);
+    expect(review).toEqual([expect.objectContaining({ tier: 'R-nocity', survivor: expect.objectContaining({ id: a.id }), loser: expect.objectContaining({ id: c.id }) })]);
+  });
+
+  it('merges city-less twins when none has a city', () => {
+    const a = store({ name: 'Shopbop', match_key: 'shopbop', links: 2 });
+    const b = store({ name: 'SHOP BOP', match_key: 'shopbop' });
+    expect(planStores([a, b], new Set()).auto).toEqual([expect.objectContaining({ tier: 'S3', survivor: expect.objectContaining({ id: a.id }) })]);
+  });
+
+  it('reviews branches with different city names at the same exact spot', () => {
+    const a = store({ name: 'Ostriv', city: 'Kyiv', country: 'UA', match_key: 'ostriv', city_key: 'kyivv', lat: 50.45, lng: 30.52, geocode_status: 'exact' });
+    const b = store({ name: 'OSTRIV', city: 'Kyyiv', country: 'UA', match_key: 'ostriv', city_key: 'kyyiv', lat: 50.451, lng: 30.521, geocode_status: 'exact' });
+    const far = store({ name: 'Ostriv', city: 'Lviv', country: 'UA', match_key: 'ostriv', city_key: 'lviv', lat: 49.84, lng: 24.03, geocode_status: 'exact' });
+    const { review } = planStores([a, b, far], new Set());
+    expect(review).toHaveLength(1);
+    expect(review[0].tier).toBe('R-city');
+    expect([review[0].survivor.id, review[0].loser.id].sort()).toEqual([a.id, b.id].sort());
+  });
+
+  it('reviews same website and city when one name contains the other, never chains with distinct names', () => {
+    const owl = store({ name: 'Blue Owl', city: 'Seattle', match_key: 'blueowl', city_key: 'seattle', website_url: 'https://www.blueowl.us/' });
+    const owl2 = store({ name: 'Blue Owl Workshop LLC', city: 'Seattle', match_key: 'blueowlworkshop', city_key: 'seattle', website_url: 'https://blueowl.us' });
+    const b1 = store({ name: 'BSHOP MARUNOUCHI', city: 'Tokyo', country: 'JP', match_key: 'bshopmarunouchi', city_key: 'tokyo', website_url: 'https://www.bshop-inc.com' });
+    const b2 = store({ name: 'BSHOP KICHIJOJI', city: 'Tokyo', country: 'JP', match_key: 'bshopkichijoji', city_key: 'tokyo', website_url: 'https://www.bshop-inc.com' });
+    const { auto, review } = planStores([owl, owl2, b1, b2], new Set());
+    expect(auto).toEqual([]);
+    expect(review).toEqual([expect.objectContaining({ tier: 'R-site' })]);
+  });
+
+  it('skips dismissed pairs and offers pairs a scrape logged', () => {
+    const a = store({ name: 'Shop', city: 'Paris', country: 'FR', match_key: 'shop', city_key: 'paris' });
+    const b = store({ name: 'Shop', city: 'Paris', country: 'FR', match_key: 'shop', city_key: 'paris' });
+    expect(planStores([a, b], new Set([pairKey('store', b.id, a.id)])).auto).toEqual([]);
+    const c = store({ name: 'Alpha', city: 'Lyon', country: 'FR', match_key: 'alpha', city_key: 'lyon' });
+    const d = store({ name: 'Beta', country: 'FR', match_key: 'beta' });
+    expect(planStores([c, d], new Set(), [[d.id, c.id]]).review).toEqual([expect.objectContaining({ tier: 'R-scrape' })]);
+  });
+
+  it('picks survivors by exact coordinates, then links, then website, then age', () => {
+    const old = store({ name: 'A', links: 2 });
+    const busy = store({ name: 'A', links: 9 });
+    const exact = store({ name: 'A', links: 1, lat: 1, lng: 1, geocode_status: 'exact' });
+    expect(pickStoreSurvivor([old, busy]).id).toBe(busy.id);
+    expect(pickStoreSurvivor([old, busy, exact]).id).toBe(exact.id);
+    expect(pickStoreSurvivor([store({ name: 'A', id: 900 }), store({ name: 'A', id: 800 })]).id).toBe(800);
+  });
+});
+
+describe('planBrands', () => {
+  it('merges spelling twins into the curated brand and reviews different websites', () => {
+    const full = brand({ name: 'Full Count', review_status: null, match_key: 'fullcount', links: 134 });
+    const twin = brand({ name: 'Fullcount', match_key: 'fullcount', links: 20 });
+    const red = brand({ name: 'RED WING', match_key: 'redwing', website_url: 'https://redwingheritage.com' });
+    const red2 = brand({ name: 'Redwing', match_key: 'redwing', website_url: 'https://redwing.example', links: 0 });
+    const { auto, review } = planBrands([full, twin, red, red2], new Set());
+    expect(auto).toEqual([expect.objectContaining({ tier: 'B1', survivor: expect.objectContaining({ id: full.id }), loser: expect.objectContaining({ id: twin.id }) })]);
+    expect(review).toEqual([expect.objectContaining({ tier: 'R-brand' })]);
+  });
+
+  it('rejects garbled names with no twin, but not ones a merge or ungarbling fixes', () => {
+    const orslow = brand({ name: 'orSlow', review_status: null, match_key: 'orslow' });
+    const doubled = brand({ name: 'o.orSlow', match_key: 'oorslow' });
+    const lone = brand({ name: 'g.gold', match_key: 'ggold' });
+    const twin = brand({ name: 'o.rslow', match_key: 'orslow' });
+    const { rejects } = planBrands([orslow, doubled, lone, twin], new Set());
+    expect(rejects.map((r) => r.name)).toEqual(['g.gold']);
+  });
+});
+
+describe('text fixes', () => {
+  it('fixes entities and mojibake and recomputes keys', () => {
+    const s = store({ name: 'Circle of Friends', city: 'Malm&ouml;', state_region: 'Sk&aring;ne', country: 'SE', match_key: 'circleoffriends', city_key: 'malmouml' });
+    const ok = store({ name: 'Plain', city: 'Paris' });
+    expect(fixStoreText([s, ok])).toEqual([{ kind: 'store', id: s.id, name: 'Circle of Friends',
+      set: { city: 'Malmö', state_region: 'Skåne', match_key: 'circleoffriends', city_key: 'malmo' } }]);
+    const b = brand({ name: 'Ebbet&#39;s Field', match_key: 'ebbet39sfield' });
+    expect(fixBrandText([b])).toEqual([{ kind: 'brand', id: b.id, name: "Ebbet's Field", set: { name: "Ebbet's Field", match_key: 'ebbetsfield' } }]);
+  });
+});
+
+// ─── merging ──────────────────────────────────────────────────
+
+describe('mergeStoreInto', () => {
+  async function setup() {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'A', 'a', '[]'), (2, 'B', 'b', '[]'), (3, 'C', 'c', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, lat, lng, geocode_status, website_url) VALUES
+      (10, 'Denim Heads', 'denim-heads-prague', 'Prague', 'CZ', 50.1, 14.4, 'approx', NULL),
+      (11, 'Denimheads', 'denimheads-praha', 'Praha', 'CZ', 50.087, 14.421, 'exact', 'https://denimheads.cz'),
+      (12, 'Old', 'old', 'Prague', 'CZ', NULL, NULL, NULL, NULL)`).run();
+    // Both have A; only the loser has B; the loser's A is the main line and confirmed
+    await db.prepare(`INSERT INTO brand_stores (id, brand_id, store_id, mainline, confirmed, relationship) VALUES
+      (100, 1, 10, 0, 0, 'stockist'), (101, 1, 11, 1, 1, 'own'), (102, 2, 11, 1, 0, 'stockist')`).run();
+    await db.prepare(`INSERT INTO brand_store_collabs (brand_store_id, partner_name, partner_brand_id) VALUES (101, 'C', 3), (102, 'C', 3)`).run();
+    await db.prepare(`UPDATE stores SET merged_into_id = 11, active = 0 WHERE id = 12`).run();
+    await db.prepare(`INSERT INTO store_match_candidates (store_id, candidate_id, reason) VALUES (11, 10, 'x')`).run();
+    return { db, env };
+  }
+
+  it('moves links and collabs, carries flags, fills blanks and logs a snapshot', async () => {
+    const { db, env } = await setup();
+    await mergeStoreInto(env, 11, 10, { tier: 'S1', reason: 'same name and city', method: 'auto' });
+
+    const links = await db.prepare(`SELECT brand_id, store_id, mainline, confirmed, relationship FROM brand_stores ORDER BY brand_id`).all();
+    expect(links.results).toEqual([
+      { brand_id: 1, store_id: 10, mainline: 1, confirmed: 1, relationship: 'own' },
+      { brand_id: 2, store_id: 10, mainline: 1, confirmed: 0, relationship: 'stockist' },
+    ]);
+    const collabs = await db.prepare(`SELECT bs.brand_id, bs.store_id FROM brand_store_collabs c JOIN brand_stores bs ON bs.id = c.brand_store_id ORDER BY bs.brand_id`).all();
+    expect(collabs.results).toEqual([{ brand_id: 1, store_id: 10 }, { brand_id: 2, store_id: 10 }]);
+
+    // The survivor takes the loser's website and its exact coordinates over its approximate ones
+    const survivor = await db.prepare(`SELECT website_url, lat, geocode_status FROM stores WHERE id = 10`).first();
+    expect(survivor).toEqual({ website_url: 'https://denimheads.cz', lat: 50.087, geocode_status: 'exact' });
+    const loser = await db.prepare(`SELECT active, merged_into_id FROM stores WHERE id = 11`).first();
+    expect(loser).toEqual({ active: 0, merged_into_id: 10 });
+    // A row merged into the loser earlier now points at the final survivor
+    expect(await db.prepare(`SELECT merged_into_id FROM stores WHERE id = 12`).first()).toEqual({ merged_into_id: 10 });
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM store_match_candidates`).first()).toEqual({ n: 0 });
+
+    const merge = await db.prepare(`SELECT kind, loser_id, survivor_id, tier, method, snapshot FROM merges`).first<any>();
+    expect(merge).toMatchObject({ kind: 'store', loser_id: 11, survivor_id: 10, tier: 'S1', method: 'auto' });
+    const snap = JSON.parse(merge.snapshot);
+    expect(snap.store).toMatchObject({ name: 'Denimheads', city: 'Praha', website_url: 'https://denimheads.cz' });
+    expect(snap.links).toHaveLength(2);
+    expect(snap.collabs).toHaveLength(2);
+  });
+
+  it('keeps the survivor\'s exact coordinates over the loser\'s approximate ones', async () => {
+    const { db, env } = await setup();
+    await mergeStoreInto(env, 10, 11);
+    expect(await db.prepare(`SELECT lat, geocode_status FROM stores WHERE id = 11`).first()).toEqual({ lat: 50.087, geocode_status: 'exact' });
+    expect(await db.prepare(`SELECT tier, method FROM merges`).first()).toEqual({ tier: 'manual', method: 'admin' });
+  });
+
+  it('refuses to merge a row into itself', async () => {
+    const { env } = await setup();
+    await expect(mergeStoreInto(env, 10, 10)).rejects.toThrow();
+  });
+});
+
+describe('mergeBrandInto', () => {
+  it('fills the survivor\'s blanks and keeps the loser as a redirect', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, website_url, sustainability_notes) VALUES
+      (1, 'Full Count', 'full-count', '[]', NULL, 'Osaka denim'), (2, 'Fullcount', 'fullcount', '["denim"]', 'https://fullcount.co.jp', NULL)`).run();
+    await mergeBrandInto(env, 2, 1, { tier: 'B1', method: 'auto' });
+    expect(await db.prepare(`SELECT website_url, tags, sustainability_notes FROM brands WHERE id = 1`).first())
+      .toEqual({ website_url: 'https://fullcount.co.jp', tags: '["denim"]', sustainability_notes: 'Osaka denim' });
+    expect(await db.prepare(`SELECT active, review_status, merged_into_id FROM brands WHERE id = 2`).first())
+      .toEqual({ active: 0, review_status: 'merged', merged_into_id: 1 });
+    await expect(mergeBrandInto(env, 1, 1)).rejects.toThrow();
+  });
+});
+
+// ─── end to end ───────────────────────────────────────────────
+
+describe('loadDuplicatePlan + applyAutoPlan', () => {
+  it('fixes text, rejects garbled brands and merges, then finds nothing left', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES
+      (1, 'Denimheads', 'd1', 'Praha', 'CZ'), (2, 'Denim Heads', 'd2', 'Prague 1', 'CZ'),
+      (3, 'Circle of Friends', 'c1', 'Malm&ouml;', 'SE'), (4, 'Circle of Friends', 'c2', 'Malmö', 'SE'),
+      (5, 'REI', 'r1', 'Denver', 'US'), (6, 'REI', 'r2', 'Boulder', 'US')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, review_status) VALUES
+      (1, 'Full Count', 'full-count', '[]', NULL), (2, 'Fullcount', 'fullcount', '[]', 'pending'),
+      (3, 'g.gold', 'g-gold', '[]', 'pending'), (4, 'Kapital', 'kapital', '[]', 'rejected'), (5, 'KAPITAL', 'kapital-2', '[]', 'pending')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (2, 1), (1, 2)`).run();
+    await backfillMatchKeys(env);
+
+    const plan = await loadDuplicatePlan(env);
+    expect(plan.textFixes.map((f) => f.id)).toEqual([3]);
+    expect(plan.rejects.map((r) => r.name)).toEqual(['g.gold']);
+    expect(plan.auto.map((p) => `${p.kind}:${p.tier}`).sort()).toEqual(['brand:B1', 'store:S1', 'store:S1']);
+
+    const r = await applyAutoPlan(env, plan);
+    expect(r).toEqual({ textFixes: 1, rejected: 1, merged: 3, remaining: 0 });
+    expect(await db.prepare(`SELECT id FROM stores WHERE active = 1 ORDER BY id`).all().then((x) => x.results.length)).toBe(4);
+    expect(await db.prepare(`SELECT city FROM stores WHERE id = 3`).first()).toEqual({ city: 'Malmö' });
+    expect(await db.prepare(`SELECT review_status FROM brands WHERE id = 3`).first()).toEqual({ review_status: 'rejected' });
+    // The rejected Kapital is left alone; its pending twin isn't merged into a rejected brand
+    expect(await db.prepare(`SELECT review_status FROM brands WHERE id = 5`).first()).toEqual({ review_status: 'pending' });
+    // Fullcount at one Denim Heads row and Full Count at the other are one brand at one store now
+    const survivorStore = (await db.prepare(`SELECT id FROM stores WHERE id IN (1, 2) AND active = 1`).first<any>()).id;
+    expect(await db.prepare(`SELECT brand_id, store_id FROM brand_stores`).all().then((x) => x.results)).toEqual([{ brand_id: 1, store_id: survivorStore }]);
+
+    const again = await loadDuplicatePlan(env);
+    expect([again.auto.length, again.rejects.length, again.textFixes.length]).toEqual([0, 0, 0]);
+    expect(await applyAutoPlan(env, again)).toEqual({ textFixes: 0, rejected: 0, merged: 0, remaining: 0 });
+  });
+
+  it('caps merges per run and reports what is left', async () => {
+    const { db, env } = freshEnv();
+    for (let i = 0; i < 3; i++) {
+      await db.prepare(`INSERT INTO stores (name, slug, city, country) VALUES ('Shop ${i}', 's${i}a', 'Paris', 'FR'), ('Shop ${i}', 's${i}b', 'Paris', 'FR')`).run();
+    }
+    await backfillMatchKeys(env);
+    expect(await applyAutoPlan(env, await loadDuplicatePlan(env), 2)).toMatchObject({ merged: 2, remaining: 1 });
+    expect(await applyAutoPlan(env, await loadDuplicatePlan(env), 2)).toMatchObject({ merged: 1, remaining: 0 });
+  });
+});
+
+describe('scrapes after a merge', () => {
+  it('link the survivor when a store is found by its merged-away slug', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, active, merged_into_id) VALUES
+      (20, 'Survivor', 'survivor-paris', 'Paris', 'FR', 1, NULL), (21, 'Gone', 'gone-paris', 'Paris', 'FR', 0, 20)`).run();
+    await upsertStores(env, 1, [{ name: 'Gone', city: 'Paris', country: 'FR' }]);
+    const links = await db.prepare(`SELECT store_id FROM brand_stores`).all();
+    expect(links.results).toEqual([{ store_id: 20 }]);
+  });
+
+  it('link the survivor when a store site lists a merged-away brand name', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, 'Shop', 'shop', 'https://shop.example')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Full Count', 'full-count', '[]')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, merged_into_id)
+      VALUES (2, 'Fullcount Japan Mfg', 'fullcount-japan-mfg', '[]', 0, 'merged', 1)`).run();
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: true, status: 200, headers: new Headers(), text: async () => '',
+      json: async () => (url.includes('page=1') ? { products: [{ vendor: 'FULLCOUNT JAPAN MFG' }] } : { products: [] }),
+    })));
+    const r = await scrapeStoreBrands({ id: 10, name: 'Shop', website_url: 'https://shop.example' }, env);
+    expect(r).toMatchObject({ linked: 1, newBrands: 0 });
+    expect(await db.prepare(`SELECT brand_id FROM brand_stores`).all().then((x) => x.results)).toEqual([{ brand_id: 1 }]);
+  });
+});
+
+// ─── routes ───────────────────────────────────────────────────
+
+describe('merged slugs redirect', () => {
+  it('sends a merged store or brand URL to the survivor', async () => {
+    const db = makeD1(MIGRATIONS);
+    const ctx = makeContext(db);
+    await db.prepare(`INSERT INTO stores (id, name, slug, country, active, merged_into_id) VALUES (1, 'A', 'a', 'US', 1, NULL), (2, 'A2', 'a-2', 'US', 0, 1)`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, merged_into_id) VALUES (1, 'B', 'b', '[]', 1, NULL), (2, 'B2', 'b-2', '[]', 0, 1)`).run();
+    const stores = await import('~/routes/_public.stores.$slug');
+    const brands = await import('~/routes/_public.brands.$slug');
+    const call = (mod: any, url: string, slug: string) =>
+      mod.loader(routeArgs({ request: new Request(url), context: ctx, params: { slug } })).catch((e: unknown) => e);
+
+    const s = await call(stores, 'http://localhost/stores/a-2', 'a-2') as Response;
+    expect([s.status, s.headers.get('Location')]).toEqual([301, '/stores/a']);
+    const b = await call(brands, 'http://localhost/brands/b-2', 'b-2') as Response;
+    expect([b.status, b.headers.get('Location')]).toEqual([301, '/brands/b']);
+    const missing = await call(stores, 'http://localhost/stores/nope', 'nope') as Response;
+    expect(missing.status).toBe(404);
+  });
+});
+
+describe('admin duplicates page', () => {
+  beforeEach(() => stubAccessCerts());
+
+  async function setup() {
+    const db = makeD1(MIGRATIONS);
+    const ctx = makeContext(db, 'test', ACCESS_ENV);
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES
+      (1, 'Stag', 'stag-austin', 'Austin', 'US'), (2, 'Stag', 'stag-nashville', 'Nashville', 'US'),
+      (3, 'STAG', 'stag', NULL, 'US'), (4, 'Shop', 'shop-a', 'Paris', 'FR'), (5, 'Shop', 'shop-b', 'Paris', 'FR')`).run();
+    await backfillMatchKeys({ DB: db } as any);
+    const mod = await import('~/routes/_admin.admin.duplicates');
+    const req = async (form?: Record<string, string>) => new Request('http://localhost/admin/duplicates', {
+      method: form ? 'POST' : 'GET',
+      headers: { 'CF-Access-Jwt-Assertion': await signAccessJwt() },
+      body: form ? new URLSearchParams(form) : undefined,
+    });
+    const load = async () => mod.loader(routeArgs({ request: await req(), context: ctx, params: {} })) as any;
+    const act = async (form: Record<string, string>) => mod.action(routeArgs({ request: await req(form), context: ctx, params: {} })) as any;
+    return { db, load, act };
+  }
+
+  it('lists automatic and review pairs, merges, dismisses and runs the auto tier', async () => {
+    const { db, load, act } = await setup();
+    let data = await load();
+    expect(data.counts).toMatchObject({ auto: 1, review: 1 });
+    expect(data.review[0]).toMatchObject({ tier: 'R-nocity', loser: { id: 3 } });
+
+    // Not duplicates: never offered again
+    expect(await act({ _action: 'dismiss', kind: 'store', survivor_id: '1', loser_id: '3' })).toMatchObject({ ok: true });
+    data = await load();
+    expect(data.counts.review).toBe(0);
+
+    expect(await act({ _action: 'run_auto' })).toMatchObject({ ok: true, message: expect.stringContaining('merged 1 pair') });
+    data = await load();
+    expect(data.counts.auto).toBe(0);
+    expect(data.recent).toEqual([expect.objectContaining({ kind: 'store', tier: 'S1', method: 'auto' })]);
+
+    // A manual merge, then the same merge again is refused as stale
+    expect(await act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '2', tier: 'manual' })).toMatchObject({ ok: true });
+    expect(await db.prepare(`SELECT merged_into_id FROM stores WHERE id = 2`).first()).toEqual({ merged_into_id: 1 });
+    expect(await act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '2' })).toMatchObject({ ok: false });
+    await expect(act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '1' })).rejects.toBeInstanceOf(Response);
+    await expect(act({ _action: 'nope' })).rejects.toBeInstanceOf(Response);
+  });
+});

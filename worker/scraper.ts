@@ -400,6 +400,7 @@ export async function upsertStore(env: Env, brandId: number, scraped: ScrapedSto
 export type StoreCandidate = {
   id: number; name: string; slug: string; city: string | null; country: string | null; active: number;
   match_key: string | null; city_key: string | null; lat: number | null; lng: number | null;
+  merged_into_id?: number | null;
 };
 
 // An ambiguous match: the scraped store was saved as a new row, and these may be the same shop
@@ -463,7 +464,8 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
 
   // Link brand <-> store (ignore if already exists)
   let added = 0;
-  for (const chunk of chunks([...new Set(storeRefs.map((s) => s.id))], BATCH_SIZE)) {
+  // A store found by its exact slug may have been merged away: link its survivor instead
+  for (const chunk of chunks([...new Set(storeRefs.map((s) => s.merged_into_id ?? s.id))], BATCH_SIZE)) {
     const links = await env.DB.batch(chunk.map((storeId) => env.DB.prepare(
       `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 0, 'scraped')`
     ).bind(brandId, storeId)));
@@ -497,13 +499,13 @@ async function loadStoreCandidates(
     const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]))];
     const { results } = await env.DB.prepare(
       `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?))
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.merged_into_id
          FROM k CROSS JOIN stores s ON s.match_key = k.value
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.merged_into_id
          FROM j CROSS JOIN stores s ON s.slug = j.value
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.merged_into_id
          FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
         WHERE s.match_key IS NULL`
     ).bind(JSON.stringify(keys), JSON.stringify(slugs)).all<StoreCandidate>();

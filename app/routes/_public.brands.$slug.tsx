@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Link, useLoaderData } from "react-router";
+import { Link, redirect, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { getBrandBySlug } from "~/lib/db.server";
+import { getBrandBySlug, getMergedSlug } from "~/lib/db.server";
 import { safeHttpUrl } from "~/lib/url";
 import { parseHours } from "~/lib/types";
 import StoreMap from "~/components/StoreMap";
@@ -20,7 +20,12 @@ export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
 
 export async function loader({ params, context }: LoaderFunctionArgs) {
   const brand = await getBrandBySlug(context, params.slug!);
-  if (!brand) throw new Response("Not Found", { status: 404 });
+  if (!brand) {
+    // Merged into another brand: send the old URL there
+    const moved = await getMergedSlug(context, "brands", params.slug!);
+    if (moved) throw redirect(`/brands/${moved}`, 301);
+    throw new Response("Not Found", { status: 404 });
+  }
   return { brand };
 }
 

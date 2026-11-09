@@ -333,6 +333,16 @@ function addToLookup<T extends { name: string; review_status: string | null }>(
   if (brand.review_status === null && compact && compact.length >= NEAR_MISS_MIN) lookup.curated.push([compact, brand]);
 }
 
+// Extra names for a brand we have; never replaces a name another brand already holds
+function addAliases<T>(lookup: BrandLookup<T>, names: string[], brand: T): void {
+  for (const name of names) {
+    const key = brandKey(name);
+    if (key && !lookup.byKey.has(key)) lookup.byKey.set(key, brand);
+    const compact = brandMatchKey(name);
+    if (compact && !lookup.byCompact.has(compact)) lookup.byCompact.set(compact, brand);
+  }
+}
+
 // Near misses are only tried for names this long. Shorter ones hit different brands in prod:
 // "Salmon" / Salomon, "Doubleu" / doublet, "Jacques" / K.Jacques
 const NEAR_MISS_MIN = 8;
@@ -385,10 +395,16 @@ async function linkBrandsToStore(
 ): Promise<{ linked: number; newBrands: number; collabs: number }> {
   const storeId = store.id;
   const { results: brands } = await env.DB.prepare(
-    `SELECT id, name, slug, review_status FROM brands`
-  ).all<{ id: number; name: string; slug: string; review_status: string | null }>();
+    `SELECT id, name, slug, review_status, merged_into_id FROM brands`
+  ).all<{ id: number; name: string; slug: string; review_status: string | null; merged_into_id: number | null }>();
 
-  const lookup = buildBrandLookup<KnownBrand>(brands);
+  // A merged-away brand's names lead to the brand it was merged into ("Fullcount" -> Full Count)
+  const lookup = buildBrandLookup<KnownBrand>(brands.filter((b) => b.merged_into_id === null));
+  const live = new Map(brands.filter((b) => b.merged_into_id === null).map((b) => [b.id, b]));
+  for (const b of brands) {
+    const survivor = b.merged_into_id !== null ? live.get(b.merged_into_id) : undefined;
+    if (survivor) addAliases(lookup, [b.name, b.slug], survivor);
+  }
   const takenSlugs = new Set(brands.map((b) => b.slug));
   const storeKey = brandKey(store.name).replace(/-/g, "");
   const isStore = (part: string) => brandKey(part).replace(/-/g, "") === storeKey;

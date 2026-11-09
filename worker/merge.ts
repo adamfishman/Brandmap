@@ -1,45 +1,95 @@
 /**
- * Merging duplicate rows. One brand merge, shared by enrichment (a discovered brand that
- * turns out to be one we have) and, later, the duplicate cleanup (Plan 1).
+ * Merging duplicate rows: a store or brand into its twin. Used by the duplicate cleanup
+ * (worker/duplicates.ts, /admin/duplicates) and by enrichment (a discovered brand that
+ * turns out to be one we have).
+ *
+ * The loser is kept, inactive, with merged_into_id set, so its old URL redirects and a
+ * later scrape that names it lands on the survivor. Each merge is logged in `merges` with
+ * a JSON snapshot of the loser, its links and collabs, taken in the same batch before
+ * anything moves. Each merge is one list of statements, so several can share one D1 batch:
+ * all or nothing, and one subrequest.
  */
 
 import type { Env } from "./index";
 import { brandMatchKey } from "../app/lib/match";
 
-// Moves everything of `loserId` onto `survivorId`, then deletes the loser: store links
-// (the survivor keeps the main line where either had it), collabs on those links, and
-// collabs naming the loser as partner. One D1 batch, so a failure leaves nothing half-merged.
-export async function mergeBrandInto(env: Pick<Env, "DB">, loserId: number, survivorId: number): Promise<void> {
+type DB = Pick<Env, "DB">["DB"];
+
+export interface MergeMeta {
+  tier: string;          // the rule that matched: S1, S3, B1, ... or 'manual'
+  reason?: string;
+  method: "auto" | "admin" | "enrich";
+}
+
+// ── Brands ──────────────────────────────────────────────────
+
+export function brandMergeStatements(db: DB, loserId: number, survivorId: number, meta: MergeMeta): D1PreparedStatement[] {
   if (loserId === survivorId) throw new Error("can't merge a brand into itself");
-  await env.DB.batch([
-    env.DB.prepare(`
+  return [
+    db.prepare(`
+      INSERT INTO merges (kind, loser_id, survivor_id, tier, reason, method, snapshot)
+      SELECT 'brand', b.id, ?, ?, ?, ?, json_object(
+        'brand', json_object('name', b.name, 'slug', b.slug, 'active', b.active, 'review_status', b.review_status,
+          'include_in_global', b.include_in_global, 'website_url', b.website_url, 'instagram_url', b.instagram_url,
+          'store_locator_url', b.store_locator_url, 'tags', b.tags),
+        'links', (SELECT json_group_array(json_object('store_id', store_id, 'confirmed', confirmed, 'source', source,
+          'relationship', relationship, 'mainline', mainline)) FROM brand_stores WHERE brand_id = b.id),
+        'collabs', (SELECT json_group_array(json_object('store_id', bs.store_id, 'partner_name', c.partner_name,
+          'partner_brand_id', c.partner_brand_id)) FROM brand_store_collabs c JOIN brand_stores bs ON bs.id = c.brand_store_id
+          WHERE bs.brand_id = b.id),
+        'partner_of', (SELECT json_group_array(id) FROM brand_store_collabs WHERE partner_brand_id = b.id))
+      FROM brands b WHERE b.id = ?
+    `).bind(survivorId, meta.tier, meta.reason ?? null, meta.method, loserId),
+    db.prepare(`
       INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship, mainline)
       SELECT ?, store_id, confirmed, source, relationship, mainline FROM brand_stores WHERE brand_id = ?
     `).bind(survivorId, loserId),
     // Where both had the store, the survivor carries the main line if either did
-    env.DB.prepare(`
+    db.prepare(`
       UPDATE brand_stores SET mainline = 1
       WHERE brand_id = ? AND mainline = 0
         AND store_id IN (SELECT store_id FROM brand_stores WHERE brand_id = ? AND mainline = 1)
     `).bind(survivorId, loserId),
-    // Collabs move onto the survivor's links before the delete below cascades them away
-    env.DB.prepare(`
+    // Collabs move onto the survivor's links before the loser's links are deleted
+    db.prepare(`
       UPDATE OR IGNORE brand_store_collabs SET brand_store_id = (
         SELECT t.id FROM brand_stores t JOIN brand_stores d ON d.store_id = t.store_id
         WHERE d.id = brand_store_collabs.brand_store_id AND t.brand_id = ?
       )
       WHERE brand_store_id IN (SELECT id FROM brand_stores WHERE brand_id = ?)
     `).bind(survivorId, loserId),
-    // Collabs naming the loser as partner (the brand delete would null them)
-    env.DB.prepare(`UPDATE brand_store_collabs SET partner_brand_id = ? WHERE partner_brand_id = ?`)
-      .bind(survivorId, loserId),
-    env.DB.prepare(`DELETE FROM brand_stores WHERE brand_id = ?`).bind(loserId),
-    env.DB.prepare(`DELETE FROM brands WHERE id = ?`).bind(loserId),
-  ]);
+    db.prepare(`UPDATE brand_store_collabs SET partner_brand_id = ? WHERE partner_brand_id = ?`).bind(survivorId, loserId),
+    db.prepare(`DELETE FROM brand_stores WHERE brand_id = ?`).bind(loserId),
+    // The survivor keeps what it has and takes what only the loser had
+    db.prepare(`
+      UPDATE brands SET
+        website_url = COALESCE(NULLIF(brands.website_url, ''), NULLIF(l.website_url, '')),
+        instagram_url = COALESCE(NULLIF(brands.instagram_url, ''), NULLIF(l.instagram_url, '')),
+        store_locator_url = COALESCE(NULLIF(brands.store_locator_url, ''), NULLIF(l.store_locator_url, '')),
+        sustainability_notes = COALESCE(NULLIF(brands.sustainability_notes, ''), NULLIF(l.sustainability_notes, '')),
+        tags = CASE WHEN brands.tags = '[]' OR brands.tags IS NULL THEN COALESCE(l.tags, '[]') ELSE brands.tags END,
+        updated_at = datetime('now')
+      FROM (SELECT * FROM brands WHERE id = ?) AS l
+      WHERE brands.id = ?
+    `).bind(loserId, survivorId),
+    db.prepare(`
+      UPDATE brands SET active = 0, include_in_global = 0, review_status = 'merged', merged_into_id = ?,
+        updated_at = datetime('now')
+      WHERE id = ?
+    `).bind(survivorId, loserId),
+    // Rows merged into the loser earlier now point at the final survivor
+    db.prepare(`UPDATE brands SET merged_into_id = ? WHERE merged_into_id = ?`).bind(survivorId, loserId),
+  ];
 }
 
-// Another brand with the same match key ("Fullcount" for "Full Count"), not rejected:
-// curated first, then the oldest. Null when the name has no key or no twin.
+export async function mergeBrandInto(
+  env: Pick<Env, "DB">, loserId: number, survivorId: number, meta: MergeMeta = { tier: "manual", method: "admin" },
+): Promise<void> {
+  await env.DB.batch(brandMergeStatements(env.DB, loserId, survivorId, meta));
+}
+
+// Another brand with the same match key ("Fullcount" for "Full Count"), not rejected or
+// merged: curated first, then the oldest. Null when the name has no key or no twin.
 export async function findBrandTwinByKey(
   env: Pick<Env, "DB">, name: string, excludeId: number,
 ): Promise<{ id: number; name: string } | null> {
@@ -50,4 +100,85 @@ export async function findBrandTwinByKey(
     WHERE match_key = ? AND id != ? AND (review_status IS NULL OR review_status = 'pending')
     ORDER BY review_status IS NOT NULL, id LIMIT 1
   `).bind(key, excludeId).first<{ id: number; name: string }>();
+}
+
+// ── Stores ──────────────────────────────────────────────────
+
+export function storeMergeStatements(db: DB, loserId: number, survivorId: number, meta: MergeMeta): D1PreparedStatement[] {
+  if (loserId === survivorId) throw new Error("can't merge a store into itself");
+  return [
+    db.prepare(`
+      INSERT INTO merges (kind, loser_id, survivor_id, tier, reason, method, snapshot)
+      SELECT 'store', s.id, ?, ?, ?, ?, json_object(
+        'store', json_object('name', s.name, 'slug', s.slug, 'address', s.address, 'city', s.city,
+          'state_region', s.state_region, 'country', s.country, 'postal_code', s.postal_code, 'lat', s.lat, 'lng', s.lng,
+          'geocode_status', s.geocode_status, 'website_url', s.website_url, 'instagram_url', s.instagram_url,
+          'phone', s.phone, 'active', s.active),
+        'links', (SELECT json_group_array(json_object('brand_id', brand_id, 'confirmed', confirmed, 'source', source,
+          'relationship', relationship, 'mainline', mainline)) FROM brand_stores WHERE store_id = s.id),
+        'collabs', (SELECT json_group_array(json_object('brand_id', bs.brand_id, 'partner_name', c.partner_name,
+          'partner_brand_id', c.partner_brand_id, 'store_exclusive', c.store_exclusive)) FROM brand_store_collabs c
+          JOIN brand_stores bs ON bs.id = c.brand_store_id WHERE bs.store_id = s.id))
+      FROM stores s WHERE s.id = ?
+    `).bind(survivorId, meta.tier, meta.reason ?? null, meta.method, loserId),
+    db.prepare(`
+      INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship, mainline, created_at)
+      SELECT brand_id, ?, confirmed, source, relationship, mainline, created_at FROM brand_stores WHERE store_id = ?
+    `).bind(survivorId, loserId),
+    // Where both had the brand: confirmed, main line and "own shop" carry over if either had them
+    db.prepare(`
+      UPDATE brand_stores SET
+        confirmed = MAX(brand_stores.confirmed, d.confirmed),
+        mainline = MAX(brand_stores.mainline, d.mainline),
+        relationship = CASE WHEN d.relationship = 'own' THEN 'own' ELSE brand_stores.relationship END
+      FROM (SELECT brand_id, confirmed, mainline, relationship FROM brand_stores WHERE store_id = ?) AS d
+      WHERE brand_stores.store_id = ? AND brand_stores.brand_id = d.brand_id
+    `).bind(loserId, survivorId),
+    db.prepare(`
+      UPDATE OR IGNORE brand_store_collabs SET brand_store_id = (
+        SELECT t.id FROM brand_stores t JOIN brand_stores d ON d.brand_id = t.brand_id
+        WHERE d.id = brand_store_collabs.brand_store_id AND t.store_id = ?
+      )
+      WHERE brand_store_id IN (SELECT id FROM brand_stores WHERE store_id = ?)
+    `).bind(survivorId, loserId),
+    db.prepare(`DELETE FROM brand_stores WHERE store_id = ?`).bind(loserId),
+    // The survivor keeps what it has and takes what only the loser had; coordinates come
+    // over whole, and only when the survivor has none or the loser's are exact
+    db.prepare(`
+      UPDATE stores SET
+        address = COALESCE(NULLIF(stores.address, ''), NULLIF(l.address, '')),
+        city = COALESCE(NULLIF(stores.city, ''), NULLIF(l.city, '')),
+        city_key = COALESCE(stores.city_key, l.city_key),
+        state_region = COALESCE(NULLIF(stores.state_region, ''), NULLIF(l.state_region, '')),
+        postal_code = COALESCE(NULLIF(stores.postal_code, ''), NULLIF(l.postal_code, '')),
+        website_url = COALESCE(NULLIF(stores.website_url, ''), NULLIF(l.website_url, '')),
+        instagram_url = COALESCE(NULLIF(stores.instagram_url, ''), NULLIF(l.instagram_url, '')),
+        phone = COALESCE(NULLIF(stores.phone, ''), NULLIF(l.phone, '')),
+        hours = COALESCE(stores.hours, l.hours),
+        google_place_id = COALESCE(stores.google_place_id, l.google_place_id),
+        lat = CASE WHEN l.take_coords THEN l.lat ELSE stores.lat END,
+        lng = CASE WHEN l.take_coords THEN l.lng ELSE stores.lng END,
+        geocode_status = CASE WHEN l.take_coords THEN l.geocode_status ELSE stores.geocode_status END,
+        updated_at = datetime('now')
+      FROM (
+        SELECT s.*, (s.lat IS NOT NULL AND s.lng IS NOT NULL AND (
+          v.lat IS NULL OR v.lng IS NULL
+          OR (s.geocode_status IN ('exact', 'manual') AND COALESCE(v.geocode_status, '') NOT IN ('exact', 'manual'))
+        )) AS take_coords
+        FROM stores s, stores v WHERE s.id = ? AND v.id = ?
+      ) AS l
+      WHERE stores.id = ?
+    `).bind(loserId, survivorId, survivorId),
+    db.prepare(`DELETE FROM store_match_candidates WHERE store_id = ? OR candidate_id = ?`).bind(loserId, loserId),
+    db.prepare(`
+      UPDATE stores SET active = 0, merged_into_id = ?, updated_at = datetime('now') WHERE id = ?
+    `).bind(survivorId, loserId),
+    db.prepare(`UPDATE stores SET merged_into_id = ? WHERE merged_into_id = ?`).bind(survivorId, loserId),
+  ];
+}
+
+export async function mergeStoreInto(
+  env: Pick<Env, "DB">, loserId: number, survivorId: number, meta: MergeMeta = { tier: "manual", method: "admin" },
+): Promise<void> {
+  await env.DB.batch(storeMergeStatements(env.DB, loserId, survivorId, meta));
 }

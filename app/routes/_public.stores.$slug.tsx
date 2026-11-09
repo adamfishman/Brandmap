@@ -1,6 +1,6 @@
-import { Link, useLoaderData } from "react-router";
+import { Link, redirect, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { getStoreBySlug } from "~/lib/db.server";
+import { getStoreBySlug, getMergedSlug } from "~/lib/db.server";
 import { safeHttpUrl } from "~/lib/url";
 import StoreMap from "~/components/StoreMap";
 import type { AdminHandle } from "~/components/AdminBar";
@@ -15,7 +15,12 @@ export const meta: MetaFunction<typeof loader> = ({ loaderData }) => [
 
 export async function loader({ params, context }: LoaderFunctionArgs) {
   const store = await getStoreBySlug(context, params.slug!);
-  if (!store) throw new Response("Not Found", { status: 404 });
+  if (!store) {
+    // Merged into another store: send the old URL there
+    const moved = await getMergedSlug(context, "stores", params.slug!);
+    if (moved) throw redirect(`/stores/${moved}`, 301);
+    throw new Response("Not Found", { status: 404 });
+  }
   return { store };
 }
 
