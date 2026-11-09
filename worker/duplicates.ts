@@ -298,6 +298,10 @@ export async function loadDuplicatePlan(env: Pick<Env, "DB">): Promise<Duplicate
   const dismissedSet = new Set((dismissed.results as { kind: string; a_id: number; b_id: number }[])
     .map((d) => pairKey(d.kind, d.a_id, d.b_id)));
 
+  // Rows the match_keys backfill hasn't reached yet get their keys here, so the plan is whole
+  for (const r of storeRows) if (r.match_key === null) { r.match_key = storeMatchKey(r.name, r.city) ?? ""; r.city_key = cityKey(r.city); }
+  for (const r of brandRows) if (r.match_key === null) r.match_key = brandMatchKey(r.name) ?? "";
+
   // Text first: a fixed name or city can give a row the key its twin has
   const textFixes = [...fixStoreText(storeRows), ...fixBrandText(brandRows)];
   const s = planStores(storeRows, dismissedSet,

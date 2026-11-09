@@ -268,6 +268,14 @@ describe('loadDuplicatePlan + applyAutoPlan', () => {
     expect(await applyAutoPlan(env, again)).toEqual({ textFixes: 0, rejected: 0, merged: 0, remaining: 0 });
   });
 
+  it('plans rows the key backfill has not reached yet', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (1, 'Denimheads', 'd1', 'Praha', 'CZ'), (2, 'Denim Heads', 'd2', 'Prague', 'CZ')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Full Count', 'a', '[]'), (2, 'Fullcount', 'b', '[]')`).run();
+    const plan = await loadDuplicatePlan(env);
+    expect(plan.auto.map((p) => p.tier).sort()).toEqual(['B1', 'S1']);
+  });
+
   it('caps merges per run and reports what is left', async () => {
     const { db, env } = freshEnv();
     for (let i = 0; i < 3; i++) {
