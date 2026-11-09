@@ -34,11 +34,17 @@ export function decodeEntities(s: string): string {
   });
 }
 
-// UTF-8 read as Latin-1/Windows-1252: "DRINKWATERâ€™S", "ZÃ¼rich"
+// UTF-8 read as Latin-1/Windows-1252: "DRINKWATERâ€™S", "ZÃ¼rich". Punctuation is exact
+// three-character sequences (escaped so they can't be mistyped); a looser "â€" would eat
+// the start of a dash or ellipsis.
 const MOJIBAKE: [RegExp, string][] = [
-  [/â€™|â€˜/g, "'"], [/â€œ|â€\u009d|â€/g, "\""], [/â€“|â€”/g, "-"],
+  [/\u00e2\u20ac\u2122|\u00e2\u20ac\u02dc/g, "'"],      // ’ ‘
+  [/\u00e2\u20ac\u0153|\u00e2\u20ac\u009d/g, "\""],     // “ ”
+  [/\u00e2\u20ac\u201c|\u00e2\u20ac\u201d/g, "-"],       // – —
+  [/\u00e2\u20ac\u00a6/g, "..."],                       // …
+  [/\u00e2\u20ac\u00a2/g, "\u2022"],                     // •
   [/Ã¤/g, "ä"], [/Ã¶/g, "ö"], [/Ã¼/g, "ü"], [/Ã„/g, "Ä"], [/Ã–/g, "Ö"], [/Ãœ/g, "Ü"],
-  [/ÃŸ/g, "ß"], [/Ã©/g, "é"], [/Ã¨/g, "è"], [/Ã¡/g, "á"], [/Ã /g, "à"], [/Ã³/g, "ó"],
+  [/ÃŸ/g, "ß"], [/Ã©/g, "é"], [/Ã¨/g, "è"], [/Ã¡/g, "á"], [/Ã\u00a0/g, "à"], [/Ã³/g, "ó"],
   [/Ã±/g, "ñ"], [/Ã§/g, "ç"], [/Ã¥/g, "å"], [/Ã¸/g, "ø"], [/Ã¦/g, "æ"],
 ];
 

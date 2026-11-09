@@ -19,6 +19,13 @@ describe('decodeEntities / repairMojibake', () => {
     expect(repairMojibake('DRINKWATERâ€™S')).toBe("DRINKWATER'S");
     expect(repairMojibake('ZÃ¼rich')).toBe('Zürich');
     expect(repairMojibake('Plain')).toBe('Plain');
+    expect(repairMojibake('Rock â€“ Roll')).toBe('Rock - Roll');
+    expect(repairMojibake('Rock â€” Roll')).toBe('Rock - Roll');
+    expect(repairMojibake('â€œQuoted')).toBe('"Quoted');
+    expect(repairMojibake('Waitâ€¦')).toBe('Wait...');
+    expect(repairMojibake('A â€¢ B')).toBe('A • B');
+    expect(repairMojibake('voil\u00c3\u00a0')).toBe('voilà');
+    expect(repairMojibake('MAÇÃ Store')).toBe('MAÇÃ Store');
   });
 });
 
