@@ -148,7 +148,10 @@ export function storeMergeStatements(db: DB, loserId: number, survivorId: number
       UPDATE stores SET
         address = COALESCE(NULLIF(stores.address, ''), NULLIF(l.address, '')),
         city = COALESCE(NULLIF(stores.city, ''), NULLIF(l.city, '')),
-        city_key = COALESCE(stores.city_key, l.city_key),
+        -- A store's match key depends on its city (the city is dropped from the end of its name),
+        -- so taking a city clears both keys; the match_keys backfill recomputes them
+        match_key = CASE WHEN NULLIF(stores.city, '') IS NULL AND NULLIF(l.city, '') IS NOT NULL THEN NULL ELSE stores.match_key END,
+        city_key = CASE WHEN NULLIF(stores.city, '') IS NULL AND NULLIF(l.city, '') IS NOT NULL THEN NULL ELSE stores.city_key END,
         state_region = COALESCE(NULLIF(stores.state_region, ''), NULLIF(l.state_region, '')),
         postal_code = COALESCE(NULLIF(stores.postal_code, ''), NULLIF(l.postal_code, '')),
         website_url = COALESCE(NULLIF(stores.website_url, ''), NULLIF(l.website_url, '')),

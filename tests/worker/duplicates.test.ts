@@ -115,6 +115,16 @@ describe('planStores', () => {
     expect(planStores([c, d], new Set(), [[d.id, c.id]]).review).toEqual([expect.objectContaining({ tier: 'R-scrape' })]);
   });
 
+  it('keeps a store whose merge was dismissed in the other checks', () => {
+    // Dismissing the S1 pair must not leave the second Blue Owl treated as merged away
+    const a = store({ name: 'Blue Owl', city: 'Seattle', match_key: 'blueowl', city_key: 'seattle', links: 5 });
+    const b = store({ name: 'Blue Owl', city: 'Seattle', match_key: 'blueowl', city_key: 'seattle', website_url: 'https://blueowl.us' });
+    const c = store({ name: 'Blue Owl Workshop', city: 'Seattle', match_key: 'blueowlworkshop', city_key: 'seattle', website_url: 'https://blueowl.us' });
+    const { auto, review } = planStores([a, b, c], new Set([pairKey('store', a.id, b.id)]));
+    expect(auto).toEqual([]);
+    expect(review).toEqual([expect.objectContaining({ tier: 'R-site' })]);
+  });
+
   it('picks survivors by exact coordinates, then links, then website, then age', () => {
     const old = store({ name: 'A', links: 2 });
     const busy = store({ name: 'A', links: 9 });
@@ -203,6 +213,23 @@ describe('mergeStoreInto', () => {
     expect(snap.store).toMatchObject({ name: 'Denimheads', city: 'Praha', website_url: 'https://denimheads.cz' });
     expect(snap.links).toHaveLength(2);
     expect(snap.collabs).toHaveLength(2);
+  });
+
+  it('clears the survivor\'s keys when it takes the loser\'s city, so they are recomputed', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, match_key, city_key) VALUES
+      (1, 'Dover St Market London', 'dsm', NULL, 'GB', 'doverstmarketlondon', NULL),
+      (2, 'Dover St Market', 'dsm-london', 'London', 'GB', 'doverstmarket', 'london'),
+      (3, 'Kept', 'kept', 'Paris', 'FR', 'kept', 'paris'), (4, 'Kept', 'kept-2', 'Paris', 'FR', 'kept', 'paris')`).run();
+    await mergeStoreInto(env, 2, 1);
+    expect(await db.prepare(`SELECT city, match_key, city_key FROM stores WHERE id = 1`).first())
+      .toEqual({ city: 'London', match_key: null, city_key: null });
+    await backfillMatchKeys(env);
+    expect(await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = 1`).first())
+      .toEqual({ match_key: 'doverstmarket', city_key: 'london' });
+    // A survivor that had a city keeps its keys
+    await mergeStoreInto(env, 4, 3);
+    expect(await db.prepare(`SELECT match_key, city_key FROM stores WHERE id = 3`).first()).toEqual({ match_key: 'kept', city_key: 'paris' });
   });
 
   it('keeps the survivor\'s exact coordinates over the loser\'s approximate ones', async () => {

@@ -146,11 +146,13 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
   const auto: Pair[] = [];
   const review: Pair[] = [];
   const seen = new Set<string>();
-  const add = (list: Pair[], tier: string, reason: string, survivor: StoreRow, loser: StoreRow) => {
+  // True when the pair was added: a dismissed pair isn't, and its store stays in the other checks
+  const add = (list: Pair[], tier: string, reason: string, survivor: StoreRow, loser: StoreRow): boolean => {
     const k = pairKey("store", survivor.id, loser.id);
-    if (survivor.id === loser.id || dismissed.has(k) || seen.has(k)) return;
+    if (survivor.id === loser.id || dismissed.has(k) || seen.has(k)) return false;
     seen.add(k);
     list.push({ kind: "store", tier, reason, survivor: storeSide(survivor), loser: storeSide(loser) });
+    return true;
   };
   const losers = new Set<number>();
 
@@ -180,8 +182,7 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
           add(review, "R-region", `same name and city, regions differ (${head.state_region}, ${s.state_region})`, head, s);
           continue;
         }
-        add(auto, "S1", "same name and city", head, s);
-        losers.add(s.id);
+        if (add(auto, "S1", "same name and city", head, s)) losers.add(s.id);
       }
     }
 
@@ -194,8 +195,9 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
             add(review, "R-region", `no city, regions differ (${head.state_region}, ${s.state_region})`, head, s);
             continue;
           }
-          add(auto, "S3", heads.size ? "no city; the only store of this name in the country" : "same name, no city on either", head, s);
-          losers.add(s.id);
+          if (add(auto, "S3", heads.size ? "no city; the only store of this name in the country" : "same name, no city on either", head, s)) {
+            losers.add(s.id);
+          }
         }
       } else {
         const top = pickStoreSurvivor([...heads.values()]);
