@@ -475,6 +475,9 @@ function chunks<T>(items: T[], size: number): T[][] {
 // slug, or starting with the name slug plus "-". A range rather than LIKE so the slug
 // index is used. Slugs are [a-z0-9-], and "." sorts right after "-".
 // The exact slug is needed whatever the key: slugs are unique, so a new row can't reuse one.
+// Each match is its own indexed seek, joined by UNION: with an OR in one join condition
+// SQLite scanned every store for every slug instead (~100K rows read for 35 slugs,
+// versus ~180 this way). CROSS JOIN keeps json_each as the outer loop.
 async function loadStoreCandidates(
   env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[],
 ): Promise<StoreCandidate[]> {
@@ -483,12 +486,16 @@ async function loadStoreCandidates(
     const keys = [...new Set(chunk.map((s) => s.key).filter((k): k is string => !!k))];
     const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]))];
     const { results } = await env.DB.prepare(
-      `SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
-       FROM stores s WHERE s.match_key IN (SELECT value FROM json_each(?))
+      `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?))
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+         FROM k CROSS JOIN stores s ON s.match_key = k.value
        UNION
        SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
-       FROM json_each(?) j JOIN stores s
-         ON s.slug = j.value OR (s.match_key IS NULL AND s.slug >= j.value || '-' AND s.slug < j.value || '.')`
+         FROM j CROSS JOIN stores s ON s.slug = j.value
+       UNION
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng
+         FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
+        WHERE s.match_key IS NULL`
     ).bind(JSON.stringify(keys), JSON.stringify(slugs)).all<StoreCandidate>();
     for (const r of results) byId.set(r.id, r);
   }
