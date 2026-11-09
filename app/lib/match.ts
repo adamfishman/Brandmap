@@ -11,7 +11,12 @@ const NAMED_ENTITIES: Record<string, string> = {
   ndash: "-", mdash: "-", hellip: "...",
 };
 
-// "&ouml;" -> "ö", "&#246;" -> "ö". Accented named entities ("&eacute;") keep their base letter.
+// Combining marks for accented named entities: "&ouml;" is "o" + U+0308
+const ENTITY_MARKS: Record<string, string> = {
+  uml: "\u0308", acute: "\u0301", grave: "\u0300", circ: "\u0302", tilde: "\u0303", ring: "\u030A", cedil: "\u0327",
+};
+
+// "&ouml;" -> "ö", "&#246;" -> "ö", "&amp;" -> "&", in one pass so "&amp;ouml;" stays "&ouml;"
 export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
     if (e[0] === "#") {
@@ -20,10 +25,11 @@ export function decodeEntities(s: string): string {
     }
     const lower = e.toLowerCase();
     if (lower in NAMED_ENTITIES) return NAMED_ENTITIES[lower];
-    // &ouml; &eacute; &aring; &szlig; ... : the letter plus a mark that folding strips anyway
-    const accented = /^([a-z])(uml|acute|grave|circ|tilde|ring|cedil|slash)$/i.exec(e);
-    if (accented) return accented[1];
-    if (lower === "szlig") return "ss";
+    const accented = /^([a-z])(uml|acute|grave|circ|tilde|ring|cedil)$/i.exec(e);
+    if (accented) return (accented[1] + ENTITY_MARKS[accented[2].toLowerCase()]).normalize("NFC");
+    if (e === "oslash") return "ø";
+    if (e === "Oslash") return "Ø";
+    if (lower === "szlig") return "ß";
     return m;
   });
 }

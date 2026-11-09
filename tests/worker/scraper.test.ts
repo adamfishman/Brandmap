@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import {
-  scrapeBrand, upsertStore, upsertStores, slugify, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
+  scrapeBrand, upsertStore, upsertStores, slugify, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
 } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -575,5 +575,17 @@ describe('upsertStores matching by match key', () => {
     const linked = await storeIds(db);
     expect(linked).not.toContain(7);
     expect(linked).not.toContain(8);
+  });
+});
+
+describe('parseStoreArray text cleanup', () => {
+  it('decodes entities and repairs mojibake in names and cities', () => {
+    expect(parseStoreArray(JSON.stringify([
+      { name: 'Circle of Friends', city: 'Malm&ouml;', state_region: 'Sk&aring;ne', country: 'SE' },
+      { name: 'DRINKWATERâ€™S ', city: 'Cambridge', country: 'GB', lat: 52.2 },
+    ]))).toEqual([
+      { name: 'Circle of Friends', city: 'Malmö', state_region: 'Skåne', country: 'SE' },
+      { name: "DRINKWATER'S", city: 'Cambridge', country: 'GB', lat: 52.2 },
+    ]);
   });
 });

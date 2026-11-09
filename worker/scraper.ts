@@ -12,7 +12,7 @@ import { callAi } from "./ai";
 import { errorMessage, isStopError } from "./ai-models";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
-import { cityKey, distanceKm, storeMatchKey } from "../app/lib/match";
+import { cityKey, decodeEntities, distanceKm, repairMojibake, storeMatchKey } from "../app/lib/match";
 
 export interface Brand {
   id: number;
@@ -275,14 +275,16 @@ async function extractStores(brand: Brand, env: Env, pageText: string, index: nu
 The following is text content from the stockist page for the brand "${brand.name}".
 ${partNote}
 Extract ALL store/retailer locations mentioned. For each, return:
-- name (store name)
-- city
+- name (the store's own name, without its city or a legal suffix: "Dover Street Market", not "Dover Street Market London" or "Dover Street Market Ltd"; keep a branch name or number that tells two stores in one city apart)
+- city (in English and Latin script: "Prague" not "Praha", "Nara" not "奈良市", "Munich" not "München"; a city, never a country, region or "Online")
 - state_region (state/province/territory abbreviation for US, Canada and Australia; the English name of the state, prefecture or region for others, e.g. "Tokyo", "Bavaria")
 - country (2-letter ISO code, default "US")
 - website_url (if mentioned)
 
 Return ONLY a JSON array. No explanation, no markdown, no code fences. Example:
 [{"name":"Store Name","city":"Portland","state_region":"OR","country":"US","website_url":"https://example.com"}]
+
+A store listed under two or more cities ("Bern/Basel") is one entry per city.
 
 If no stores are found, return an empty array: []
 
@@ -359,13 +361,6 @@ function cityAndRegion(country: string, address: string, group?: string): { city
   return { city: city || undefined };
 }
 
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-    .replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-}
-
 // Claude sometimes wraps the array in code fences or a sentence despite instructions
 export function parseStoreArray(text: string): ScrapedStore[] {
   const unfenced = text.replace(/```(?:json)?/gi, "").trim();
@@ -374,10 +369,25 @@ export function parseStoreArray(text: string): ScrapedStore[] {
   try {
     if (start === -1 || end < start) throw new Error("no array");
     const parsed = JSON.parse(unfenced.slice(start, end + 1));
-    return Array.isArray(parsed) ? parsed.filter((s: any) => s && typeof s.name === "string" && s.name) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((s: any) => s && typeof s.name === "string" && s.name).map(cleanScrapedText)
+      : [];
   } catch {
     throw new Error(`Failed to parse Claude response as JSON: ${text.slice(0, 200)}`);
   }
+}
+
+// Pages hand the model HTML entities and mis-decoded UTF-8 ("Malm&ouml;", "DRINKWATERâ€™S"),
+// which it copies through. Fixed here so names and cities are stored readable.
+const TEXT_FIELDS = ["name", "address", "city", "state_region", "postal_code"] as const;
+
+function cleanScrapedText(store: ScrapedStore): ScrapedStore {
+  const out: ScrapedStore = { ...store };
+  for (const f of TEXT_FIELDS) {
+    const v = out[f];
+    if (typeof v === "string") out[f] = repairMojibake(decodeEntities(v)).trim();
+  }
+  return out;
 }
 
 // ─────────────────────────────────────────────────────────────

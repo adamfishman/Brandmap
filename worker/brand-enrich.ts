@@ -5,7 +5,7 @@
  *   - Brands discovered on store sites (review_status 'pending') wait until an admin picks
  *     one to research on /admin/review. Researched, it is published once filled in, or rejected (with the reason in review_note) when they aren't a brand at
  *     all or don't fit Brandmap: fast fashion, mass-market, or no evidence of quality.
- *     A discovered brand whose website matches an existing brand is merged into it.
+ *     A discovered brand whose name (match key) or website matches an existing brand is merged into it.
  *   - Curated brands only get blank fields filled; nothing they have is overwritten. These are
  *     the only brands the maintenance batch enriches on its own.
  */
@@ -14,6 +14,7 @@ import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
 import { brandKey } from "./store-brands";
 import { brandMatchKey } from "../app/lib/match";
+import { findBrandTwinByKey, mergeBrandInto } from "./merge";
 import { safeHttpUrl } from "../app/lib/url";
 import { parseTags } from "../app/lib/types";
 import { wikidataBrandFacts, wikidataPromptLines } from "./wikidata";
@@ -56,6 +57,16 @@ export async function enrichBrand(
   brand: BrandToEnrich,
   env: AiEnv,
 ): Promise<{ outcome: EnrichOutcome; detail: string }> {
+  // A discovered brand spelled like one we have ("Fullcount" / "Full Count") is that brand:
+  // merged before any AI spend. Older rows get their key from the match_keys backfill.
+  if (brand.review_status === "pending") {
+    const twin = await findBrandTwinByKey(env, brand.name, brand.id);
+    if (twin) {
+      await mergeBrandInto(env, brand.id, twin.id);
+      return { outcome: "merged", detail: `merged into ${twin.name} (same name)` };
+    }
+  }
+
   const [stores, vocabulary, wikidata] = await Promise.all([
     seenAtStores(env, brand.id), tagVocabulary(env), wikidataBrandFacts(brand.name),
   ]);
@@ -145,29 +156,7 @@ export async function applyEnrichment(
   if (discovered && website) {
     const twin = await findBrandByWebsite(env, website, brand.id);
     if (twin) {
-      await env.DB.prepare(`
-        INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship, mainline)
-        SELECT ?, store_id, confirmed, source, relationship, mainline FROM brand_stores WHERE brand_id = ?
-      `).bind(twin.id, brand.id).run();
-      // Where both had the store, the twin carries the main line if either did
-      await env.DB.prepare(`
-        UPDATE brand_stores SET mainline = 1
-        WHERE brand_id = ? AND mainline = 0
-          AND store_id IN (SELECT store_id FROM brand_stores WHERE brand_id = ? AND mainline = 1)
-      `).bind(twin.id, brand.id).run();
-      // Move collabs onto the twin's links before the delete below cascades them away,
-      // and repoint collabs naming this brand as partner (the brand delete would null them)
-      await env.DB.prepare(`
-        UPDATE OR IGNORE brand_store_collabs SET brand_store_id = (
-          SELECT t.id FROM brand_stores t JOIN brand_stores d ON d.store_id = t.store_id
-          WHERE d.id = brand_store_collabs.brand_store_id AND t.brand_id = ?
-        )
-        WHERE brand_store_id IN (SELECT id FROM brand_stores WHERE brand_id = ?)
-      `).bind(twin.id, brand.id).run();
-      await env.DB.prepare(`UPDATE brand_store_collabs SET partner_brand_id = ? WHERE partner_brand_id = ?`)
-        .bind(twin.id, brand.id).run();
-      await env.DB.prepare(`DELETE FROM brand_stores WHERE brand_id = ?`).bind(brand.id).run();
-      await env.DB.prepare(`DELETE FROM brands WHERE id = ?`).bind(brand.id).run();
+      await mergeBrandInto(env, brand.id, twin.id);
       return { outcome: "merged", detail: `merged into ${twin.name}` };
     }
   }

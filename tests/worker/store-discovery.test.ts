@@ -815,3 +815,35 @@ describe('brand lookup', () => {
     expect(drakes?.match_key).toBe('drakes');
   });
 });
+
+// ─── enrichment twin by match key ─────────────────────────────
+
+describe('enrichment: discovered brand spelled like one we have', () => {
+  it('merges into the curated brand before any AI or web call', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (1, 'Shop', 'shop'), (2, 'Other', 'other')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, match_key) VALUES (18, 'Full Count', 'full-count', '[]', 'fullcount')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, match_key)
+      VALUES (457, 'Fullcount', 'fullcount', '[]', 0, 'pending', 'fullcount')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, mainline) VALUES (18, 1, 0), (457, 1, 1), (457, 2, 1)`).run();
+    const fetchMock = stubFetch([]);
+
+    const brand = await db.prepare(`SELECT * FROM brands WHERE id = 457`).first<any>();
+    expect(await enrichBrand(brand, env)).toEqual({ outcome: 'merged', detail: 'merged into Full Count (same name)' });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(await db.prepare(`SELECT id FROM brands WHERE id = 457`).first()).toBeNull();
+    const links = await db.prepare(`SELECT store_id, mainline FROM brand_stores WHERE brand_id = 18 ORDER BY store_id`).all();
+    expect(links.results).toEqual([{ store_id: 1, mainline: 1 }, { store_id: 2, mainline: 1 }]);
+  });
+
+  it('leaves curated brands and rejected twins alone', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, match_key)
+      VALUES (1, 'Fullcount', 'fullcount', '[]', 0, 'rejected', 'fullcount'), (2, 'Full Count', 'full-count', '[]', 0, 'pending', 'fullcount')`).run();
+    const { findBrandTwinByKey, mergeBrandInto } = await import('../../worker/merge');
+    expect(await findBrandTwinByKey(env, 'Full Count', 2)).toBeNull();
+    expect(await findBrandTwinByKey(env, '!!!', 2)).toBeNull();
+    await expect(mergeBrandInto(env, 2, 2)).rejects.toThrow();
+  });
+});

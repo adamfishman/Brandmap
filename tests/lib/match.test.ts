@@ -7,10 +7,12 @@ import {
 
 describe('decodeEntities / repairMojibake', () => {
   it('decodes named, numeric and accented entities', () => {
-    expect(decodeEntities('Malm&ouml;')).toBe('Malmo');
-    expect(decodeEntities('Bor&aring;s &amp; Co')).toBe('Boras & Co');
+    expect(decodeEntities('Malm&ouml;')).toBe('Malmö');
+    expect(decodeEntities('Bor&aring;s &amp; Co')).toBe('Borås & Co');
+    expect(decodeEntities('V&Auml;RMLAND, &Oslash;sterbro')).toBe('VÄRMLAND, Østerbro');
     expect(decodeEntities('Caf&#233; &#x2019;')).toBe('Café ’');
-    expect(decodeEntities('Stra&szlig;e &bogus;')).toBe('Strasse &bogus;');
+    expect(decodeEntities('Stra&szlig;e &bogus;')).toBe('Straße &bogus;');
+    expect(decodeEntities('&amp;ouml;')).toBe('&ouml;');
   });
 
   it('repairs UTF-8 read as Latin-1', () => {
