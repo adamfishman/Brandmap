@@ -2,11 +2,12 @@ import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-r
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import { getEnv } from "~/load-context";
-import { applyAutoPlan, dismissPair, loadDuplicatePlan, mergeStatements, type Pair, type Side } from "../../worker/duplicates";
+import { AUTO_MERGES_PER_RUN, applyAutoPlan, dismissPair, loadDuplicatePlan, mergeStatements, type Pair, type Side } from "../../worker/duplicates";
 
 export const meta: MetaFunction = () => [{ title: "Duplicates — Admin" }];
 
-// Pairs shown per list; the counts above them are complete
+// Pairs shown per list; the counts above them are complete. The auto list shows everything
+// the next run would merge, so no pair is merged unseen.
 const SHOWN = 100;
 
 export async function loader({ context, request }: LoaderFunctionArgs) {
@@ -31,7 +32,7 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       auto: plan.auto.length, review: plan.review.length, rejects: plan.rejects.length, textFixes: plan.textFixes.length,
       autoTiers: tiers(plan.auto), reviewTiers: tiers(plan.review),
     },
-    auto: plan.auto.slice(0, SHOWN),
+    auto: plan.auto.slice(0, AUTO_MERGES_PER_RUN),
     review: plan.review.slice(0, SHOWN),
     rejects: plan.rejects.slice(0, SHOWN),
     textFixes: plan.textFixes.slice(0, 20),
@@ -92,7 +93,11 @@ function SideCell({ kind, side }: { kind: string; side: Side }) {
   );
 }
 
-function PairRow({ pair, actions }: { pair: Pair; actions: boolean }) {
+// "all": merge either way or dismiss (review queue); "dismiss": only "Not duplicates", so a
+// wrong automatic pair can be kept out of the next run
+type Actions = "all" | "dismiss" | "none";
+
+function PairRow({ pair, actions }: { pair: Pair; actions: Actions }) {
   const hidden = (
     <>
       <input type="hidden" name="kind" value={pair.kind} />
@@ -106,21 +111,27 @@ function PairRow({ pair, actions }: { pair: Pair; actions: boolean }) {
       <td><SideCell kind={pair.kind} side={pair.survivor} /></td>
       <td><SideCell kind={pair.kind} side={pair.loser} /></td>
       <td style={{ fontSize: "0.75rem", maxWidth: 240 }}>{pair.reason}</td>
-      {actions && (
+      {actions !== "none" && (
         <td style={{ whiteSpace: "nowrap" }}>
-          <Form method="post" style={{ display: "inline-flex", gap: "0.4rem" }}>
-            {hidden}
-            <input type="hidden" name="survivor_id" value={pair.survivor.id} />
-            <input type="hidden" name="loser_id" value={pair.loser.id} />
-            <button type="submit" name="_action" value="merge" className="btn" style={{ padding: "0.25rem 0.6rem" }}
-              title="Keep the left one">Merge →left</button>
-          </Form>{" "}
+          {actions === "all" && (
+            <>
+              <Form method="post" style={{ display: "inline-flex", gap: "0.4rem" }}>
+                {hidden}
+                <input type="hidden" name="survivor_id" value={pair.survivor.id} />
+                <input type="hidden" name="loser_id" value={pair.loser.id} />
+                <button type="submit" name="_action" value="merge" className="btn" style={{ padding: "0.25rem 0.6rem" }}
+                  title="Keep the left one">Merge →left</button>
+              </Form>{" "}
+            </>
+          )}
           <Form method="post" style={{ display: "inline-flex", gap: "0.4rem" }}>
             {hidden}
             <input type="hidden" name="survivor_id" value={pair.loser.id} />
             <input type="hidden" name="loser_id" value={pair.survivor.id} />
-            <button type="submit" name="_action" value="merge" className="btn btn--outline" style={{ padding: "0.25rem 0.6rem" }}
-              title="Keep the right one">Merge →right</button>
+            {actions === "all" && (
+              <button type="submit" name="_action" value="merge" className="btn btn--outline" style={{ padding: "0.25rem 0.6rem" }}
+                title="Keep the right one">Merge →right</button>
+            )}
             <button type="submit" name="_action" value="dismiss" className="btn btn--outline" style={{ padding: "0.25rem 0.6rem" }}>
               Not duplicates
             </button>
@@ -131,12 +142,12 @@ function PairRow({ pair, actions }: { pair: Pair; actions: boolean }) {
   );
 }
 
-function PairTable({ pairs, actions }: { pairs: Pair[]; actions: boolean }) {
+function PairTable({ pairs, actions }: { pairs: Pair[]; actions: Actions }) {
   return (
     <div className="admin-table-wrap" style={{ marginBottom: "3rem", maxHeight: 560, overflowY: "auto" }}>
       <table className="admin-table">
         <thead>
-          <tr><th>Tier</th><th>Keep</th><th>Merge away</th><th>Why</th>{actions && <th></th>}</tr>
+          <tr><th>Tier</th><th>Keep</th><th>Merge away</th><th>Why</th>{actions !== "none" && <th></th>}</tr>
         </thead>
         <tbody>
           {pairs.map((p) => <PairRow key={`${p.kind}-${p.survivor.id}-${p.loser.id}`} pair={p} actions={actions} />)}
@@ -168,7 +179,7 @@ export default function AdminDuplicatesPage() {
         store of that name is in the country (S3), brands spelled the same apart from spacing and punctuation (B1),
         garbled brand names with no twin (B2), and names or cities with HTML entities or broken characters.
         Merged rows are kept, inactive, and their pages redirect to the row they were merged into.
-        Each run merges up to 150 pairs.
+        Each run merges up to {AUTO_MERGES_PER_RUN} pairs, the ones listed below. "Not duplicates" keeps a wrong pair out of every run.
         {counts.autoTiers.length > 0 && <> By tier: {tierList(counts.autoTiers)}.</>}
       </p>
       <Form method="post" style={{ marginBottom: "1rem" }}>
@@ -176,7 +187,7 @@ export default function AdminDuplicatesPage() {
           {running ? "Running…" : "Run auto-merge"}
         </button>
       </Form>
-      {auto.length > 0 && <PairTable pairs={auto} actions={false} />}
+      {auto.length > 0 && <PairTable pairs={auto} actions="dismiss" />}
       {rejects.length > 0 && (
         <p style={muted}>Garbled brands to reject: {rejects.map((r) => r.name).join(", ")}</p>
       )}
@@ -197,7 +208,7 @@ export default function AdminDuplicatesPage() {
         {counts.reviewTiers.length > 0 && <> By tier: {tierList(counts.reviewTiers)}.</>}
         {counts.review > review.length && <> Showing the first {review.length}.</>}
       </p>
-      {review.length === 0 ? <p style={{ ...muted, marginBottom: "3rem" }}>Nothing to review.</p> : <PairTable pairs={review} actions />}
+      {review.length === 0 ? <p style={{ ...muted, marginBottom: "3rem" }}>Nothing to review.</p> : <PairTable pairs={review} actions="all" />}
 
       <h2 style={{ marginBottom: "0.5rem" }}>Recent merges</h2>
       {recent.length === 0 ? (

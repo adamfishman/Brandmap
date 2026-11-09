@@ -5,13 +5,15 @@
  *   Auto (merged by "Run auto-merge" on /admin/duplicates):
  *     S1  stores with the same name key, country and city key
  *     S3  a store with no usable city, when only one city's store of that name is in the country
+ *         and coordinates, where both have them, are within 25 km
  *     B1  brands with the same match key, without different websites
  *     B2  a garbled discovered brand ("g.gold") with no twin: rejected
  *     text  names, cities and addresses with HTML entities or mojibake, fixed in place
  *   Review (an admin merges or dismisses each pair):
  *     R-region  an S1 or S3 pair whose region codes differ (Portland OR / Portland ME)
  *     R-city    same name key, different city keys, exact coordinates within 1 km
- *     R-nocity  a store with no usable city where several branches of that name could be it
+ *     R-nocity  a store with no usable city where several branches of that name could be it,
+ *               or an S3 pair whose coordinates are more than 25 km apart
  *     R-site    same website and city, one name key containing the other
  *     R-brand   brands with the same match key but different websites
  *     R-scrape  pairs a scrape couldn't settle (store_match_candidates)
@@ -62,7 +64,16 @@ export interface DuplicatePlan {
 }
 
 const SAME_PLACE_KM = 1;
+// An S3 store with no city is only merged automatically when it has no coordinates or they
+// put it within this distance of the store it would merge into (one metro area)
+const NO_CITY_MAX_KM = 25;
 const EXACT = new Set(["exact", "manual"]);
+
+// Distance between two stores, or null when either has no coordinates
+function apartKm(a: StoreRow, b: StoreRow): number | null {
+  if (a.lat === null || a.lng === null || b.lat === null || b.lng === null) return null;
+  return distanceKm({ lat: a.lat, lng: a.lng }, { lat: b.lat, lng: b.lng });
+}
 
 // Two region codes that disagree ("OR" / "ME", "13" / "14"). Regions are compared only when
 // both are clean ISO subdivision codes; older rows hold names ("Munich", "東京都") that can't be.
@@ -195,6 +206,13 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
             add(review, "R-region", `no city, regions differ (${head.state_region}, ${s.state_region})`, head, s);
             continue;
           }
+          // The name alone can't tell a generic "General Store" in Maine from one in Oregon:
+          // coordinates that put them in different places send the pair to review
+          const km = apartKm(head, s);
+          if (km !== null && km > NO_CITY_MAX_KM) {
+            add(review, "R-nocity", `no city, and ${Math.round(km)} km from the store of this name`, head, s);
+            continue;
+          }
           if (add(auto, "S3", heads.size ? "no city; the only store of this name in the country" : "same name, no city on either", head, s)) {
             losers.add(s.id);
           }
@@ -319,7 +337,11 @@ export interface ApplyResult { textFixes: number; rejected: number; merged: numb
 
 // Applies the plan's automatic part: text fixes, garbled rejects, then up to `maxMerges`
 // merges (each request has a limited number of D1 calls; run again for the rest).
-export async function applyAutoPlan(env: Pick<Env, "DB">, plan: DuplicatePlan, maxMerges = 150): Promise<ApplyResult> {
+// Merges per "Run auto-merge" click; the page lists this many auto pairs so each one can be
+// seen, and dismissed, before it runs
+export const AUTO_MERGES_PER_RUN = 150;
+
+export async function applyAutoPlan(env: Pick<Env, "DB">, plan: DuplicatePlan, maxMerges = AUTO_MERGES_PER_RUN): Promise<ApplyResult> {
   const db = env.DB;
   const textStatements = plan.textFixes.map((f) => {
     const cols = Object.keys(f.set);

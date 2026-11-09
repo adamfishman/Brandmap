@@ -71,6 +71,17 @@ describe('planStores', () => {
     expect(review.map((p) => p.tier).sort()).toEqual(['R-region', 'R-region']);
   });
 
+  it('reviews a city-less row whose coordinates put it far from the only branch', () => {
+    const portland = store({ name: 'General Store', city: 'Portland', match_key: 'generalstore', city_key: 'portland', lat: 45.52, lng: -122.68, geocode_status: 'exact' });
+    const maine = store({ name: 'General Store', match_key: 'generalstore', lat: 43.66, lng: -70.26, geocode_status: 'exact' });
+    const near = store({ name: 'GENERAL STORE', match_key: 'generalstore', lat: 45.55, lng: -122.6 });
+    const unplaced = store({ name: 'General Store.', match_key: 'generalstore' });
+    const { auto, review } = planStores([portland, maine, near, unplaced], new Set());
+    expect(auto.map((p) => [p.tier, p.loser.id])).toEqual([['S3', near.id], ['S3', unplaced.id]]);
+    expect(review).toEqual([expect.objectContaining({ tier: 'R-nocity', survivor: expect.objectContaining({ id: portland.id }), loser: expect.objectContaining({ id: maine.id }) })]);
+    expect(review[0].reason).toMatch(/\d+ km from the store of this name/);
+  });
+
   it('sends a city-less row to review when several branches could be it', () => {
     const a = store({ name: 'Stag', city: 'Austin', match_key: 'stag', city_key: 'austin', links: 5 });
     const b = store({ name: 'Stag', city: 'Nashville', match_key: 'stag', city_key: 'nashville' });
@@ -257,6 +268,28 @@ describe('mergeBrandInto', () => {
       .toEqual({ active: 0, review_status: 'merged', merged_into_id: 1 });
     await expect(mergeBrandInto(env, 1, 1)).rejects.toThrow();
   });
+
+  it('keeps a curated loser published when it is merged into a discovered brand', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, include_in_global, review_status, scrape_strategy) VALUES
+      (1, 'Fullcount', 'fullcount', '[]', 0, 0, 'pending', 'manual'),
+      (2, 'Full Count', 'full-count', '[]', 1, 1, NULL, 'html_static')`).run();
+    await mergeBrandInto(env, 2, 1);
+    expect(await db.prepare(`SELECT active, include_in_global, review_status, scrape_strategy FROM brands WHERE id = 1`).first())
+      .toEqual({ active: 1, include_in_global: 1, review_status: null, scrape_strategy: 'html_static' });
+    // The old URL now redirects instead of 404ing
+    const { getMergedSlug } = await import('~/lib/db.server');
+    expect(await getMergedSlug(makeContext(db) as any, 'brands', 'full-count')).toBe('fullcount');
+  });
+
+  it('leaves a discovered survivor unpublished when the loser was discovered too', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, include_in_global, review_status) VALUES
+      (1, 'Fullcount', 'fullcount', '[]', 0, 0, 'pending'), (2, 'Full-Count', 'full-count', '[]', 0, 0, 'pending')`).run();
+    await mergeBrandInto(env, 2, 1, { tier: 'B1', method: 'auto' });
+    expect(await db.prepare(`SELECT active, include_in_global, review_status FROM brands WHERE id = 1`).first())
+      .toEqual({ active: 0, include_in_global: 0, review_status: 'pending' });
+  });
 });
 
 // ─── end to end ───────────────────────────────────────────────
@@ -406,5 +439,17 @@ describe('admin duplicates page', () => {
     expect(await act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '2' })).toMatchObject({ ok: false });
     await expect(act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '1' })).rejects.toBeInstanceOf(Response);
     await expect(act({ _action: 'nope' })).rejects.toBeInstanceOf(Response);
+  });
+
+  it('lists every pair a run would merge, and keeps a dismissed one out of the run', async () => {
+    const { db, load, act } = await setup();
+    let data = await load();
+    expect(data.auto).toEqual([expect.objectContaining({ tier: 'S1', loser: expect.objectContaining({ id: 5 }) })]);
+
+    expect(await act({ _action: 'dismiss', kind: 'store', survivor_id: '5', loser_id: '4' })).toMatchObject({ ok: true });
+    data = await load();
+    expect(data.counts.auto).toBe(0);
+    expect(await act({ _action: 'run_auto' })).toMatchObject({ ok: true, message: expect.stringContaining('merged 0 pairs') });
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM stores WHERE merged_into_id IS NOT NULL`).first()).toEqual({ n: 0 });
   });
 });

@@ -68,6 +68,12 @@ export function brandMergeStatements(db: DB, loserId: number, survivorId: number
         store_locator_url = COALESCE(NULLIF(brands.store_locator_url, ''), NULLIF(l.store_locator_url, '')),
         sustainability_notes = COALESCE(NULLIF(brands.sustainability_notes, ''), NULLIF(l.sustainability_notes, '')),
         tags = CASE WHEN brands.tags = '[]' OR brands.tags IS NULL THEN COALESCE(l.tags, '[]') ELSE brands.tags END,
+        -- Merging a curated brand into a discovered one must not unpublish it: the survivor
+        -- becomes curated, public and scraped if the loser was
+        review_status = CASE WHEN l.review_status IS NULL THEN NULL ELSE brands.review_status END,
+        active = MAX(brands.active, l.active),
+        include_in_global = MAX(brands.include_in_global, l.include_in_global),
+        scrape_strategy = CASE WHEN brands.scrape_strategy = 'manual' THEN l.scrape_strategy ELSE brands.scrape_strategy END,
         updated_at = datetime('now')
       FROM (SELECT * FROM brands WHERE id = ?) AS l
       WHERE brands.id = ?
