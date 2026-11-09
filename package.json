@@ -15,11 +15,11 @@
     "db:migrate:remote": "wrangler d1 migrations apply brandmap --remote"
   },
   "dependencies": {
-    "d3-array": "^3.2.4",
-    "d3-scale": "^4.0.2",
-    "d3-shape": "^3.2.0",
-    "d3-time": "^3.1.0",
-    "d3-time-format": "^4.1.0",
+    "d3-array": "^3.2.5",
+    "d3-scale": "^4.0.3",
+    "d3-shape": "^3.2.1",
+    "d3-time": "^3.1.1",
+    "d3-time-format": "^4.1.1",
     "isbot": "^5.2.2",
     "iso-3166": "^4.4.0",
     "leaflet": "^1.9.4",
@@ -29,8 +29,8 @@
     "react-router": "^8.5.1"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.66.0",
-    "@cloudflare/workers-types": "^5.20261101.1",
+    "@cloudflare/vite-plugin": "^1.67.0",
+    "@cloudflare/workers-types": "^5.20261106.1",
     "@react-router/dev": "^8.5.1",
     "@react-router/fs-routes": "^8.5.1",
     "@types/better-sqlite3": "^9.6.0",
@@ -43,12 +43,12 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
-    "@vitest/coverage-v8": "^5.0.5",
+    "@vitest/coverage-v8": "^5.1.0",
     "better-sqlite3": "^13.0.3",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5",
-    "wrangler": "^4.151.1"
+    "vite": "^8.3.6",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.156.1"
   },
   "overrides": {
     "undici": "7.30.1"
