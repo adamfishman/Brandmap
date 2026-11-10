@@ -601,7 +601,11 @@ describe('enrichment', () => {
       is_brand: true, fits: true, website_url: 'https://www.matias.com/', name: 'Matias',
     });
     expect(r).toEqual({ outcome: 'merged', detail: 'merged into Matias' });
-    expect(await row(db, 2)).toBeNull();
+    // Kept, inactive and pointing at Matias, so its URL can redirect; the merge is logged
+    expect(await row(db, 2)).toMatchObject({ active: 0, review_status: 'merged', merged_into_id: 1 });
+    const merge = await db.prepare(`SELECT kind, loser_id, survivor_id, tier, method, snapshot FROM merges`).first<any>();
+    expect(merge).toMatchObject({ kind: 'brand', loser_id: 2, survivor_id: 1, tier: 'website', method: 'enrich' });
+    expect(JSON.parse(merge.snapshot)).toMatchObject({ brand: { name: 'MATiAS 2', review_status: 'pending' }, links: [{ store_id: 1 }] });
     const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
     expect(links.results).toEqual([{ brand_id: 1 }]);
   });
@@ -832,7 +836,8 @@ describe('enrichment: discovered brand spelled like one we have', () => {
     expect(await enrichBrand(brand, env)).toEqual({ outcome: 'merged', detail: 'merged into Full Count (same name)' });
     expect(fetchMock).not.toHaveBeenCalled();
 
-    expect(await db.prepare(`SELECT id FROM brands WHERE id = 457`).first()).toBeNull();
+    expect(await db.prepare(`SELECT merged_into_id, review_status FROM brands WHERE id = 457`).first())
+      .toEqual({ merged_into_id: 18, review_status: 'merged' });
     const links = await db.prepare(`SELECT store_id, mainline FROM brand_stores WHERE brand_id = 18 ORDER BY store_id`).all();
     expect(links.results).toEqual([{ store_id: 1, mainline: 1 }, { store_id: 2, mainline: 1 }]);
   });

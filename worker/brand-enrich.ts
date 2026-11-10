@@ -62,7 +62,7 @@ export async function enrichBrand(
   if (brand.review_status === "pending") {
     const twin = await findBrandTwinByKey(env, brand.name, brand.id);
     if (twin) {
-      await mergeBrandInto(env, brand.id, twin.id);
+      await mergeBrandInto(env, brand.id, twin.id, { tier: "B1", reason: "same name key", method: "enrich" });
       return { outcome: "merged", detail: `merged into ${twin.name} (same name)` };
     }
   }
@@ -156,7 +156,7 @@ export async function applyEnrichment(
   if (discovered && website) {
     const twin = await findBrandByWebsite(env, website, brand.id);
     if (twin) {
-      await mergeBrandInto(env, brand.id, twin.id);
+      await mergeBrandInto(env, brand.id, twin.id, { tier: "website", reason: "same website", method: "enrich" });
       return { outcome: "merged", detail: `merged into ${twin.name}` };
     }
   }

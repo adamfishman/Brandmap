@@ -299,9 +299,9 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
           GROUP BY match_key, country, city_key HAVING COUNT(*) > 1)) AS store_groups,
         (SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM stores WHERE active = 1 AND match_key != '' AND city_key IS NOT NULL
           GROUP BY match_key, country, city_key HAVING n > 1)) AS store_extra,
-        (SELECT COUNT(*) FROM (SELECT 1 FROM brands WHERE match_key != '' AND COALESCE(review_status, '') != 'rejected'
+        (SELECT COUNT(*) FROM (SELECT 1 FROM brands WHERE match_key != '' AND merged_into_id IS NULL AND COALESCE(review_status, '') != 'rejected'
           GROUP BY match_key HAVING COUNT(*) > 1)) AS brand_groups,
-        (SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM brands WHERE match_key != '' AND COALESCE(review_status, '') != 'rejected'
+        (SELECT COALESCE(SUM(n - 1), 0) FROM (SELECT COUNT(*) AS n FROM brands WHERE match_key != '' AND merged_into_id IS NULL AND COALESCE(review_status, '') != 'rejected'
           GROUP BY match_key HAVING n > 1)) AS brand_extra,
         (SELECT COUNT(DISTINCT c.store_id) FROM store_match_candidates c
           JOIN stores a ON a.id = c.store_id AND a.active = 1 JOIN stores b ON b.id = c.candidate_id AND b.active = 1) AS ambiguous,
