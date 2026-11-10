@@ -44,12 +44,16 @@ export function brandMergeStatements(db: DB, loserId: number, survivorId: number
       INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source, relationship, mainline)
       SELECT ?, store_id, confirmed, source, relationship, mainline FROM brand_stores WHERE brand_id = ?
     `).bind(survivorId, loserId),
-    // Where both had the store, the survivor carries the main line if either did
+    // Where both had the store: confirmed, main line and "own shop" carry over if either had
+    // them, as in a store merge
     db.prepare(`
-      UPDATE brand_stores SET mainline = 1
-      WHERE brand_id = ? AND mainline = 0
-        AND store_id IN (SELECT store_id FROM brand_stores WHERE brand_id = ? AND mainline = 1)
-    `).bind(survivorId, loserId),
+      UPDATE brand_stores SET
+        confirmed = MAX(brand_stores.confirmed, d.confirmed),
+        mainline = MAX(brand_stores.mainline, d.mainline),
+        relationship = CASE WHEN d.relationship = 'own' THEN 'own' ELSE brand_stores.relationship END
+      FROM (SELECT store_id, confirmed, mainline, relationship FROM brand_stores WHERE brand_id = ?) AS d
+      WHERE brand_stores.brand_id = ? AND brand_stores.store_id = d.store_id
+    `).bind(loserId, survivorId),
     // Collabs move onto the survivor's links before the loser's links are deleted
     db.prepare(`
       UPDATE OR IGNORE brand_store_collabs SET brand_store_id = (

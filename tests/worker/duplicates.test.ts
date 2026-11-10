@@ -269,6 +269,17 @@ describe('mergeBrandInto', () => {
     await expect(mergeBrandInto(env, 1, 1)).rejects.toThrow();
   });
 
+  it('carries confirmed, main line and own shop where both brands had the store', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Full Count', 'full-count', '[]'), (2, 'Fullcount', 'fullcount', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (10, 'Stag', 'stag', 'Austin', 'US')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, mainline, relationship) VALUES
+      (1, 10, 0, 0, 'stockist'), (2, 10, 1, 1, 'own')`).run();
+    await mergeBrandInto(env, 2, 1);
+    expect(await db.prepare(`SELECT brand_id, confirmed, mainline, relationship FROM brand_stores WHERE store_id = 10`).all().then((r) => r.results))
+      .toEqual([{ brand_id: 1, confirmed: 1, mainline: 1, relationship: 'own' }]);
+  });
+
   it('keeps a curated loser published when it is merged into a discovered brand', async () => {
     const { db, env } = freshEnv();
     await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, include_in_global, review_status, scrape_strategy) VALUES
