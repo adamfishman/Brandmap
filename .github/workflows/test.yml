@@ -24,6 +24,8 @@ jobs:
           cache: 'npm'
       - run: npm ci
       - run: npm run typecheck
+      # Catches what typecheck and tests can't, like a server-only module in the client bundle
+      - run: npm run build
       # Fails if coverage drops below the floors in vitest.config.ts
       - run: npm run test:coverage
       - name: Coverage report
