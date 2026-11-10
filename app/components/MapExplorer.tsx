@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import type { Brand, StoreWithBrands } from "~/lib/types";
+import type { MapBrand, MapStore } from "~/lib/types";
 
 const MapExplorerInner = lazy(() => import("./MapExplorerInner"));
 
 interface Props {
-  stores: StoreWithBrands[];
-  brands: Brand[];
+  stores: MapStore[];
+  brands: MapBrand[];
 }
 
 export default function MapExplorer({ stores, brands }: Props) {

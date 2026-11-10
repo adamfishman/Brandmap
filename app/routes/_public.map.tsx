@@ -1,6 +1,6 @@
 import { useLoaderData } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { getAllBrands, getAllStoresWithBrands } from "~/lib/db.server";
+import { getMapData } from "~/lib/db.server";
 import MapExplorer from "~/components/MapExplorer";
 
 export const meta: MetaFunction = () => [
@@ -8,11 +8,7 @@ export const meta: MetaFunction = () => [
 ];
 
 export async function loader({ context }: LoaderFunctionArgs) {
-  const [stores, brands] = await Promise.all([
-    getAllStoresWithBrands(context),
-    getAllBrands(context),
-  ]);
-  return { stores, brands };
+  return getMapData(context);
 }
 
 export default function MapPage() {
@@ -20,7 +16,7 @@ export default function MapPage() {
 
   return (
     <div className="map-page">
-      <MapExplorer stores={stores as any} brands={brands as any} />
+      <MapExplorer stores={stores} brands={brands} />
     </div>
   );
 }

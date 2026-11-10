@@ -115,6 +115,19 @@ export interface BrandListItem extends BrandWithStores {
   country_count: number;
 }
 
+// What the map page needs of a store: the pin, the popup, and its brands by id
+export interface MapStore extends Pick<Store,
+  "id" | "name" | "slug" | "address" | "city" | "state_region" | "country" | "geocode_status"
+> {
+  lat: number;
+  lng: number;
+  country_label: string;
+  region_label: string | null;
+  brandIds: number[]; // active brands, in name order
+}
+
+export type MapBrand = Pick<Brand, "id" | "name">;
+
 export function parseTags(tags: string): string[] {
   try {
     return JSON.parse(tags);

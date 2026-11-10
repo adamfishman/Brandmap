@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
@@ -14,6 +14,7 @@ import {
   deleteBrand,
   getAllStores,
   getStoreBySlug,
+  getMapData,
   getStoreById,
   getAllStoresAdmin,
   getStoreStatusCounts,
@@ -350,6 +351,49 @@ describe('getStoreBySlug', () => {
     const { db, ctx } = fresh();
     await insertStore(db, { slug: 'inactive-store', active: 0 });
     expect(await getStoreBySlug(ctx, 'inactive-store')).toBeNull();
+  });
+});
+
+describe('getMapData', () => {
+  it('returns mapped active stores with their active brand ids, and the brand list', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Zebra', slug: 'zebra' });
+    await insertBrand(db, { id: 2, name: 'Alpha', slug: 'alpha' });
+    await insertBrand(db, { id: 3, name: 'Hidden', slug: 'hidden', active: 0 });
+    await insertStore(db, { id: 1, name: 'Mapped', slug: 'mapped' });
+    await insertStore(db, { id: 2, slug: 'no-coords' });
+    await insertStore(db, { id: 3, slug: 'inactive', active: 0 });
+    await insertStore(db, { id: 4, name: 'No Brands', slug: 'no-brands' });
+    await db.prepare(`UPDATE stores SET lat = 45.5, lng = -122.6, geocode_status = 'approx' WHERE id IN (1, 3, 4)`).run();
+    for (const [b, s] of [[1, 1], [2, 1], [3, 1], [1, 2], [1, 3]]) await insertLink(db, b, s);
+
+    const { stores, brands } = await getMapData(ctx);
+    expect(brands).toEqual([{ id: 2, name: 'Alpha' }, { id: 1, name: 'Zebra' }]);
+    expect(stores.map(s => s.slug).sort()).toEqual(['mapped', 'no-brands']);
+    const mapped = stores.find(s => s.slug === 'mapped')!;
+    expect(mapped).toMatchObject({
+      name: 'Mapped', lat: 45.5, lng: -122.6, geocode_status: 'approx',
+      country_label: 'United States', region_label: 'OR',
+      brandIds: [2, 1], // name order, inactive brand left out
+    });
+    expect(stores.find(s => s.slug === 'no-brands')!.brandIds).toEqual([]);
+  });
+
+  it('sends only the columns the map uses, in one round trip', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1 });
+    await insertStore(db, { id: 1 });
+    await db.prepare(`UPDATE stores SET lat = 1, lng = 2 WHERE id = 1`).run();
+    await insertLink(db, 1, 1);
+    const batch = vi.spyOn(db, 'batch');
+
+    const { stores, brands } = await getMapData(ctx);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(Object.keys(stores[0]).sort()).toEqual([
+      'address', 'brandIds', 'city', 'country', 'country_label', 'geocode_status', 'id',
+      'lat', 'lng', 'name', 'region_label', 'slug', 'state_region',
+    ]);
+    expect(Object.keys(brands[0])).toEqual(['id', 'name']);
   });
 });
 
