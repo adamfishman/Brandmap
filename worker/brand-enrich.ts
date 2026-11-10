@@ -15,7 +15,7 @@ import { callAi, type AiEnv } from "./ai";
 import { brandKey } from "./store-brands";
 import { brandMatchKey } from "../app/lib/match";
 import { findBrandTwinByKey, mergeBrandInto } from "./merge";
-import { safeHttpUrl } from "../app/lib/url";
+import { hostOf, safeHttpUrl } from "../app/lib/url";
 import { parseTags } from "../app/lib/types";
 import { wikidataBrandFacts, wikidataPromptLines } from "./wikidata";
 
@@ -193,8 +193,7 @@ export async function applyEnrichment(
 function instagramUrl(url: string | null | undefined): string | null {
   const safe = safeHttpUrl(url?.trim());
   if (!safe) return null;
-  const host = new URL(safe).hostname.replace(/^www\./, "");
-  return host === "instagram.com" ? safe : null;
+  return hostOf(safe) === "instagram.com" ? safe : null;
 }
 
 export function cleanTags(tags: unknown): string[] {
@@ -208,14 +207,11 @@ export function cleanTags(tags: unknown): string[] {
   return [...out].slice(0, MAX_TAGS);
 }
 
-function hostOf(url: string): string {
-  return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-}
-
 async function findBrandByWebsite(
   env: Pick<Env, "DB">, website: string, excludeId: number,
 ): Promise<{ id: number; name: string } | null> {
   const host = hostOf(website);
+  if (!host) return null;
   const { results } = await env.DB.prepare(`
     SELECT id, name, website_url FROM brands
     WHERE id != ? AND website_url LIKE ? AND (review_status IS NULL OR review_status = 'pending')

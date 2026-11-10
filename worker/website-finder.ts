@@ -7,7 +7,7 @@
 
 import { callAi, type AiEnv } from "./ai";
 import { NOMINATIM_GAP_MS, osmStoreWebsite } from "./geocode";
-import { safeHttpUrl } from "../app/lib/url";
+import { hostOf, safeHttpUrl } from "../app/lib/url";
 
 export interface StoreForWebsiteSearch {
   id: number;
@@ -97,7 +97,7 @@ export function parseWebsiteAnswer(text: string): string | null {
 function checkedStoreUrl(raw: string): string | null {
   const url = safeHttpUrl(raw.trim());
   if (!url) return null;
-  const host = new URL(url).hostname.replace(/^www\./, "");
+  const host = hostOf(url)!;
   if (NOT_A_STORE_SITE.some(h => host === h || host.endsWith(`.${h}`))) return null;
   return url;
 }
