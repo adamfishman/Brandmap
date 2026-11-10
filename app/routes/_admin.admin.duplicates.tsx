@@ -33,6 +33,9 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
       autoTiers: tiers(plan.auto), reviewTiers: tiers(plan.review),
     },
     auto: plan.auto.slice(0, AUTO_MERGES_PER_RUN),
+    // Passed down rather than imported by the component: worker/duplicates reaches server-only
+    // modules (the scraper, geo.server), which the client bundle can't include
+    perRun: AUTO_MERGES_PER_RUN,
     review: plan.review.slice(0, SHOWN),
     rejects: plan.rejects.slice(0, SHOWN),
     textFixes: plan.textFixes.slice(0, 20),
@@ -158,7 +161,7 @@ function PairTable({ pairs, actions }: { pairs: Pair[]; actions: Actions }) {
 }
 
 export default function AdminDuplicatesPage() {
-  const { counts, auto, review, rejects, textFixes, recent } = useLoaderData<typeof loader>();
+  const { counts, auto, review, rejects, textFixes, recent, perRun } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const navigation = useNavigation();
   const running = navigation.formData?.get("_action") === "run_auto";
@@ -179,7 +182,7 @@ export default function AdminDuplicatesPage() {
         store of that name is in the country (S3), brands spelled the same apart from spacing and punctuation (B1),
         garbled brand names with no twin (B2), and names or cities with HTML entities or broken characters.
         Merged rows are kept, inactive, and their pages redirect to the row they were merged into.
-        Each run merges up to {AUTO_MERGES_PER_RUN} pairs, the ones listed below. "Not duplicates" keeps a wrong pair out of every run.
+        Each run merges up to {perRun} pairs, the ones listed below. "Not duplicates" keeps a wrong pair out of every run.
         {counts.autoTiers.length > 0 && <> By tier: {tierList(counts.autoTiers)}.</>}
       </p>
       <Form method="post" style={{ marginBottom: "1rem" }}>
