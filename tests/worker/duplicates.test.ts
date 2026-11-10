@@ -224,6 +224,10 @@ describe('mergeStoreInto', () => {
     expect(snap.store).toMatchObject({ name: 'Denimheads', city: 'Praha', website_url: 'https://denimheads.cz' });
     expect(snap.links).toHaveLength(2);
     expect(snap.collabs).toHaveLength(2);
+    // The survivor as it was, before it took the loser's website and coordinates
+    expect(snap.survivor).toMatchObject({ website_url: null, geocode_status: 'approx' });
+    expect(snap.survivor.lat).not.toBe(50.087);
+    expect(snap.survivor_links).toEqual([expect.objectContaining({ brand_id: 1 })]);
   });
 
   it('clears the survivor\'s keys when it takes the loser\'s city, so they are recomputed', async () => {
@@ -278,6 +282,22 @@ describe('mergeBrandInto', () => {
     await mergeBrandInto(env, 2, 1);
     expect(await db.prepare(`SELECT brand_id, confirmed, mainline, relationship FROM brand_stores WHERE store_id = 10`).all().then((r) => r.results))
       .toEqual([{ brand_id: 1, confirmed: 1, mainline: 1, relationship: 'own' }]);
+  });
+
+  it('keeps moved links\' dates and snapshots the survivor as it was', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status) VALUES
+      (1, 'Fullcount', 'fullcount', '[]', 0, 'pending'), (2, 'Full Count', 'full-count', '["denim"]', 1, NULL)`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (10, 'Stag', 'stag', 'Austin', 'US'), (11, 'Lost & Found', 'lf', 'Austin', 'US')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, created_at) VALUES
+      (1, 10, 0, '2026-01-01 00:00:00'), (2, 10, 1, '2025-01-01 00:00:00'), (2, 11, 1, '2025-06-01 00:00:00')`).run();
+    await mergeBrandInto(env, 2, 1);
+    expect(await db.prepare(`SELECT store_id, created_at FROM brand_stores WHERE brand_id = 1 ORDER BY store_id`).all().then((r) => r.results))
+      .toEqual([{ store_id: 10, created_at: '2026-01-01 00:00:00' }, { store_id: 11, created_at: '2025-06-01 00:00:00' }]);
+    const snap = JSON.parse((await db.prepare(`SELECT snapshot FROM merges`).first<{ snapshot: string }>())!.snapshot);
+    expect(snap.survivor).toMatchObject({ active: 0, review_status: 'pending', tags: '[]' });
+    expect(snap.survivor_links).toEqual([{ store_id: 10, confirmed: 0, mainline: 1, relationship: 'stockist' }]);
+    expect(snap.links).toEqual(expect.arrayContaining([expect.objectContaining({ store_id: 11, created_at: '2025-06-01 00:00:00' })]));
   });
 
   it('keeps a curated loser published when it is merged into a discovered brand', async () => {
@@ -450,6 +470,44 @@ describe('admin duplicates page', () => {
     expect(await act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '2' })).toMatchObject({ ok: false });
     await expect(act({ _action: 'merge', kind: 'store', survivor_id: '1', loser_id: '1' })).rejects.toBeInstanceOf(Response);
     await expect(act({ _action: 'nope' })).rejects.toBeInstanceOf(Response);
+  });
+
+  it('draws the page: auto pairs with only "Not duplicates", review pairs with both merges', async () => {
+    const { load } = await setup();
+    const data = await load();
+    const { renderToString } = await import('react-dom/server');
+    const { createElement } = await import('react');
+    const { StaticRouterProvider, createStaticHandler, createStaticRouter } = await import('react-router');
+    const { default: Page } = await import('~/routes/_admin.admin.duplicates');
+    const handler = createStaticHandler([{ path: '/admin/duplicates', Component: Page, loader: () => data }]);
+    const context = await handler.query(new Request('http://localhost/admin/duplicates')) as any;
+    const html = renderToString(createElement(StaticRouterProvider, { router: createStaticRouter(handler.dataRoutes, context), context, hydrate: false }))
+      .replace(/<!-- -->/g, '');
+    expect(html).toContain('Automatic (1 merges');
+    expect(html).toContain(`Each run merges up to ${data.perRun} pairs`);
+    expect(html).toContain('Needs a look (1)');
+    // One "Merge →left" and one "Merge →right" (the review pair), two "Not duplicates" (one per table)
+    expect(html.match(/Merge →left/g)).toHaveLength(1);
+    expect(html.match(/Merge →right/g)).toHaveLength(1);
+    expect(html.match(/Not duplicates<\/button>/g)).toHaveLength(2);
+    expect(html).toContain('None yet.');
+  });
+
+  it('skips reloading the plan after a merge or dismiss, but not after a refusal or a run', async () => {
+    const { act } = await setup();
+    const mod = await import('~/routes/_admin.admin.duplicates');
+    const dismissed = await act({ _action: 'dismiss', kind: 'store', survivor_id: '1', loser_id: '3' });
+    expect(dismissed.done).toEqual({ pair: 'store:1:3', gone: null });
+    const merged = await act({ _action: 'merge', kind: 'store', survivor_id: '4', loser_id: '5' });
+    expect(merged.done).toEqual({ pair: 'store:4:5', gone: 'store:5' });
+
+    const revalidate = (action: string, actionResult: unknown) => mod.shouldRevalidate({
+      formData: new URLSearchParams({ _action: action }) as any, actionResult, defaultShouldRevalidate: true,
+    } as any);
+    expect(revalidate('merge', merged)).toBe(false);
+    expect(revalidate('dismiss', dismissed)).toBe(false);
+    expect(revalidate('merge', { ok: false })).toBe(true);
+    expect(revalidate('run_auto', { ok: true })).toBe(true);
   });
 
   it('lists every pair a run would merge, and keeps a dismissed one out of the run', async () => {

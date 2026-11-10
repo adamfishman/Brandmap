@@ -1,7 +1,10 @@
+import { useEffect, useState } from "react";
 import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-router";
-import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction, ShouldRevalidateFunctionArgs } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import { getEnv } from "~/load-context";
+import { hostOf } from "~/lib/url";
+import { pairKey } from "~/lib/match";
 import { AUTO_MERGES_PER_RUN, applyAutoPlan, dismissPair, loadDuplicatePlan, mergeStatements, type Pair, type Side } from "../../worker/duplicates";
 
 export const meta: MetaFunction = () => [{ title: "Duplicates — Admin" }];
@@ -71,15 +74,24 @@ export async function action({ request, context }: ActionFunctionArgs) {
         kind, tier: String(form.get("tier") || "manual"), reason: String(form.get("reason") || "merged by an admin"),
         survivor: { id: survivor }, loser: { id: loser },
       }, "admin"));
-      return { ok: true, message: `Merged ${kind} ${loser} into ${survivor}.` };
+      return { ok: true, message: `Merged ${kind} ${loser} into ${survivor}.`, done: { pair: pairKey(kind, survivor, loser), gone: `${kind}:${loser}` } };
     }
     case "dismiss": {
       if (!Number.isInteger(survivor) || !Number.isInteger(loser)) throw new Response("Bad Request", { status: 400 });
       await dismissPair(env, kind, survivor, loser);
-      return { ok: true, message: "Marked as not duplicates; this pair won't be offered again." };
+      return { ok: true, message: "Marked as not duplicates; this pair won't be offered again.", done: { pair: pairKey(kind, survivor, loser), gone: null } };
     }
     default: throw new Response("Bad Request", { status: 400 });
   }
+}
+
+// A merge or dismiss changes one pair, and the page hides it (and any other pair with the
+// merged-away row) without re-running the whole plan; the action already checked both rows
+// were live. A refused merge, a run and a plain visit reload the plan.
+export function shouldRevalidate({ formData, actionResult, defaultShouldRevalidate }: ShouldRevalidateFunctionArgs): boolean {
+  const done = formData?.get("_action");
+  if ((done === "merge" || done === "dismiss") && actionResult?.ok) return false;
+  return defaultShouldRevalidate;
 }
 
 const muted = { color: "var(--text-muted)", fontSize: "0.85rem", marginBottom: "1rem" } as const;
@@ -90,7 +102,7 @@ function SideCell({ kind, side }: { kind: string; side: Side }) {
       <Link to={`/admin/${kind === "store" ? "stores" : "brands"}/${side.id}`} className="admin-link">{side.name}</Link>
       <div style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>
         #{side.id} · {side.where || "—"} · {side.links} link{side.links === 1 ? "" : "s"}
-        {side.website && <> · {(() => { try { return new URL(side.website).hostname; } catch { return side.website; } })()}</>}
+        {side.website && <> · {hostOf(side.website) ?? side.website}</>}
       </div>
     </div>
   );
@@ -161,8 +173,22 @@ function PairTable({ pairs, actions }: { pairs: Pair[]; actions: Actions }) {
 }
 
 export default function AdminDuplicatesPage() {
-  const { counts, auto, review, rejects, textFixes, recent, perRun } = useLoaderData<typeof loader>();
+  const { counts, auto: loadedAuto, review: loadedReview, rejects, textFixes, recent, perRun } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
+  // Pairs merged or dismissed since the plan was loaded, and rows merged away
+  const [handled, setHandled] = useState<{ pairs: string[]; gone: string[] }>({ pairs: [], gone: [] });
+  const done = actionData && "done" in actionData ? actionData.done : undefined;
+  useEffect(() => {
+    if (done) setHandled((h) => ({ pairs: [...h.pairs, done.pair], gone: done.gone ? [...h.gone, done.gone] : h.gone }));
+  }, [done]);
+  // A fresh plan already leaves them out
+  useEffect(() => setHandled({ pairs: [], gone: [] }), [loadedAuto, loadedReview]);
+  const visible = (pairs: Pair[]) => pairs.filter((p) => !handled.pairs.includes(pairKey(p.kind, p.survivor.id, p.loser.id))
+    && !handled.gone.includes(`${p.kind}:${p.survivor.id}`) && !handled.gone.includes(`${p.kind}:${p.loser.id}`));
+  const auto = visible(loadedAuto);
+  const review = visible(loadedReview);
+  const autoCount = counts.auto - (loadedAuto.length - auto.length);
+  const reviewCount = counts.review - (loadedReview.length - review.length);
   const navigation = useNavigation();
   const running = navigation.formData?.get("_action") === "run_auto";
   const tierList = (t: [string, number][]) => t.map(([k, n]) => `${k} ${n}`).join(" · ");
@@ -176,7 +202,7 @@ export default function AdminDuplicatesPage() {
         </p>
       )}
 
-      <h2 style={{ marginBottom: "0.5rem" }}>Automatic ({counts.auto} merges, {counts.rejects} rejects, {counts.textFixes} text fixes)</h2>
+      <h2 style={{ marginBottom: "0.5rem" }}>Automatic ({autoCount} merges, {counts.rejects} rejects, {counts.textFixes} text fixes)</h2>
       <p style={muted}>
         Safe enough to run without looking at each one: same name and city (S1), a store with no city when only one
         store of that name is in the country (S3), brands spelled the same apart from spacing and punctuation (B1),
@@ -186,7 +212,7 @@ export default function AdminDuplicatesPage() {
         {counts.autoTiers.length > 0 && <> By tier: {tierList(counts.autoTiers)}.</>}
       </p>
       <Form method="post" style={{ marginBottom: "1rem" }}>
-        <button type="submit" name="_action" value="run_auto" className="btn" disabled={running || (counts.auto + counts.rejects + counts.textFixes) === 0}>
+        <button type="submit" name="_action" value="run_auto" className="btn" disabled={running || (autoCount + counts.rejects + counts.textFixes) === 0}>
           {running ? "Running…" : "Run auto-merge"}
         </button>
       </Form>
@@ -201,7 +227,7 @@ export default function AdminDuplicatesPage() {
         </p>
       )}
 
-      <h2 style={{ marginBottom: "0.5rem" }}>Needs a look ({counts.review})</h2>
+      <h2 style={{ marginBottom: "0.5rem" }}>Needs a look ({reviewCount})</h2>
       <p style={muted}>
         Probably the same, but not certain: same name and city in different states or prefectures (R-region),
         same place under two city names (R-city), a store with no city where
@@ -209,7 +235,7 @@ export default function AdminDuplicatesPage() {
         brands with the same name but different websites (R-brand), and stores a scrape couldn't tell apart
         (R-scrape). "Not duplicates" hides a pair for good.
         {counts.reviewTiers.length > 0 && <> By tier: {tierList(counts.reviewTiers)}.</>}
-        {counts.review > review.length && <> Showing the first {review.length}.</>}
+        {reviewCount > review.length && <> Showing the first {review.length}.</>}
       </p>
       {review.length === 0 ? <p style={{ ...muted, marginBottom: "3rem" }}>Nothing to review.</p> : <PairTable pairs={review} actions="all" />}
 

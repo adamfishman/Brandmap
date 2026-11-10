@@ -24,8 +24,9 @@
  */
 
 import type { Env } from "./index";
-import { brandMatchKey, cityKey, decodeEntities, distanceKm, repairMojibake, storeMatchKey } from "../app/lib/match";
+import { brandMatchKey, cityKey, decodeEntities, distanceKm, pairKey, repairMojibake, storeMatchKey } from "../app/lib/match";
 import { looksGarbled, ungarble } from "./store-brands";
+import { hostOf } from "../app/lib/url";
 import { brandMergeStatements, storeMergeStatements } from "./merge";
 
 type DB = Pick<Env, "DB">["DB"];
@@ -83,19 +84,17 @@ export function regionsConflict(a: StoreRow, b: StoreRow): boolean {
   return REGION_CODE.test(ra) && REGION_CODE.test(rb) && ra !== rb;
 }
 
-export const pairKey = (kind: string, a: number, b: number) => `${kind}:${Math.min(a, b)}:${Math.max(a, b)}`;
+export { pairKey };
 
 function clean(s: string | null): string | null {
   return s === null ? null : repairMojibake(decodeEntities(s)).trim();
 }
 
-function host(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-  } catch {
-    return null;
-  }
+// Appends to a grouping map; pushing in place keeps grouping linear for a big chain
+function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
 }
 
 const storeSide = (s: StoreRow): Side => ({
@@ -171,7 +170,7 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
   for (const s of rows) {
     if (!s.match_key) continue;
     const g = `${s.match_key}|${(s.country ?? "").trim().toUpperCase()}`;
-    groups.set(g, [...(groups.get(g) ?? []), s]);
+    addTo(groups, g, s);
   }
 
   for (const group of groups.values()) {
@@ -179,7 +178,7 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
     const byCity = new Map<string, StoreRow[]>();
     const noCity: StoreRow[] = [];
     for (const s of group) {
-      if (s.city_key) byCity.set(s.city_key, [...(byCity.get(s.city_key) ?? []), s]);
+      if (s.city_key) addTo(byCity, s.city_key, s);
       else noCity.push(s);
     }
 
@@ -239,10 +238,10 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
   // Review only: a chain's branches share a site, and "Movement" may be any of its shops.
   const bySite = new Map<string, StoreRow[]>();
   for (const s of rows) {
-    const h = host(s.website_url);
+    const h = hostOf(s.website_url);
     if (!h || !s.city_key || !s.match_key) continue;
     const g = `${h}|${s.city_key}`;
-    bySite.set(g, [...(bySite.get(g) ?? []), s]);
+    addTo(bySite, g, s);
   }
   for (const group of bySite.values()) {
     for (let i = 0; i < group.length; i++) for (let j = i + 1; j < group.length; j++) {
@@ -272,7 +271,7 @@ export function planBrands(rows: BrandRow[], dismissed: Set<string>): {
   const auto: Pair[] = [];
   const review: Pair[] = [];
   const groups = new Map<string, BrandRow[]>();
-  for (const b of rows) if (b.match_key) groups.set(b.match_key, [...(groups.get(b.match_key) ?? []), b]);
+  for (const b of rows) if (b.match_key) addTo(groups, b.match_key, b);
 
   for (const group of groups.values()) {
     if (group.length < 2) continue;
@@ -280,7 +279,7 @@ export function planBrands(rows: BrandRow[], dismissed: Set<string>): {
     for (const b of group) {
       if (b === head || dismissed.has(pairKey("brand", head.id, b.id))) continue;
       const pair: Pair = { kind: "brand", tier: "B1", reason: "same name apart from spacing and punctuation", survivor: brandSide(head), loser: brandSide(b) };
-      const [h1, h2] = [host(head.website_url), host(b.website_url)];
+      const [h1, h2] = [hostOf(head.website_url), hostOf(b.website_url)];
       if (h1 && h2 && h1 !== h2) review.push({ ...pair, tier: "R-brand", reason: `same name, different websites (${h1}, ${h2})` });
       else auto.push(pair);
     }
