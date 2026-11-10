@@ -1,14 +1,13 @@
 import { useState, useMemo } from "react";
 import { MapContainer, TileLayer, Marker, CircleMarker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
-import type { Brand, StoreWithBrands } from "~/lib/types";
+import type { MapBrand, MapStore } from "~/lib/types";
 import { TILE_ATTRIBUTION, TILE_URL, approxPathOptions, rivetIcon } from "./mapStyle";
 
-function FitBounds({ stores }: { stores: StoreWithBrands[] }) {
+function FitBounds({ stores }: { stores: MapStore[] }) {
   const map = useMap();
-  const valid = stores.filter(s => s.lat != null && s.lng != null);
-  if (valid.length > 0) {
-    const bounds = L.latLngBounds(valid.map(s => [s.lat!, s.lng!]));
+  if (stores.length > 0) {
+    const bounds = L.latLngBounds(stores.map(s => [s.lat, s.lng]));
     map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
   }
   return null;
@@ -16,16 +15,16 @@ function FitBounds({ stores }: { stores: StoreWithBrands[] }) {
 
 // City-level pins all land on the same city centre; fan them out on a small spiral
 // (by store id, so positions are stable) so each one can be clicked.
-function displayPosition(store: StoreWithBrands): [number, number] {
-  if (store.geocode_status !== "approx") return [store.lat!, store.lng!];
+function displayPosition(store: MapStore): [number, number] {
+  if (store.geocode_status !== "approx") return [store.lat, store.lng];
   const angle = store.id * 2.39996; // golden angle
   const r = 0.004 * Math.sqrt((store.id % 25) + 1);
-  return [store.lat! + r * Math.sin(angle), store.lng! + r * Math.cos(angle)];
+  return [store.lat + r * Math.sin(angle), store.lng + r * Math.cos(angle)];
 }
 
 interface Props {
-  stores: StoreWithBrands[];
-  brands: Brand[];
+  stores: MapStore[];
+  brands: MapBrand[];
 }
 
 export default function MapExplorerInner({ stores, brands }: Props) {
@@ -46,9 +45,12 @@ export default function MapExplorerInner({ stores, brands }: Props) {
   const filteredStores = useMemo(() => {
     if (selectedBrands.size === 0) return stores;
     return stores.filter(s =>
-      s.brands.some(b => selectedBrands.has(b.id))
+      s.brandIds.some(id => selectedBrands.has(id))
     );
   }, [stores, selectedBrands]);
+
+  // Stores carry brand ids only; look names up here
+  const brandNames = useMemo(() => new Map(brands.map(b => [b.id, b.name])), [brands]);
 
   const filteredBrands = useMemo(() => {
     const q = search.toLowerCase();
@@ -143,10 +145,10 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                   {store.geocode_status === "approx" && (
                     <div className="map-popup__approx">Approximate location — pinned to the city</div>
                   )}
-                  {store.brands.length > 0 && (
+                  {store.brandIds.length > 0 && (
                     <div className="map-popup__brands">
-                      {store.brands.map(b => (
-                        <span key={b.id} className="map-popup__brand-tag">{b.name}</span>
+                      {store.brandIds.map(id => (
+                        <span key={id} className="map-popup__brand-tag">{brandNames.get(id)}</span>
                       ))}
                     </div>
                   )}
