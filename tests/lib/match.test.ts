@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  brandMatchKey, brandWordKey, cityKey, decodeEntities, distanceKm, repairMojibake, storeMatchKey,
+  brandMatchKey, brandWordKey, cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey,
 } from '~/lib/match';
 
 // Pairs below are real duplicates found in production (Nov 2026 analysis)
@@ -134,5 +134,20 @@ describe('distanceKm', () => {
   it('measures great-circle distance', () => {
     expect(distanceKm({ lat: 0, lng: 0 }, { lat: 0, lng: 0 })).toBe(0);
     expect(distanceKm({ lat: 50.0755, lng: 14.4378 }, { lat: 50.0875, lng: 14.4214 })).toBeCloseTo(1.73, 1);
+  });
+});
+
+describe('phoneKey', () => {
+  it('is the same with or without the country code and trunk zero', () => {
+    expect(phoneKey('011-376-0309')).toBe(phoneKey('+81 11-376-0309'));
+    expect(phoneKey('+33(0) 142783645')).toBe(phoneKey('01 42 78 36 45'));
+    expect(phoneKey('+44 20 7580 6444')).toBe(phoneKey('020 7580 6444'));
+  });
+
+  it('tells different numbers apart and ignores non-numbers', () => {
+    expect(phoneKey('011-376-0309')).not.toBe(phoneKey('011-376-0310'));
+    expect(phoneKey('n/a')).toBeNull();
+    expect(phoneKey(null)).toBeNull();
+    expect(phoneKey('12345')).toBeNull();
   });
 });

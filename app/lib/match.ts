@@ -189,6 +189,14 @@ export function storeMatchKey(name: string, city?: string | null): string | null
   return words.join("").slice(0, 120) || null;
 }
 
+// Comparison form of a phone number: its last nine digits, which are the same with or
+// without the country code and trunk zero ("011-376-0309" = "+81 11-376-0309",
+// "+33(0) 142783645" = "01 42 78 36 45"). Null for anything too short to be a number.
+export function phoneKey(phone: string | null | undefined): string | null {
+  const digits = (phone ?? "").normalize("NFKC").replace(/\D/g, "");
+  return digits.length >= 7 ? digits.slice(-9) : null;
+}
+
 // Great-circle distance in km
 export function distanceKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
   const rad = Math.PI / 180;

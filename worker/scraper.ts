@@ -1,7 +1,7 @@
 /**
  * Brandmap Scraper
  * Supports three strategies per brand:
- *   html_static  — fetch URL; parse known list markup directly, else pass HTML to Claude
+ *   html_static  — fetch URL; parse known list markup directly, else pass the page text to the AI model
  *   stockist_api — hit a known JSON endpoint directly (e.g. Stockist.app for Naked & Famous)
  *   manual       — skip, admin manages data
  */
@@ -12,7 +12,8 @@ import { callAi } from "./ai";
 import { errorMessage, isStopError } from "./ai-models";
 import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
-import { cityKey, decodeEntities, distanceKm, repairMojibake, storeMatchKey } from "../app/lib/match";
+import { cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey } from "../app/lib/match";
+import { parseAreaTables, type AreaTables, type UnplacedStore } from "./area-tables";
 
 export interface Brand {
   id: number;
@@ -199,7 +200,7 @@ export function stripTags(html: string): string {
 // PAGE_PART_OVERLAP so a store split at a boundary is whole in one of them.
 export const PAGE_PART_CHARS = 12_000;
 const PAGE_PART_OVERLAP = 400;
-// Six parts covers the longest stockist pages seen (Sugar Cane's is ~35k characters)
+// Six parts covers the longest stockist pages read this way (~35k characters)
 export const MAX_PAGE_PARTS = 6;
 
 async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<{ stores: ScrapedStore[]; note?: string; partialError?: string }> {
@@ -208,6 +209,8 @@ async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<{ stores: Scrap
   // Structured lists are parsed directly, without AI
   const listed = parseStockistsList(html);
   if (listed.length) return { stores: listed };
+  const tables = parseAreaTables(html);
+  if (tables) return placeAreaTables(brand, env, tables);
 
   // Strip scripts/styles, keep text
   const text = stripTags(html).replace(/\s{2,}/g, " ").trim();
@@ -278,7 +281,7 @@ Extract ALL store/retailer locations mentioned. For each, return:
 - name (the store's own name, without its city or a legal suffix: "Dover Street Market", not "Dover Street Market London" or "Dover Street Market Ltd"; keep a branch name or number that tells two stores in one city apart)
 - city (in English and Latin script: "Prague" not "Praha", "Nara" not "奈良市", "Munich" not "München"; a city, never a country, region or "Online")
 - state_region (state/province/territory abbreviation for US, Canada and Australia; the English name of the state, prefecture or region for others, e.g. "Tokyo", "Bavaria")
-- country (2-letter ISO code, default "US")
+- country (2-letter ISO code of the country the store is in, read from its address, its section of the page or the page's language; "US" only for a store in the United States)
 - website_url (if mentioned)
 
 Return ONLY a JSON array. No explanation, no markdown, no code fences. Example:
@@ -297,6 +300,79 @@ ${pageText}`;
   }, { brandId: brand.id });
 
   return parseStoreArray(text || "[]");
+}
+
+// ─────────────────────────────────────────────────────────────
+// "add_area" tables (worker/area-tables.ts): the page gives every shop's name, address and
+// phone. Japanese rows are complete; the rest still need a city, region and country.
+// ─────────────────────────────────────────────────────────────
+// Few enough rows per call that the answer stays short (long answers time out)
+const PLACE_BATCH = 30;
+
+async function placeAreaTables(
+  brand: Brand, env: Env, tables: AreaTables,
+): Promise<{ stores: ScrapedStore[]; partialError?: string }> {
+  const stores = [...tables.stores];
+  const failures: string[] = [];
+  let unplaced = 0;
+  for (const batch of chunks(tables.unplaced, PLACE_BATCH)) {
+    try {
+      const placed = await placeStores(brand, env, batch);
+      stores.push(...placed);
+      unplaced += batch.length - placed.length;
+    } catch (err) {
+      if (isStopError(errorMessage(err)) || err instanceof RateLimitedError) throw err;
+      failures.push(errorMessage(err));
+      unplaced += batch.length;
+    }
+  }
+  // Left out rather than saved with a guessed country: they are read again next scrape
+  const partialError = unplaced
+    ? [`Could not place ${unplaced} of ${tables.unplaced.length} stores outside Japan`, ...new Set(failures)].join("; ")
+    : undefined;
+  return { stores, partialError };
+}
+
+// Asks the model only where each shop is. Its name, address and phone stay as the page has
+// them, so the shop is the same row next scrape even if the model words the city differently.
+export async function placeStores(brand: Brand, env: Env, shops: UnplacedStore[]): Promise<ScrapedStore[]> {
+  if (!shops.length) return [];
+  const prompt = `Each line below is a shop from the stockist page of the brand "${brand.name}": its number, its name and its address as printed.
+
+For each shop, return:
+- i (the shop's number)
+- city (in English and Latin script; the city or town itself, not a neighbourhood, district or shopping centre: "London" not "Fitzrovia", "Bangkok" not "Pathumwan")
+- state_region (state/province/territory abbreviation for US, Canada and Australia; the English name of the state, prefecture or region for others, e.g. "Tokyo", "Bavaria"; leave out if unsure)
+- country (2-letter ISO code, read from the address)
+
+Return ONLY a JSON array. No explanation, no markdown, no code fences. Example:
+[{"i":1,"city":"Portland","state_region":"OR","country":"US"}]
+
+Leave out a shop whose country you cannot tell.
+
+SHOPS:
+${shops.map((s, i) => `${i + 1}. ${s.name} | ${s.address}`).join("\n")}`;
+
+  const text = await callAi(env, "brand_stockists", {
+    max_tokens: 4000,
+    messages: [{ role: "user", content: prompt }],
+  }, { brandId: brand.id });
+
+  const placed = new Map<number, ScrapedStore>();
+  for (const row of parseJsonArray(text || "[]")) {
+    const shop = shops[Number(row?.i) - 1];
+    const country = typeof row?.country === "string" ? normalizeCountry(row.country) : null;
+    if (!shop || !country || placed.has(Number(row.i))) continue;
+    placed.set(Number(row.i), cleanScrapedText({
+      name: shop.name,
+      address: shop.address,
+      phone: shop.phone,
+      city: typeof row.city === "string" && row.city.trim() ? row.city : undefined,
+      state_region: typeof row.state_region === "string" && row.state_region.trim() ? row.state_region : undefined,
+      country,
+    }));
+  }
+  return [...placed.values()];
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -362,19 +438,21 @@ function cityAndRegion(country: string, address: string, group?: string): { city
 }
 
 // Claude sometimes wraps the array in code fences or a sentence despite instructions
-export function parseStoreArray(text: string): ScrapedStore[] {
+function parseJsonArray(text: string): any[] {
   const unfenced = text.replace(/```(?:json)?/gi, "").trim();
   const start = unfenced.indexOf("[");
   const end = unfenced.lastIndexOf("]");
   try {
     if (start === -1 || end < start) throw new Error("no array");
     const parsed = JSON.parse(unfenced.slice(start, end + 1));
-    return Array.isArray(parsed)
-      ? parsed.filter((s: any) => s && typeof s.name === "string" && s.name).map(cleanScrapedText)
-      : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     throw new Error(`Failed to parse Claude response as JSON: ${text.slice(0, 200)}`);
   }
+}
+
+export function parseStoreArray(text: string): ScrapedStore[] {
+  return parseJsonArray(text).filter((s: any) => s && typeof s.name === "string" && s.name).map(cleanScrapedText);
 }
 
 // Pages hand the model HTML entities and mis-decoded UTF-8 ("Malm&ouml;", "DRINKWATERâ€™S"),
@@ -400,6 +478,7 @@ export async function upsertStore(env: Env, brandId: number, scraped: ScrapedSto
 export type StoreCandidate = {
   id: number; name: string; slug: string; city: string | null; country: string | null; active: number;
   match_key: string | null; city_key: string | null; lat: number | null; lng: number | null;
+  phone?: string | null;
   merged_into_id?: number | null;
 };
 
@@ -416,7 +495,7 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
     const store = { ...s, country, state_region: state_region ?? undefined };
     return {
       store,
-      slug: slugify(`${store.name}-${store.city ?? ""}`),
+      slug: storeSlug(store.name, store.city),
       key: storeMatchKey(store.name, store.city),
       cityKey: cityKey(store.city),
     };
@@ -428,12 +507,18 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
   // Stores this scrape creates are matched like existing ones, so a repeat later in the list reuses them
   const pending: { candidate: StoreCandidate; store: typeof stores[number]["store"] }[] = [];
   const possibleTwins: PossibleTwins[] = [];
+  // Existing rows this scrape knows an address, postal code or phone for
+  const details = new Map<number, ScrapedStore>();
   const storeRefs = stores.map(({ store, slug, key, cityKey: ck }) => {
     const result = matchExistingStore(candidates, store, slug);
-    if (result.match) return result.match;
+    if (result.match) {
+      const id = result.match.merged_into_id ?? result.match.id;
+      if (id > 0 && (store.address || store.postal_code || store.phone) && !details.has(id)) details.set(id, store);
+      return result.match;
+    }
     const candidate: StoreCandidate = {
       id: 0, name: store.name, slug, city: store.city ?? null, country: store.country ?? null, active: 1,
-      match_key: key, city_key: ck, lat: store.lat ?? null, lng: store.lng ?? null,
+      match_key: key, city_key: ck, lat: store.lat ?? null, lng: store.lng ?? null, phone: store.phone ?? null,
     };
     candidates.push(candidate);
     pending.push({ candidate, store });
@@ -451,6 +536,22 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
       store.lat ?? null, store.lng ?? null, safeHttpUrl(store.website_url), store.phone ?? null
     )));
     inserted.forEach((r, i) => { chunk[i].candidate.id = r.results[0].id; });
+  }
+
+  // Fill in what an existing row is missing and this source has; never overwrites. The phone
+  // is what lets the next scrape find the row whatever its city is called by then.
+  for (const chunk of chunks([...details], BATCH_SIZE)) {
+    await env.DB.batch(chunk.map(([id, store]) => env.DB.prepare(`
+      UPDATE stores SET
+        address = COALESCE(NULLIF(address, ''), ?), postal_code = COALESCE(NULLIF(postal_code, ''), ?),
+        phone = COALESCE(NULLIF(phone, ''), ?), updated_at = datetime('now')
+      WHERE id = ? AND (
+        (COALESCE(address, '') = '' AND ? IS NOT NULL) OR (COALESCE(postal_code, '') = '' AND ? IS NOT NULL)
+        OR (COALESCE(phone, '') = '' AND ? IS NOT NULL))
+    `).bind(
+      store.address || null, store.postal_code || null, store.phone || null, id,
+      store.address || null, store.postal_code || null, store.phone || null,
+    )));
   }
 
   // Twins only known from this scrape have ids now too
@@ -496,16 +597,16 @@ async function loadStoreCandidates(
   const byId = new Map<number, StoreCandidate>();
   for (const chunk of chunks(stores, 100)) {
     const keys = [...new Set(chunk.map((s) => s.key).filter((k): k is string => !!k))];
-    const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]))];
+    const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]).filter(Boolean))];
     const { results } = await env.DB.prepare(
       `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?))
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.merged_into_id
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id
          FROM k CROSS JOIN stores s ON s.match_key = k.value
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.merged_into_id
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id
          FROM j CROSS JOIN stores s ON s.slug = j.value
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.merged_into_id
+       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id
          FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
         WHERE s.match_key IS NULL`
     ).bind(JSON.stringify(keys), JSON.stringify(slugs)).all<StoreCandidate>();
@@ -527,11 +628,14 @@ export interface StoreMatch {
 
 // Finds the existing row for a scraped store. Candidates must share its match key
 // (name folded, suffixes and city dropped: app/lib/match.ts) and not conflict on country.
-//   1. same city key                             -> that row
-//   2. coordinates within 300 m                  -> that row
-//   3. one side has no usable city (missing, or a
+//   1. same phone number                         -> that row
+//   2. same city key                             -> that row
+//   3. coordinates within 300 m                  -> that row
+//   4. one side has no usable city (missing, or a
 //      non-Latin "文京区"), and only one row fits   -> that row
-//   4. several rows fit and none is certain       -> no match; they're logged for review
+//   5. several rows fit and none is certain       -> no match; they're logged for review
+// The phone comes first because sources call one shop's city different things ("London" /
+// "Fitzrovia"), and a model asked for the city can answer differently each scrape.
 // Different city keys with nothing else in common are a chain's branches, not twins.
 // Falls back to an exact slug match, which a new row couldn't be inserted over anyway.
 export function matchExistingStore(
@@ -553,6 +657,12 @@ export function matchExistingStore(
   if (!sameName.length) return { match: bySlug() };
 
   const candidateCity = (s: StoreCandidate) => s.city_key ?? cityKey(s.city);
+
+  const phone = phoneKey(store.phone);
+  if (phone) {
+    const samePhone = sameName.find((s) => phoneKey(s.phone) === phone);
+    if (samePhone) return { match: samePhone };
+  }
 
   if (ck) {
     const sameCity = sameName.find((s) => candidateCity(s) === ck);
@@ -586,6 +696,26 @@ export function slugify(str: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 80);
+}
+
+// A letter slugify() drops altogether (kanji, kana, hangul…), unlike an accented Latin one
+const NON_LATIN_LETTER = /[^\P{L}\p{Script=Latin}]/u;
+
+// A store's slug: its name and city. slugify() keeps only ASCII, so "粋屋" in Sapporo and
+// every other Japanese-named shop there would all be "sapporo", and the exact-slug match
+// would take them for one store. Names or cities with such letters get a short hash of the
+// full text, the same on every scrape.
+export function storeSlug(name: string, city?: string | null): string {
+  const text = `${name}-${city ?? ""}`;
+  const base = slugify(text);
+  if (!NON_LATIN_LETTER.test(text)) return base;
+  // FNV-1a
+  let hash = 0x811c9dc5;
+  for (const ch of text.normalize("NFKC").toLowerCase()) {
+    hash ^= ch.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return `${base.slice(0, 72)}-${hash.toString(36)}`.replace(/^-+/, "");
 }
 
 async function fetchPageHtml(url: string): Promise<string> {
