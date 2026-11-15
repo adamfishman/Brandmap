@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import {
-  scrapeBrand, upsertStore, upsertStores, slugify, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
+  scrapeBrand, upsertStore, upsertStores, slugify, storeSlug, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
 } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +41,23 @@ describe('slugify', () => {
 
   it('removes non-ascii characters', () => {
     expect(slugify('Café Store')).toBe('caf-store');
+  });
+});
+
+describe('storeSlug', () => {
+  it('is the name and city for Latin text, accents included', () => {
+    expect(storeSlug('Son of a Stag', 'London')).toBe('son-of-a-stag-london');
+    expect(storeSlug('Café Store', null)).toBe('caf-store');
+  });
+
+  it('tells apart names slugify() would empty, the same way every time', () => {
+    const a = storeSlug('粋屋', 'Sapporo');
+    const b = storeSlug('ビームス 札幌', 'Sapporo');
+    expect(a).toMatch(/^sapporo-[a-z0-9]+$/);
+    expect(b).toMatch(/^sapporo-[a-z0-9]+$/);
+    expect(a).not.toBe(b);
+    expect(storeSlug('粋屋', 'Sapporo')).toBe(a);
+    expect(storeSlug('粋屋', '札幌市')).toMatch(/^[a-z0-9]+$/);
   });
 });
 
@@ -565,6 +582,24 @@ describe('upsertStores matching by match key', () => {
       { store_id: ids[2], candidate_id: ids[0], reason: 'no city to compare' },
       { store_id: ids[2], candidate_id: ids[1], reason: 'no city to compare' },
     ]);
+  });
+
+  it('matches by phone number when the city names disagree', async () => {
+    const { db, env } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, match_key, city_key, city, country, phone) VALUES (30, 'CLUTCH CAFE', 'clutch-cafe-london', 'clutchcafe', 'london', 'London', 'GB', '+44 20 7580 6444')`).run();
+    await upsertStores(env, 1, [{ name: 'Clutch Cafe', city: 'Fitzrovia', country: 'GB', phone: '020 7580 6444' }]);
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>())?.n).toBe(1);
+    // A different number in another city is still a branch
+    await upsertStores(env, 1, [{ name: 'Clutch Cafe', city: 'Manchester', country: 'GB', phone: '0161 211 5622' }]);
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>())?.n).toBe(2);
+  });
+
+  it('fills in an existing row\'s missing address, postal code and phone without overwriting', async () => {
+    const { db, env } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, match_key, city_key, city, country, address) VALUES (31, 'Hinoya', 'hinoya-tokyo', 'hinoya', 'tokyo', 'Tokyo', 'JP', 'Ueno 6-10-14')`).run();
+    await upsertStores(env, 1, [{ name: 'HINOYA', city: 'Tokyo', country: 'JP', address: '東京都台東区上野6-10-14', postal_code: '110-0005', phone: '03-3833-6700' }]);
+    expect(await db.prepare(`SELECT address, postal_code, phone FROM stores WHERE id = 31`).first())
+      .toEqual({ address: 'Ueno 6-10-14', postal_code: '110-0005', phone: '03-3833-6700' });
   });
 
   it('does not match across countries or inactive rows', async () => {
