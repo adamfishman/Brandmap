@@ -12,7 +12,7 @@
 
 import { decodeEntities } from "../app/lib/match";
 import { JP_MUNICIPALITIES, JP_PREFECTURE_CODES } from "./jp-municipalities";
-import type { ScrapedStore } from "./scraper";
+import { stripTags, type ScrapedStore } from "./scraper";
 
 // A shop whose city, region and country couldn't be read from the page's structure
 export interface UnplacedStore {
@@ -26,7 +26,8 @@ export interface AreaTables {
   unplaced: UnplacedStore[];
 }
 
-const cellText = (html: string) => decodeEntities(html.replace(/<[^>]+>/g, "")).replace(/[\s　]+/g, " ").trim();
+// stripTags swaps each tag for a space, so removing one can't join the text around it into a new tag
+const cellText = (html: string) => decodeEntities(stripTags(html)).replace(/[\s　]+/g, " ").trim();
 
 // Null when the page isn't this kind of list
 export function parseAreaTables(html: string): AreaTables | null {

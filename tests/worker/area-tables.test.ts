@@ -176,7 +176,7 @@ describe('scrapeBrand — add_area tables', () => {
       : { ok: true, status: 200, headers: new Headers(), json: async () => ({ content: [{ type: 'text', text: JSON.stringify(placed) }] }) };
     const page = { ok: true, status: 200, headers: new Headers(), text: async () => PAGE };
     const fetch = vi.fn(async (url: unknown, _init?: { body?: string }): Promise<unknown> =>
-      (String(url).includes('toyo.example.com') ? page : answer));
+      (new URL(String(url)).hostname === 'toyo.example.com' ? page : answer));
     vi.stubGlobal('fetch', fetch);
     return fetch;
   }
