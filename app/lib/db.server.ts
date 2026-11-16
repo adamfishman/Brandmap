@@ -2,7 +2,7 @@ import type {
   Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, MapBrand, MapStore, PartnerCollab, Store, StoreWithBrands,
 } from "./types";
 import { parseTags } from "./types";
-import { findRegionsByName, withGeoLabels } from "./geo.server";
+import { withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
 import { brandMatchKey, cityKey, storeMatchKey } from "./match";
@@ -259,29 +259,6 @@ export async function getStoreBySlug(context: AppContext, slug: string): Promise
     ...withGeoLabels(store),
     brands: brands.map(({ brand_store_id, ...b }) => ({ ...b, collabs: collabs.get(brand_store_id) ?? [] })),
   };
-}
-
-export async function getStoresNearCity(
-  context: AppContext,
-  city: string,
-  radiusKm = 100
-): Promise<StoreWithBrands[]> {
-  // Geocode city via simple lookup, then filter by bounding box
-  // For now return all stores in matching city/state (simple version)
-  const db = getDB(context);
-  // Regions are stored as ISO codes ("13"), so also match region names ("Tokyo")
-  const regions = findRegionsByName(city);
-  const regionClause = regions.length
-    ? ` OR (s.country || '-' || s.state_region) IN (${regions.map(() => "?").join(", ")})`
-    : "";
-  const stores = await db.prepare(`
-    SELECT s.* FROM stores s
-    WHERE s.active = 1
-      AND (lower(s.city) LIKE lower(?) OR lower(s.state_region) LIKE lower(?)${regionClause})
-    ORDER BY s.city
-  `).bind(`%${city}%`, `%${city}%`, ...regions).all<Store>();
-
-  return stores.results.map(s => ({ ...withGeoLabels(s), brands: [] }));
 }
 
 export async function getStoreById(context: AppContext, id: number): Promise<Store | null> {

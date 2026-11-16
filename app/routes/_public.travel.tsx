@@ -1,7 +1,6 @@
 import { Form, useLoaderData, Link } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { getStoresNearCity } from "~/lib/db.server";
-import type { StoreWithBrands } from "~/lib/types";
+import { searchTravel, type TravelStore } from "~/lib/travel.server";
 import StoreMap from "~/components/StoreMap";
 
 export const meta: MetaFunction = () => [
@@ -11,15 +10,22 @@ export const meta: MetaFunction = () => [
 export async function loader({ url, context }: LoaderFunctionArgs) {
   const city = url.searchParams.get("city")?.trim() ?? "";
 
-  if (!city) return { stores: [], city: "" };
+  if (!city) return { stores: [], city: "", place: null, corrected: false, radiusKm: null };
 
-  const stores = await getStoresNearCity(context, city);
-  return { stores, city };
+  return { ...await searchTravel(context, city), city };
+}
+
+const KM_PER_MILE = 1.609;
+
+function distanceLabel(km: number): string {
+  return km < 1 ? "under 1 km" : `${Math.round(km)} km`;
 }
 
 export default function TravelPage() {
-  const { stores, city } = useLoaderData<typeof loader>();
-  const storesWithCoords = stores.filter((s: StoreWithBrands) => s.lat && s.lng);
+  const { stores, city, place, corrected, radiusKm } = useLoaderData<typeof loader>();
+  const storesWithCoords = stores.filter((s: TravelStore) => s.lat && s.lng);
+  const where = place ?? `"${city}"`;
+  const reach = radiusKm ? `within ${radiusKm} km (${Math.round(radiusKm / KM_PER_MILE)} mi) of` : "near";
 
   return (
     <div className="container">
@@ -38,7 +44,7 @@ export default function TravelPage() {
               className="input"
               name="city"
               defaultValue={city}
-              placeholder="City, state, or region (e.g. Chicago, TX, Portland)"
+              placeholder="City or state (e.g. Ithaca, NY or Tokyo)"
               autoComplete="off"
             />
             <button type="submit" className="btn">Search</button>
@@ -49,9 +55,10 @@ export default function TravelPage() {
       {city && (
         <>
           <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.5rem" }}>
+            {corrected && `No city called "${city}" here; showing ${place}. `}
             {stores.length === 0
-              ? `No stores found near "${city}"`
-              : `${stores.length} store${stores.length !== 1 ? "s" : ""} near "${city}"`}
+              ? `No stores found ${reach} ${where}`
+              : `${stores.length} store${stores.length !== 1 ? "s" : ""} ${reach} ${where}`}
           </p>
 
           {storesWithCoords.length > 0 && (
@@ -60,7 +67,7 @@ export default function TravelPage() {
 
           {stores.length > 0 && (
             <div className="stores-list">
-              {stores.map((store: StoreWithBrands) => (
+              {stores.map((store: TravelStore) => (
                 <Link
                   key={store.id}
                   to={`/stores/${store.slug}`}
@@ -79,7 +86,7 @@ export default function TravelPage() {
                         {store.phone}
                       </span>
                     )}
-                    <span>→</span>
+                    <span>{store.distance_km != null && `${distanceLabel(store.distance_km)} `}→</span>
                   </div>
                 </Link>
               ))}
