@@ -73,6 +73,15 @@ describe('searchTravel', () => {
     expect(res.stores[1].distance_km).toBeLessThan(35);
   });
 
+  it('names no single place when a misspelling fits several cities', async () => {
+    const { ctx } = await setup();
+
+    const res = await searchTravel(ctx, 'Portlnd');
+
+    expect(slugs(res).sort()).toEqual(['portland-me-shop', 'portland-or-shop']);
+    expect(res).toMatchObject({ place: null, corrected: true });
+  });
+
   it('uses the state to tell same-named cities apart', async () => {
     const { ctx } = await setup();
 

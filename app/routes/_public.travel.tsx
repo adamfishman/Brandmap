@@ -55,7 +55,7 @@ export default function TravelPage() {
       {city && (
         <>
           <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.5rem" }}>
-            {corrected && `No city called "${city}" here; showing ${place}. `}
+            {corrected && `No city called "${city}" here; showing ${place ?? "the closest matches"}. `}
             {stores.length === 0
               ? `No stores found ${reach} ${where}`
               : `${stores.length} store${stores.length !== 1 ? "s" : ""} ${reach} ${where}`}
