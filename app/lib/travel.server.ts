@@ -17,10 +17,13 @@ export const TRAVEL_RADIUS_KM = 100;
 // A city name shared by more places than this ("Springfield") isn't one destination, so the
 // search lists the stores in those cities without reaching out around each
 const MAX_CENTERS = 5;
-// D1 takes at most 100 bound parameters a query
-const MAX_CITY_NAMES = 50;
+// D1 takes at most 100 bound parameters a query, so a long list of cities is asked for in parts
+const CITY_NAMES_PER_QUERY = 50;
 const LOOKUP_DAYS = 30;
-const MAX_QUERY_LENGTH = 120;
+// Nominatim asks for no more than a request a second and blocks clients that overdo it, which
+// would also stop the store geocoding. Anyone can type a search, so new lookups are rationed.
+const LOOKUPS_PER_HOUR = 60;
+const MAX_QUERY_LENGTH = 80;
 
 export type TravelStore = StoreWithBrands & {
   /** From the destination; null when the search was for a whole region, or the store has no coordinates */
@@ -101,11 +104,6 @@ export async function searchTravel(
         binds.push(country);
       }
     }
-    const cityNames = [...new Set(cityPlaces.map((p) => p.city))].slice(0, MAX_CITY_NAMES);
-    if (cityNames.length) {
-      clauses.push(`s.city IN (${cityNames.map(() => "?").join(", ")})`);
-      binds.push(...cityNames);
-    }
     for (const c of centers) {
       // A box around the circle, so the distance is only worked out for stores that could be in it
       const dLat = radiusKm / 111;
@@ -119,10 +117,20 @@ export async function searchTravel(
       }
     }
 
-    if (!clauses.length) return [];
-    const rows = (await db.prepare(`
-      SELECT s.* FROM stores s WHERE s.active = 1 AND (${clauses.join(" OR ")})
-    `).bind(...binds).all<Store>()).results;
+    const select = (where: string, values: (string | number)[]) =>
+      db.prepare(`SELECT s.* FROM stores s WHERE s.active = 1 AND (${where})`).bind(...values).all<Store>();
+    const queries = clauses.length ? [select(clauses.join(" OR "), binds)] : [];
+    // "San" starts the names of more cities than one query can list
+    const cityNames = [...new Set(cityPlaces.map((p) => p.city))];
+    for (let i = 0; i < cityNames.length; i += CITY_NAMES_PER_QUERY) {
+      const names = cityNames.slice(i, i + CITY_NAMES_PER_QUERY);
+      queries.push(select(`s.city IN (${names.map(() => "?").join(", ")})`, names));
+    }
+    const byId = new Map<number, Store>();
+    for (const result of await Promise.all(queries)) {
+      for (const row of result.results) byId.set(row.id, row);
+    }
+    const rows = [...byId.values()];
 
     const cityKeys = new Set(cityPlaces.map(tupleKey));
     const found: (TravelStore & { rank: number })[] = [];
@@ -218,9 +226,12 @@ export function editDistance(a: string, b: string): number {
 // ── Destinations we have no stores in ────────────────────────
 
 // Each destination is looked up on OpenStreetMap once and remembered (place_lookups), found
-// or not. If the lookup itself fails the search just comes back empty, and tries again next time.
+// or not. If the lookup itself fails the search just comes back empty, and tries again next time,
+// as it does once LOOKUPS_PER_HOUR new destinations have been looked up within the hour.
 async function lookUpPlace(db: D1Database, query: string): Promise<(Center & { label: string }) | null> {
   const key = query.toLowerCase().replace(/\s+/g, " ");
+  // A place name has letters, and at least a few characters
+  if (key.length < 3 || !/\p{L}/u.test(key)) return null;
   try {
     const known = await db.prepare(`
       SELECT lat, lng, label FROM place_lookups
@@ -229,7 +240,13 @@ async function lookUpPlace(db: D1Database, query: string): Promise<(Center & { l
     if (known) {
       return known.lat != null && known.lng != null ? { lat: known.lat, lng: known.lng, label: known.label ?? query } : null;
     }
+    const recent = await db.prepare(
+      `SELECT COUNT(*) AS n FROM place_lookups WHERE looked_up_at > datetime('now', '-1 hour')`,
+    ).first<number>("n");
+    if ((recent ?? 0) >= LOOKUPS_PER_HOUR) return null;
+
     const place = await geocodePlace(query);
+    await db.prepare(`DELETE FROM place_lookups WHERE looked_up_at <= datetime('now', '-${LOOKUP_DAYS} days')`).run();
     await db.prepare(`
       INSERT OR REPLACE INTO place_lookups (query_key, lat, lng, label, looked_up_at) VALUES (?, ?, ?, ?, datetime('now'))
     `).bind(key, place?.lat ?? null, place?.lng ?? null, place?.label ?? null).run();

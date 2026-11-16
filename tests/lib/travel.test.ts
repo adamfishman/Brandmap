@@ -167,6 +167,50 @@ describe('searchTravel', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('finds every city a short prefix matches, however many', async () => {
+    const towns: Row[] = Array.from({ length: 120 }, (_, i) => (
+      { slug: `san-${i}`, city: `San ${String.fromCharCode(65 + (i % 26))}${'x'.repeat(1 + Math.floor(i / 26))}`, state: 'CA' }
+    ));
+    const { ctx } = await setup(towns);
+
+    expect((await searchTravel(ctx, 'San')).stores).toHaveLength(120);
+  });
+
+  it('does not look up searches that could not be a place name', async () => {
+    const { ctx, db } = await setup();
+    const fetchMock = stubNominatim();
+
+    for (const q of ['12345', 'ab', '!!!', '90210, 55']) await searchTravel(ctx, q);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM place_lookups`).first('n')).toBe(0);
+  });
+
+  it('stops looking up new destinations once the hour\'s allowance is used', async () => {
+    const { ctx, db } = await setup();
+    const fetchMock = stubNominatim();
+    for (let i = 0; i < 60; i++) {
+      await db.prepare(`INSERT INTO place_lookups (query_key) VALUES (?)`).bind(`somewhere ${i}`).run();
+    }
+
+    expect((await searchTravel(ctx, 'Trumansburg, NY')).stores).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    // One already looked up still answers
+    await db.prepare(`UPDATE place_lookups SET lat = 42.5423, lng = -76.6661, label = 'Trumansburg' WHERE query_key = 'somewhere 0'`).run();
+    expect(slugs(await searchTravel(ctx, 'Somewhere 0'))).toEqual(['ithaca-shop', 'cortland-shop']);
+  });
+
+  it('forgets lookups older than a month when it makes a new one', async () => {
+    const { ctx, db } = await setup();
+    stubNominatim();
+    await db.prepare(`INSERT INTO place_lookups (query_key, looked_up_at) VALUES ('old place', datetime('now', '-40 days'))`).run();
+
+    await searchTravel(ctx, 'Zzyzzyx');
+
+    const keys = (await db.prepare(`SELECT query_key FROM place_lookups`).all<{ query_key: string }>()).results;
+    expect(keys.map((k) => k.query_key)).toEqual(['zzyzzyx']);
+  });
+
   it('comes back empty, and tries again later, when the lookup fails', async () => {
     const { ctx } = await setup();
     const fetchMock = vi.fn(async () => new Response('busy', { status: 503 }));
