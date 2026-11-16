@@ -20,7 +20,7 @@
     "d3-shape": "^3.2.1",
     "d3-time": "^3.1.1",
     "d3-time-format": "^4.1.1",
-    "isbot": "^5.2.2",
+    "isbot": "^5.2.3",
     "iso-3166": "^4.4.0",
     "leaflet": "^1.9.4",
     "react": "^19.2.7",
@@ -29,7 +29,7 @@
     "react-router": "^8.5.1"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^1.67.0",
+    "@cloudflare/vite-plugin": "^1.69.1",
     "@cloudflare/workers-types": "^5.20261106.1",
     "@react-router/dev": "^8.5.1",
     "@react-router/fs-routes": "^8.5.1",
@@ -44,9 +44,9 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitest/coverage-v8": "^5.1.0",
-    "better-sqlite3": "^13.0.3",
+    "better-sqlite3": "^13.1.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.6",
+    "vite": "^8.3.8",
     "vitest": "^5.1.0",
     "wrangler": "^4.156.1"
   },
