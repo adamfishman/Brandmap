@@ -30,6 +30,35 @@ jobs:
         with:
           fetch-depth: 1
 
+      # On a new push to an already-reviewed PR, give Claude what it needs to
+      # re-review: the diff of just this push (to judge whether it is purely
+      # cosmetic) and the inline comments already posted (to avoid repeats).
+      # No push diff is offered when the PR has no earlier review summary, the
+      # old commit can't be fetched, or the diff is too big to be cosmetic; all
+      # of those mean a full review.
+      - name: Gather context for a re-review
+        id: prior
+        if: github.event.action == 'synchronize'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          reviewed=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+            --jq '.[] | select(.user.type == "Bot" and (.body | contains("<!-- claude-review-summary -->"))) | .id' | head -n 1)
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments" --paginate \
+            --jq '.[] | select(.user.type == "Bot" and .line != null) | {path, line, body}' \
+            > existing-review-comments.jsonl || rm -f existing-review-comments.jsonl
+          if [ -n "$reviewed" ] \
+            && git fetch --quiet --depth=1 origin "$BEFORE" "$AFTER" \
+            && git diff "$BEFORE" "$AFTER" > push-diff.patch \
+            && [ "$(wc -l < push-diff.patch)" -le 400 ]; then
+            echo "push_diff=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f push-diff.patch
+          fi
+
       - name: Run Claude Code Review
         id: claude-review
         uses: anthropics/claude-code-action@v1
@@ -41,17 +70,44 @@ jobs:
           show_full_output: true
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
-          # The plugin skips PRs it judges "trivial" without posting anything.
-          # Review every PR instead, so a silent run never means a skipped one.
+          # The plugin skips PRs it judges "trivial" or that Claude has already
+          # commented on, without posting anything. Review every PR and every
+          # new push instead; the one exception is a purely cosmetic push to an
+          # already-reviewed PR, and that skip is noted on the summary comment,
+          # so a silent run never means a skipped one.
           # Subagents run in the background by default; in CI the session exits
           # as soon as Claude ends its turn, killing them before the review runs.
           prompt: |
             /code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
 
             Override for step 1: do NOT skip this PR for being trivial, small, or
-            obviously correct. Only stop early if the PR is closed, a draft, an
-            automated PR, or Claude has already commented on it. Every other PR gets
-            the full review and a posted comment, even if no issues are found.
+            obviously correct, and do NOT skip it because Claude has already
+            commented on it or reviewed it: each new push gets a fresh review of
+            the whole PR as it now stands. Only stop early if the PR is closed, a
+            draft, or an automated PR, or under the superficial-push rule below.
+            Every other run gets the full review and a posted comment, even if
+            no issues are found.
+
+            Superficial-push rule. Push diff available: ${{ steps.prior.outputs.push_diff || 'false' }}.
+            If that says true, this run was triggered by a new push to a PR that
+            already has a review, and `push-diff.patch` in the current working
+            directory holds only what that push changed. Read it before step 1.
+            Skip the review only if every change in it is purely cosmetic:
+            comments, whitespace or formatting, typo fixes, wording of docs or
+            Markdown, or an empty diff. Anything that can change behavior
+            (logic, conditions, values, config, dependencies, SQL, tests,
+            types, user-facing strings in code, renames you cannot see are
+            complete) is not cosmetic, however small; when in doubt, review.
+            If you skip: run no agents and post nothing, and write
+            `review-summary.md` containing only the line
+            `<!-- skipped-superficial -->` followed by one sentence saying what
+            the push changed. That replaces the report described below.
+            If it says false, do the full review.
+
+            Repeat comments: if `existing-review-comments.jsonl` exists in the
+            current working directory, it lists the inline comments already on
+            this PR (path, line, body). Read it before posting, and do not post
+            an issue again on a line that already has a comment about it.
 
             Run every subagent in the foreground (run_in_background: false) and wait
             for each result before moving to the next step. This is a non-interactive
@@ -118,17 +174,35 @@ jobs:
             const tldr = (cut >= 0 ? report.slice(0, cut) : report.split('\n').slice(0, 8).join('\n')).trim();
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const sha = context.payload.pull_request.head.sha.slice(0, 7);
-            const body = [
-              marker,
-              '### Claude review summary',
-              tldr,
-              '',
-              `Full report (risk areas, lower-confidence findings, coverage): [job summary](${runUrl}) for commit \`${sha}\`.`,
-            ].join('\n');
             const issue_number = context.payload.pull_request.number;
             const { owner, repo } = context.repo;
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
             const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            // A push skipped as cosmetic keeps the last full review's summary
+            // and adds (or replaces) a note underneath it.
+            const skipMarker = '<!-- skipped-superficial -->';
+            const noteMarker = '<!-- claude-review-skip-note -->';
+            let body;
+            if (report.includes(skipMarker)) {
+              const reason = report.replace(skipMarker, '').trim().replace(/\s+/g, ' ').slice(0, 500);
+              const previous = existing
+                ? existing.body.split(noteMarker)[0].trimEnd()
+                : [marker, '### Claude review summary', 'No full review has been posted on this PR yet.'].join('\n');
+              body = [
+                previous,
+                '',
+                noteMarker,
+                `**Push \`${sha}\` was not re-reviewed: superficial change.** ${reason} ([run](${runUrl}))`,
+              ].join('\n');
+            } else {
+              body = [
+                marker,
+                '### Claude review summary',
+                tldr,
+                '',
+                `Full report (risk areas, lower-confidence findings, coverage): [job summary](${runUrl}) for commit \`${sha}\`.`,
+              ].join('\n');
+            }
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
             } else {
