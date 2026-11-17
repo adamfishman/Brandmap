@@ -36,6 +36,7 @@ interface NominatimHit {
   type?: string;
   addresstype?: string;
   extratags?: Record<string, string> | null;
+  address?: Record<string, string>;
 }
 
 // OSM categories that mean the search matched the shop itself rather than a street or town
@@ -98,6 +99,41 @@ async function nominatimHits(
   const res = retry ? await fetchWithRetry(url.toString(), init) : await fetch(url.toString(), init);
   if (!res.ok) throw new Error(`Nominatim returned ${res.status}`);
   return await res.json() as NominatimHit[];
+}
+
+// ── Destinations typed into the travel search ───────────────
+
+export interface GeocodedPlace {
+  lat: number;
+  lng: number;
+  /** "Cortland, New York, United States" */
+  label: string;
+}
+
+// Where a typed destination is ("Cortland, NY", "Kyoto"): one Nominatim request, without
+// retries and with a short timeout since a visitor is waiting on it. Only towns, regions and
+// addresses count (layer=address), so a shop that happens to share the name isn't taken.
+// Null when nothing matches; throws when Nominatim can't be reached, so callers can tell a
+// miss (worth remembering) from an outage (worth trying again).
+export async function geocodePlace(query: string): Promise<GeocodedPlace | null> {
+  const url = new URL(NOMINATIM_URL);
+  url.searchParams.set("format", "jsonv2");
+  url.searchParams.set("limit", "1");
+  url.searchParams.set("layer", "address");
+  url.searchParams.set("addressdetails", "1");
+  url.searchParams.set("q", query);
+  const res = await fetch(url.toString(), {
+    headers: { "User-Agent": USER_AGENT, "Accept-Language": "en" },
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`Nominatim returned ${res.status}`);
+  const hit = (await res.json() as NominatimHit[])[0];
+  if (!hit) return null;
+  const { lat, lng } = coords(hit);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const parts = [hit.name, hit.address?.state, hit.address?.country].filter(Boolean) as string[];
+  const label = parts.filter((p, i) => parts.indexOf(p) === i).join(", ") || query;
+  return { lat, lng, label };
 }
 
 // ── Store websites from OpenStreetMap ───────────────────────

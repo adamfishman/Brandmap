@@ -20,7 +20,6 @@ import {
   getStoreStatusCounts,
   setStoresActive,
   getStoreCountries,
-  getStoresNearCity,
   createStore,
   updateStore,
   deleteStore,
@@ -638,36 +637,6 @@ describe('searchStoresToLink', () => {
   it('returns nothing for a blank query', async () => {
     const { ctx } = fresh();
     expect(await searchStoresToLink(ctx, 1, '  ')).toEqual([]);
-  });
-});
-
-describe('getStoresNearCity', () => {
-  it('matches by city substring (case-insensitive)', async () => {
-    const { db, ctx } = fresh();
-    await insertStore(db, { id: 1, slug: 's1', city: 'Portland', state_region: 'OR' });
-    await insertStore(db, { id: 2, slug: 's2', city: 'Seattle', state_region: 'WA' });
-
-    const stores = await getStoresNearCity(ctx, 'portland');
-    expect(stores).toHaveLength(1);
-    expect(stores[0].slug).toBe('s1');
-  });
-
-  it('matches by state_region (case-insensitive)', async () => {
-    const { db, ctx } = fresh();
-    await insertStore(db, { id: 1, slug: 's1', city: 'Austin', state_region: 'TX' });
-    await insertStore(db, { id: 2, slug: 's2', city: 'Seattle', state_region: 'WA' });
-
-    const stores = await getStoresNearCity(ctx, 'tx');
-    expect(stores).toHaveLength(1);
-    expect(stores[0].city).toBe('Austin');
-  });
-
-  it('returns empty array when nothing matches', async () => {
-    const { db, ctx } = fresh();
-    await insertStore(db, { id: 1, slug: 's1', city: 'Portland', state_region: 'OR' });
-
-    const stores = await getStoresNearCity(ctx, 'Tokyo');
-    expect(stores).toHaveLength(0);
   });
 });
 

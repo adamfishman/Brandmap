@@ -57,6 +57,17 @@ describe('travel loader', () => {
     expect(data.stores[0].slug).toBe('pdx-shop');
   });
 
+  it('finds "City, ST" searches and reports the place searched around', async () => {
+    const { ctx } = await setup();
+    const { loader } = await import('~/routes/_public.travel');
+
+    const req = new Request('http://localhost/travel?city=Portlnad%2C+OR');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    expect(data.stores.map((s: any) => s.slug)).toEqual(['pdx-shop']);
+    expect(data).toMatchObject({ city: 'Portlnad, OR', place: 'Portland, OR', corrected: true });
+  });
+
   it('returns empty array when city does not match', async () => {
     const { ctx } = await setup();
     const { loader } = await import('~/routes/_public.travel');
