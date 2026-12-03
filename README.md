@@ -161,7 +161,7 @@ Auto-rejected brands are listed on `/admin/review` with their reason; "Publish a
 `/admin/review` puts a pending brand in one of these places (`worker/brand-triage.ts`):
 
 - **Your call**: researched brands scoring 40 to 74, or ones research couldn't score, best score first, with the reason, description, tags and links. Publish or reject each.
-- **Waiting for research**: unresearched brands, ranked for free by the stores that carry them. A lead is strong when two or more of those stores already carry three or more Brandmap brands, and the reason names a few of them. The nightly cron researches the top `BRAND_RESEARCH_DAILY` of these; "Research next 10" and "Research now" do it on demand. With Claude Haiku and web search this costs about $0.04 a brand at most, so roughly $0.40 a day at the default.
+- **Waiting for research**: unresearched brands, ranked for free by the stores that carry them. A lead is strong when two or more of those stores already carry three or more Brandmap brands, and the reason names a few of them. Stores are counted by retailer: branches sharing one website count once, so a chain can't push its whole range to the top. The nightly cron researches the top `BRAND_RESEARCH_DAILY` of these; "Research next 10" and "Research now" do it on demand. With Claude Haiku and web search this costs about $0.04 a brand at most, so roughly $0.40 a day at the default.
 - **Set aside**: names that aren't brands (gift cards, shipping, a bare category like "Accessories", garbled text, a number). These are never researched; "Reject all" rejects them with the reason.
 - **Published automatically, last 14 days**: brands research published on its own, to spot-check; Unpublish rejects one.
 

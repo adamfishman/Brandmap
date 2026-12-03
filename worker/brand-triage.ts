@@ -27,7 +27,7 @@ export type LeadLevel = "strong" | "some" | "weak" | "set_aside";
 
 export interface LeadInput {
   name: string;
-  storeCount: number;      // stores carrying the brand
+  storeCount: number;      // retailers carrying the brand (a chain's branches count once)
   goodStoreCount: number;  // of those, stores that carry GOOD_STORE_MIN+ curated brands
   alongside?: string[];    // curated brands most often stocked at the same stores
   storeNames?: string[];   // stores carrying it, best first
@@ -102,24 +102,39 @@ export interface PendingLead {
   lead: Lead;
 }
 
+// A chain's branches share one website, so stores are counted by retailer: the store's
+// website host, or the store itself when it has none (or only a map or social link).
+// Without this, one chain with dozens of branches put its whole range at the top.
+const HOST_SQL = `CASE WHEN instr(h, '/') > 0 THEN substr(h, 1, instr(h, '/') - 1) ELSE h END`;
+const RETAILER_CTES = `WITH hosts AS (
+      SELECT id, CASE WHEN h LIKE 'www.%' THEN substr(h, 5) ELSE h END AS h FROM (
+        SELECT id, replace(replace(lower(trim(website_url)), 'https://', ''), 'http://', '') AS h FROM stores)),
+    retailer AS (
+      SELECT id, CASE WHEN h = '' OR h IS NULL OR h LIKE '%google.%' OR h LIKE '%instagram.%' OR h LIKE '%facebook.%' OR h LIKE '%linktr.ee%'
+        THEN 'store:' || id ELSE ${HOST_SQL} END AS k FROM hosts),
+    store_quality AS (
+      SELECT bs.store_id, COUNT(*) AS curated FROM brand_stores bs JOIN brands c ON c.id = bs.brand_id
+      WHERE c.review_status IS NULL AND c.active = 1 AND c.merged_into_id IS NULL
+      GROUP BY bs.store_id),
+    retailer_quality AS (
+      SELECT r.k, MAX(sq.curated) AS curated FROM retailer r JOIN store_quality sq ON sq.store_id = r.id GROUP BY r.k)`;
+
 // Every unresearched pending brand with its lead, best first. `withDetails` adds the
 // curated brands stocked alongside (one extra query) for the first that many rows only.
 export async function loadPendingLeads(env: Pick<Env, "DB">, withDetails = 0): Promise<PendingLead[]> {
   const { results } = await env.DB.prepare(`
-    WITH store_quality AS (
-      SELECT bs.store_id, COUNT(*) AS curated FROM brand_stores bs JOIN brands c ON c.id = bs.brand_id
-      WHERE c.review_status IS NULL AND c.active = 1 AND c.merged_into_id IS NULL
-      GROUP BY bs.store_id
-    )
-    SELECT b.id, b.name, b.enriched_at, COUNT(bs.store_id) AS store_count,
-      COALESCE(SUM(CASE WHEN sq.curated >= ${GOOD_STORE_MIN} THEN 1 ELSE 0 END), 0) AS good_store_count,
+    ${RETAILER_CTES}
+    SELECT b.id, b.name, b.enriched_at, COUNT(DISTINCT r.k) AS store_count,
+      COUNT(DISTINCT CASE WHEN rq.curated >= ${GOOD_STORE_MIN} THEN r.k END) AS good_store_count,
       (SELECT GROUP_CONCAT(name, char(31)) FROM (
-         SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
-         LEFT JOIN store_quality q ON q.store_id = x.store_id
-         WHERE x.brand_id = b.id ORDER BY COALESCE(q.curated, 0) DESC, s.name LIMIT 3)) AS store_names
+         SELECT MIN(s.name) AS name, MAX(COALESCE(q.curated, 0)) AS curated FROM brand_stores x
+         JOIN stores s ON s.id = x.store_id JOIN retailer y ON y.id = x.store_id
+         LEFT JOIN retailer_quality q ON q.k = y.k
+         WHERE x.brand_id = b.id GROUP BY y.k ORDER BY curated DESC, name LIMIT 3)) AS store_names
     FROM brands b
     LEFT JOIN brand_stores bs ON bs.brand_id = b.id
-    LEFT JOIN store_quality sq ON sq.store_id = bs.store_id
+    LEFT JOIN retailer r ON r.id = bs.store_id
+    LEFT JOIN retailer_quality rq ON rq.k = r.k
     WHERE b.review_status = 'pending' AND b.merged_into_id IS NULL AND NOT ${CLOSE_CALL_SQL}
     GROUP BY b.id
   `).all<{ id: number; name: string; enriched_at: string | null; store_count: number; good_store_count: number; store_names: string | null }>();

@@ -101,6 +101,26 @@ describe('pending leads and research queue', () => {
     expect(leads[1].lead.reason).toBe('Only at General Store, which carries few Brandmap brands');
   });
 
+  it("counts a chain's branches as one retailer", async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    // Three branches of one chain, each carrying the three curated brands
+    for (const id of [4, 5, 6]) {
+      await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (?, ?, ?, 'https://www.chain.example/')`).bind(id, `Chain ${id}`, `c${id}`).run();
+      for (const brand of [1, 2, 3]) await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (?, ?)`).bind(brand, id).run();
+    }
+    // Two stores whose "website" is only a map link stay separate
+    await db.prepare(`UPDATE stores SET website_url = 'https://maps.google.com/?q=x' WHERE id IN (1, 2)`).run();
+    await pending(db, 20, 'Chain Only', [4, 5, 6]);
+    await pending(db, 21, 'Two Shops', [1, 2]);
+
+    const leads = await loadPendingLeads(env, 5);
+    expect(leads.map((l) => [l.name, l.store_count, l.good_store_count, l.lead.level])).toEqual([
+      ['Two Shops', 2, 2, 'strong'], ['Chain Only', 1, 1, 'some'],
+    ]);
+    expect(leads[1].store_names).toEqual(['Chain 4']);
+  });
+
   it('queues the best leads, skipping set-aside names and empty research', async () => {
     const { db, env, queue } = freshEnv();
     await seed(db);
