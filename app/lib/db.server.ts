@@ -796,7 +796,7 @@ export async function getDiscoveredBrands(context: AppContext, limit = 100) {
 export async function publishRejectedBrand(context: AppContext, id: number): Promise<void> {
   const db = getDB(context);
   await db.prepare(`
-    UPDATE brands SET active = 1, include_in_global = 1, review_status = NULL, updated_at = datetime('now')
+    UPDATE brands SET active = 1, include_in_global = 1, review_status = NULL, auto_published_at = NULL, updated_at = datetime('now')
     WHERE id = ? AND review_status = 'rejected'
   `).bind(id).run();
 }

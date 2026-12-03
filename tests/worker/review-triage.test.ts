@@ -12,7 +12,7 @@ import { findStoreWebsite, parseWebsiteAnswerDetail, websiteMatchesName } from '
 import { runQueuedMaintenance } from '../../worker/maintenance';
 import {
   countCloseCallBrands, dismissSuggestedWebsite, getAutoPublishedBrands, getCloseCallBrands, getWebsiteSuggestions,
-  publishPendingBrand, rejectBrandInReview,
+  publishPendingBrand, publishRejectedBrand, rejectBrandInReview,
 } from '~/lib/db.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -251,6 +251,10 @@ describe('close calls in the db', () => {
     expect((await getAutoPublishedBrands(ctx)).map((b) => b.name)).toEqual(['New']);
     await rejectBrandInReview(ctx, 1);
     expect(await row(db, 1)).toMatchObject({ review_status: 'rejected', active: 0, review_note: 'Rejected in review' });
+    expect(await getAutoPublishedBrands(ctx)).toEqual([]);
+    // Publishing it again by hand doesn't put it back on the automatic list
+    await publishRejectedBrand(ctx, 1);
+    expect(await row(db, 1)).toMatchObject({ review_status: null, active: 1, auto_published_at: null });
     expect(await getAutoPublishedBrands(ctx)).toEqual([]);
   });
 });
