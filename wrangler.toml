@@ -25,6 +25,10 @@ WORKERS_AI_DAILY_NEURONS = "9500"
 # BRAVE_SEARCH_API_KEY secret (wrangler secret put BRAVE_SEARCH_API_KEY). Brave's ~$5 monthly
 # free credit covers about 1,000 searches and it bills past that, so searches stop at this many a month
 BRAVE_MONTHLY_SEARCHES = "950"
+# Discovered brands the daily cron researches and scores for /admin/review, best leads first
+# (worker/brand-triage.ts). Each is one enrich_brands AI call with up to 4 web searches.
+# "0" turns it off; "Research next 10" on the review page still works.
+BRAND_RESEARCH_DAILY = "10"
 
 # Workers AI: only used by tasks switched to a Workers AI model at /admin/ai-models
 [ai]

@@ -2,9 +2,12 @@
  * Brand enrichment: fills in a brand's missing website, Instagram, store locator,
  * description and tags with AI + web search. Wikidata is asked first (worker/wikidata.ts);
  * what it lists goes into the prompt, and the AI gets fewer searches.
- *   - Brands discovered on store sites (review_status 'pending') wait until an admin picks
- *     one to research on /admin/review. Researched, it is published once filled in, or rejected (with the reason in review_note) when they aren't a brand at
- *     all or don't fit Brandmap: fast fashion, mass-market, or no evidence of quality.
+ *   - Brands discovered on store sites (review_status 'pending') are researched when an admin
+ *     picks one on /admin/review, or a few a day by the daily cron, best leads first
+ *     (worker/brand-triage.ts). Research gives a fit score from 0 to 100 with a reason:
+ *     PUBLISH_AT or more publishes the brand, under REJECT_BELOW (or not a brand at all) rejects
+ *     it with the reason in review_note, and anything between stays pending, filled in, as a
+ *     close call for the admin to decide.
  *     A discovered brand whose name (match key) or website matches an existing brand is merged into it.
  *   - Curated brands only get blank fields filled; nothing they have is overwritten. These are
  *     the only brands the maintenance batch enriches on its own.
@@ -32,7 +35,8 @@ export interface BrandToEnrich {
 
 export interface EnrichmentAnswer {
   is_brand?: boolean;
-  fits?: boolean;
+  fit_score?: number | string;
+  fits?: boolean;     // older answers; fit_score wins when both are given
   fit_reason?: string;
   name?: string;
   website_url?: string | null;
@@ -42,7 +46,12 @@ export interface EnrichmentAnswer {
   tags?: string[];
 }
 
-export type EnrichOutcome = "published" | "updated" | "merged" | "rejected";
+// "held": a discovered brand scored as a close call, filled in and left pending for review
+export type EnrichOutcome = "published" | "updated" | "merged" | "rejected" | "held";
+
+// Fit score bands for discovered brands
+export const PUBLISH_AT = 75;
+export const REJECT_BELOW = 40;
 
 // Brands the batch enriches: active curated brands with blank fields. Discovered brands wait
 // until an admin picks one to research (/admin/review), so AI spend goes on brands chosen by hand.
@@ -84,13 +93,18 @@ Search the web, then reply with ONLY a JSON object and nothing else:
   "store_locator_url": "the brand's page listing stockists/retailers/store locations, or null",
   "description": "1-3 factual sentences: where it's from and made, materials and methods, what it's known for",
   "tags": ["2-6 lowercase hyphenated tags"],
-  "fits": true,
-  "fit_reason": "one short sentence on why it does or doesn't fit"
+  "fit_score": 0,
+  "fit_reason": "one short sentence on why it does or doesn't fit, naming the evidence"
 }
 Prefer these existing tags where they fit: ${vocabulary.join(", ") || "denim, workwear, footwear, japanese, made-in-usa"}.
 Set "is_brand": false if this isn't a product brand (for example the retailer's own store name, a gift card, or a product category). Use null for anything you can't verify; don't guess URLs.
 
-"fits" is whether the brand belongs in Brandmap. It fits if it shows real care in how things are made: independent or family-run labels, heritage makers, small-batch or specialist production (Japanese denim mills, loopwheel knits, Goodyear-welted boots), named domestic or ethical factories, durable materials, or credible sustainability practice. It does not fit if it is fast fashion (Zara, H&M, Shein, Uniqlo-style volume), a mass-market or mall brand, a trend-driven label with no evidence of quality or responsible production, a dropshipped or generic private label, or a merch/novelty line. Judge from what you find, not the price.`;
+"fit_score" is how well the brand belongs in Brandmap, from 0 to 100:
+- 90-100: plainly the same kind of maker as orSlow, Yuketen, Gitman Vintage, Merz b. Schwanen or Dehen 1920
+- 75-89: a good fit, with clear evidence of how and where things are made
+- 40-74: unsure: mixed or thin evidence, or a fine brand that sits at the edge of the scope
+- 0-39: doesn't fit
+A brand fits if it shows real care in how things are made: independent or family-run labels, heritage makers, small-batch or specialist production (Japanese denim mills, loopwheel knits, Goodyear-welted boots), named domestic or ethical factories, durable materials, or credible sustainability practice. It does not fit if it is fast fashion (Zara, H&M, Shein, Uniqlo-style volume), a mass-market or mall brand, a trend-driven label with no evidence of quality or responsible production, a dropshipped or generic private label, or a merch/novelty line. Judge from what you find, not the price. Use the middle of the range when the evidence is thin rather than guessing high or low.`;
 
   const answerText = await callAi(env, "enrich_brands", {
     max_tokens: 4096,
@@ -130,21 +144,24 @@ export async function applyEnrichment(
   const description = answer.description?.trim() || null;
   const tags = cleanTags(answer.tags);
 
+  const score = fitScore(answer);
+
   // Curated brands are never auto-rejected; the admin chose them
-  if (discovered && (answer.is_brand === false || answer.fits === false)) {
+  if (discovered && (answer.is_brand === false || (score !== null && score < REJECT_BELOW))) {
     const reason = answer.is_brand === false
       ? "Not a brand"
       : `Doesn't fit: ${answer.fit_reason?.trim() || "no reason given"}`;
     // Keep what was found so "Publish anyway" doesn't leave an empty brand
     await env.DB.prepare(`
-      UPDATE brands SET active = 0, review_status = 'rejected', review_note = ?,
+      UPDATE brands SET active = 0, review_status = 'rejected', review_note = ?, fit_score = ?,
         website_url = COALESCE(NULLIF(website_url, ''), ?), instagram_url = COALESCE(NULLIF(instagram_url, ''), ?),
         store_locator_url = COALESCE(NULLIF(store_locator_url, ''), ?),
         sustainability_notes = COALESCE(NULLIF(sustainability_notes, ''), ?),
         tags = CASE WHEN tags = '[]' OR tags IS NULL THEN ? ELSE tags END,
         enriched_at = datetime('now'), updated_at = datetime('now')
       WHERE id = ?
-    `).bind(reason.slice(0, 300), website, instagram, locator, description, JSON.stringify(tags), brand.id).run();
+    `).bind(reason.slice(0, 300), answer.is_brand === false ? 0 : score, website, instagram, locator, description,
+      JSON.stringify(tags), brand.id).run();
     return { outcome: "rejected", detail: reason };
   }
   if (answer.is_brand === false) {
@@ -166,6 +183,10 @@ export async function applyEnrichment(
     ? answer.name.trim()
     : brand.name;
 
+  // A discovered brand without a clear score is a close call too: someone should look
+  const publish = discovered && score !== null && score >= PUBLISH_AT;
+  const hold = discovered && !publish;
+
   await env.DB.prepare(`
     UPDATE brands SET
       name = ?,
@@ -175,19 +196,32 @@ export async function applyEnrichment(
       store_locator_url = COALESCE(NULLIF(store_locator_url, ''), ?),
       sustainability_notes = COALESCE(NULLIF(sustainability_notes, ''), ?),
       tags = CASE WHEN tags = '[]' OR tags IS NULL THEN ? ELSE tags END,
-      active = CASE WHEN review_status = 'pending' THEN 1 ELSE active END,
-      include_in_global = CASE WHEN review_status = 'pending' THEN 1 ELSE include_in_global END,
-      review_status = CASE WHEN review_status = 'pending' THEN NULL ELSE review_status END,
-      review_note = CASE WHEN review_status = 'pending' THEN ? ELSE review_note END,
+      fit_score = CASE WHEN ? = 1 THEN ? ELSE fit_score END,
+      active = CASE WHEN ? = 1 THEN 1 ELSE active END,
+      include_in_global = CASE WHEN ? = 1 THEN 1 ELSE include_in_global END,
+      review_status = CASE WHEN ? = 1 THEN NULL ELSE review_status END,
+      review_note = CASE WHEN ? = 1 THEN ? ELSE review_note END,
+      auto_published_at = CASE WHEN ? = 1 THEN datetime('now') ELSE auto_published_at END,
       enriched_at = datetime('now'),
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(name, brandMatchKey(name), website, instagram, locator, description, JSON.stringify(tags),
-    answer.fit_reason?.trim().slice(0, 300) || null, brand.id).run();
+    discovered ? 1 : 0, score, publish ? 1 : 0, publish ? 1 : 0, publish ? 1 : 0,
+    discovered ? 1 : 0, answer.fit_reason?.trim().slice(0, 300) || null, publish ? 1 : 0, brand.id).run();
 
   const found = [website && "website", instagram && "instagram", locator && "locator", description && "description", tags.length && "tags"]
     .filter(Boolean).join(", ");
-  return { outcome: discovered ? "published" : "updated", detail: found || "nothing found" };
+  if (hold) return { outcome: "held", detail: `close call (${score === null ? "no score" : `score ${score}`}), waiting for review` };
+  return { outcome: publish ? "published" : "updated", detail: found || "nothing found" };
+}
+
+// The answer's 0-100 score; a bare fits true/false (older prompt) counts as 100/0
+export function fitScore(answer: EnrichmentAnswer): number | null {
+  const raw = typeof answer.fit_score === "string" ? Number(answer.fit_score) : answer.fit_score;
+  if (typeof raw === "number" && Number.isFinite(raw)) return Math.round(Math.min(100, Math.max(0, raw)));
+  if (answer.fits === true) return 100;
+  if (answer.fits === false) return 0;
+  return null;
 }
 
 function instagramUrl(url: string | null | undefined): string | null {

@@ -90,6 +90,7 @@ export interface Env {
   WORKERS_AI_DAILY_NEURONS?: string;  // stop Workers AI calls once today's neurons reach this
   BRAVE_SEARCH_API_KEY?: string;      // secret, for Workers AI models searching with "brave"
   BRAVE_MONTHLY_SEARCHES?: string;    // stop Brave searches once this month's reach this
+  BRAND_RESEARCH_DAILY?: string;      // discovered brands the daily cron researches; "0" turns it off
   ENVIRONMENT: string;
   CF_ACCESS_TEAM_DOMAIN: string;
   CF_ACCESS_AUD: string;

@@ -7,9 +7,9 @@
  *                  one store per job)
  *   store_brands — scrape store websites for the brands they carry (sent to the scrape queue,
  *                  worker/scrape-queue.ts, which runs each store as its own job)
- *   enrich_brands — fill in curated brands' blank details by web search (discovered brands
- *                  are only researched when picked on /admin/review)
+ *   enrich_brands — fill in curated brands' blank details by web search
  *                  (the daily cron sends these to the scrape queue, one brand per job)
+ * The daily cron also queues research for the best few discovered brands (worker/brand-triage.ts).
  * A batch stops at the first error later items would hit too (isStopError: out of credits,
  * subrequests used up), so one outage doesn't fail the whole backlog item by item.
  */
@@ -20,6 +20,7 @@ import { queueStoreScrapes, type MaintenanceMessage } from "./scrape-queue";
 import { activeScrapeIdsSql } from "./scrape-log";
 import { findStoreWebsite } from "./website-finder";
 import { enrichBrand, ENRICH_PENDING_WHERE } from "./brand-enrich";
+import { dailyResearchLimit, queueBrandResearch, runBrandResearch } from "./brand-triage";
 import { isStopError, recentStopError } from "./ai-models";
 import { brandMatchKey, cityKey, storeMatchKey } from "../app/lib/match";
 
@@ -129,6 +130,7 @@ export async function queueMaintenance(
 // The queue handler's side of queueMaintenance. Outcomes are recorded in ai_usage_events;
 // a failed item stays pending, so the next daily run queues it again.
 export async function runQueuedMaintenance(env: Env, message: MaintenanceMessage): Promise<void> {
+  if (message.task === "research_brands") return runBrandResearch(env, message.id);
   // Already done (a duplicate message, or run from the dashboard meanwhile), or deleted
   const row = await env.DB.prepare(`SELECT * FROM ${TABLE[message.task]} WHERE id = ? AND ${PENDING_WHERE[message.task]}`)
     .bind(message.id).first<any>();
@@ -175,6 +177,12 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   await runMaintenanceBatch(env, "store_brands", { maxItems: 40, maxMs: 3 * 60_000 });
   await queueMaintenance(env, "websites", 25);
   await queueMaintenance(env, "enrich_brands", 100);
+  // Discovered brands, best leads first, so the review page shows them scored
+  try {
+    await queueBrandResearch(env, dailyResearchLimit(env));
+  } catch (e) {
+    console.error("brand research queueing failed", e);
+  }
   // Up to three Nominatim requests a store, within what's left of the 50 subrequests
   await runMaintenanceBatch(env, "geocode", { maxItems: 12, maxMs: 4 * 60_000 });
   // Last: a few subrequests, and nothing else waits on it

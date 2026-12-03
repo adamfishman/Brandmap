@@ -18,10 +18,10 @@ export default defineConfig({
       // whenever coverage improves; commit the change with your tests.
       thresholds: {
         autoUpdate: process.env.CI ? false : (value) => Math.floor(value),
-        statements: 74,
-        branches: 56,
-        functions: 63,
-        lines: 75,
+        statements: 77,
+        branches: 59,
+        functions: 67,
+        lines: 78,
       },
     },
   },

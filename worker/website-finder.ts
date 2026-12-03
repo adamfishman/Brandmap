@@ -34,7 +34,7 @@ export async function findStoreWebsite(
 ): Promise<{ url: string | null; source: WebsiteSource }> {
   const osm = await osmWebsite(store);
   if (osm) {
-    await saveSuggestion(env, store.id, osm);
+    await saveSuggestion(env, store.id, osm, "osm", null);
     // Nominatim allows one request a second, and batches run the next store straight away
     await sleep(NOMINATIM_GAP_MS);
     return { url: osm, source: "osm" };
@@ -57,8 +57,8 @@ Use the store's own website — not Instagram, Facebook, Google Maps, Yelp, a br
     messages: [{ role: "user", content: prompt }],
   }, { storeId: store.id });
 
-  const url = parseWebsiteAnswer(answer);
-  await saveSuggestion(env, store.id, url);
+  const { url, confidence } = parseWebsiteAnswerDetail(answer);
+  await saveSuggestion(env, store.id, url, "ai", confidence);
   return { url, source: "ai" };
 }
 
@@ -73,24 +73,56 @@ async function osmWebsite(store: StoreForWebsiteSearch): Promise<string | null> 
   }
 }
 
-async function saveSuggestion(env: Pick<AiEnv, "DB">, storeId: number, url: string | null): Promise<void> {
+async function saveSuggestion(
+  env: Pick<AiEnv, "DB">, storeId: number, url: string | null, source: WebsiteSource, confidence: WebsiteConfidence | null,
+): Promise<void> {
   await env.DB.prepare(`
-    UPDATE stores SET suggested_website_url = ?, website_searched_at = datetime('now') WHERE id = ?
-  `).bind(url, storeId).run();
+    UPDATE stores SET suggested_website_url = ?, suggested_website_source = ?, suggested_website_confidence = ?,
+      website_searched_at = datetime('now') WHERE id = ?
+  `).bind(url, url ? source : null, url ? confidence : null, storeId).run();
 }
 
+export type WebsiteConfidence = "high" | "medium";
+
 export function parseWebsiteAnswer(text: string): string | null {
+  return parseWebsiteAnswerDetail(text).url;
+}
+
+// The answer's URL and confidence; low-confidence answers count as not found
+export function parseWebsiteAnswerDetail(text: string): { url: string | null; confidence: WebsiteConfidence | null } {
+  const none = { url: null, confidence: null };
   const start = text.lastIndexOf("{");
   const end = text.lastIndexOf("}");
-  if (start === -1 || end < start) return null;
+  if (start === -1 || end < start) return none;
   let parsed: { url?: unknown; confidence?: unknown };
   try {
     parsed = JSON.parse(text.slice(start, end + 1));
   } catch {
-    return null;
+    return none;
   }
-  if (typeof parsed.url !== "string" || parsed.confidence === "low") return null;
-  return checkedStoreUrl(parsed.url);
+  if (typeof parsed.url !== "string" || parsed.confidence === "low") return none;
+  const url = checkedStoreUrl(parsed.url);
+  if (!url) return none;
+  return { url, confidence: parsed.confidence === "high" ? "high" : "medium" };
+}
+
+// Words that say nothing about which shop a name is
+const NAME_FILLER = new Set(["the", "and", "of", "co", "company", "shop", "store", "stores", "supply", "goods", "clothing", "menswear", "mens", "inc", "ltd", "llc"]);
+
+// Whether a suggested website's domain carries the store's name: "Standard & Strange" and
+// standardandstrange.com do; "Milworks" and some-directory.com don't. A quick check for review.
+export function websiteMatchesName(storeName: string, url: string): boolean {
+  const host = hostOf(url);
+  if (!host) return false;
+  const label = host.split(".").slice(0, -1).join("").replace(/[^a-z0-9]/g, "");
+  if (!label) return false;
+  const ascii = storeName.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ");
+  const words = ascii.split(/[^a-z0-9]+/).filter(Boolean);
+  const all = words.join("");
+  const core = words.filter((w) => !NAME_FILLER.has(w)).join("");
+  if (all.length >= 4 && (label.includes(all) || (label.length >= 4 && all.includes(label)))) return true;
+  if (core.length >= 4 && (label.includes(core) || (label.length >= 4 && core.includes(label)))) return true;
+  return words.some((w) => w.length >= 5 && !NAME_FILLER.has(w) && label.includes(w));
 }
 
 // An http(s) URL that isn't a listing or social profile, or null
