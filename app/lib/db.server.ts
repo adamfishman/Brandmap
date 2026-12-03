@@ -6,6 +6,7 @@ import { withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
 import { brandMatchKey, cityKey, storeMatchKey } from "./match";
+import { ADMIN_BRAND_LETTERS, brandIndexLetter } from "./brand-letters";
 
 function getDB(context: AppContext) {
   return getEnv(context).DB;
@@ -149,16 +150,116 @@ export async function setBrandActive(context: AppContext, id: number, active: bo
   `).bind(active ? 1 : 0, active ? 1 : 0, id).run();
 }
 
-// Just the columns the admin brands list shows: it lists every brand, and the
-// full rows (notes, URLs, timestamps) more than doubled what each view sent
+// Just the columns the admin brands list shows
 export type AdminBrandRow = Pick<Brand, "id" | "name" | "slug" | "scrape_strategy" | "tags" | "active" | "review_status">;
 
-export async function getAllBrandsAdmin(context: AppContext): Promise<AdminBrandRow[]> {
+export const ADMIN_BRANDS_PAGE_SIZE = 100;
+
+export const ADMIN_BRAND_STATUSES = ["active", "inactive", "pending", "rejected"] as const;
+export type AdminBrandStatus = (typeof ADMIN_BRAND_STATUSES)[number];
+
+export function isAdminBrandStatus(value: string | null): value is AdminBrandStatus {
+  return (ADMIN_BRAND_STATUSES as readonly (string | null)[]).includes(value);
+}
+
+// Every first character (both cases, accented Latin included) that indexes under each
+// letter A–Z. SQLite's UPPER() only folds ASCII and knows nothing of accents, so the
+// letter filter matches the name's raw first character against this list instead.
+const LETTER_INITIALS: Map<string, string[]> = (() => {
+  const map = new Map<string, string[]>();
+  for (let cp = 0x41; cp <= 0x24f; cp++) {
+    const ch = String.fromCodePoint(cp);
+    const letter = brandIndexLetter(ch);
+    if (letter === "#") continue;
+    map.set(letter, [...(map.get(letter) ?? []), ch]);
+  }
+  return map;
+})();
+const ALL_LETTER_INITIALS = [...LETTER_INITIALS.values()].flat();
+
+const BRAND_INITIAL_SQL = `SUBSTR(LTRIM(name), 1, 1)`;
+
+export interface AdminBrandsQuery {
+  status?: AdminBrandStatus;
+  /** "A"–"Z", or "#" for names starting with a digit or symbol. */
+  letter?: string;
+  /** Free-text search over name and slug. */
+  q?: string;
+}
+
+function adminBrandsWhere(query: AdminBrandsQuery) {
+  const clauses: string[] = [];
+  const args: (string | number)[] = [];
+  const q = query.q?.trim();
+  if (q) {
+    clauses.push(`(name LIKE ? ESCAPE '\\' OR slug LIKE ? ESCAPE '\\')`);
+    args.push(likeContains(q), likeContains(q));
+  }
+  if (query.letter) {
+    const initials = query.letter === "#" ? ALL_LETTER_INITIALS : LETTER_INITIALS.get(query.letter) ?? [];
+    // Inlined, not bound: the list comes from code (never user input) and "#" needs
+    // ~300 entries, past D1's 100-parameter limit.
+    const list = initials.map((c) => `'${c.replace(/'/g, "''")}'`).join(", ");
+    clauses.push(`${BRAND_INITIAL_SQL} ${query.letter === "#" ? "NOT IN" : "IN"} (${list})`);
+  }
+  if (query.status === "active") clauses.push(`active = 1`);
+  else if (query.status === "inactive") clauses.push(`active = 0`);
+  else if (query.status) {
+    clauses.push(`review_status = ?`);
+    args.push(query.status);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", args };
+}
+
+// Paged: rendering every brand in one request blows the Workers Free plan CPU limit.
+// Sorting happens in SQL (NOCASE) rather than with localeCompare in the Worker.
+export async function getBrandsAdminPage(
+  context: AppContext,
+  page = 1,
+  pageSize = ADMIN_BRANDS_PAGE_SIZE,
+  query: AdminBrandsQuery = {},
+): Promise<{ brands: AdminBrandRow[]; total: number }> {
   const db = getDB(context);
+  const offset = (Math.max(1, page) - 1) * pageSize;
+  const { where, args } = adminBrandsWhere(query);
+  const [result, count] = await Promise.all([
+    db.prepare(
+      `SELECT id, name, slug, scrape_strategy, tags, active, review_status FROM brands ${where}
+       ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?`
+    ).bind(...args, pageSize, offset).all<AdminBrandRow>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM brands ${where}`).bind(...args).first<{ n: number }>(),
+  ]);
+  return { brands: result.results, total: count?.n ?? 0 };
+}
+
+// Per-status counts for the admin status filter, within the given letter and search.
+export async function getBrandStatusCounts(
+  context: AppContext,
+  query: Pick<AdminBrandsQuery, "letter" | "q"> = {},
+): Promise<Record<AdminBrandStatus, number> & { total: number }> {
+  const db = getDB(context);
+  const { where, args } = adminBrandsWhere(query);
+  const row = await db.prepare(`
+    SELECT COUNT(*) AS total,
+      COALESCE(SUM(active = 1), 0) AS active,
+      COALESCE(SUM(review_status = 'pending'), 0) AS pending,
+      COALESCE(SUM(review_status = 'rejected'), 0) AS rejected
+    FROM brands ${where}
+  `).bind(...args).first<{ total: number; active: number; pending: number; rejected: number }>();
+  const total = row?.total ?? 0;
+  const active = row?.active ?? 0;
+  return { total, active, inactive: total - active, pending: row?.pending ?? 0, rejected: row?.rejected ?? 0 };
+}
+
+// Letters of the index bar that have at least one brand (within the given search).
+export async function getBrandLetters(context: AppContext, q?: string): Promise<string[]> {
+  const db = getDB(context);
+  const { where, args } = adminBrandsWhere({ q });
   const result = await db.prepare(
-    `SELECT id, name, slug, scrape_strategy, tags, active, review_status FROM brands ORDER BY name ASC`
-  ).all<AdminBrandRow>();
-  return result.results;
+    `SELECT DISTINCT ${BRAND_INITIAL_SQL} AS initial FROM brands ${where}`
+  ).bind(...args).all<{ initial: string }>();
+  const present = new Set(result.results.map((r) => brandIndexLetter(r.initial ?? "")));
+  return ADMIN_BRAND_LETTERS.filter((l) => present.has(l));
 }
 
 export async function createBrand(context: AppContext, data: Partial<Brand>): Promise<number> {

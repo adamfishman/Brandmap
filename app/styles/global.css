@@ -1329,14 +1329,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
 
 .admin-letter-index span { color: var(--text-muted); opacity: 0.4; }
 
-.admin-table .admin-letter-row th {
-  padding: 0.4rem 1rem;
-  font-size: 0.75rem;
-  color: var(--accent);
-  scroll-margin-top: 1rem;
+.admin-letter-index span[aria-current] {
+  color: var(--bg, #fff);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  opacity: 1;
 }
-
-.admin-table tr.admin-letter-row:hover th { background: #172137; }
 
 .admin-link {
   font-family: var(--font-mono);
