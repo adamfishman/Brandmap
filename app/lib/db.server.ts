@@ -5,6 +5,7 @@ import { parseTags } from "./types";
 import { withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
+import { CLOSE_CALL_SQL } from "../../worker/review-sql";
 import { brandMatchKey, cityKey, storeMatchKey } from "./match";
 import { ADMIN_BRAND_LETTERS, brandIndexLetter } from "./brand-letters";
 
@@ -756,7 +757,7 @@ export async function getRecentScrapeLogs(context: AppContext, limit = 50) {
 export async function getRejectedBrands(context: AppContext, limit = 300) {
   const db = getDB(context);
   const result = await db.prepare(`
-    SELECT b.id, b.name, b.slug, b.website_url, b.review_note, COUNT(bs.store_id) AS store_count,
+    SELECT b.id, b.name, b.slug, b.website_url, b.review_note, b.fit_score, COUNT(bs.store_id) AS store_count,
            (SELECT GROUP_CONCAT(name, ', ') FROM (
               SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
               WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names
@@ -767,7 +768,7 @@ export async function getRejectedBrands(context: AppContext, limit = 300) {
     ORDER BY b.enriched_at DESC, b.name COLLATE NOCASE
     LIMIT ?
   `).bind(limit).all<{
-    id: number; name: string; slug: string; website_url: string | null; review_note: string | null;
+    id: number; name: string; slug: string; website_url: string | null; review_note: string | null; fit_score: number | null;
     store_count: number; store_names: string | null;
   }>();
   return result.results;
@@ -800,14 +801,25 @@ export async function publishRejectedBrand(context: AppContext, id: number): Pro
   `).bind(id).run();
 }
 
-export async function getWebsiteSuggestions(context: AppContext, limit = 300) {
+export interface WebsiteSuggestion {
+  id: number; name: string; city: string | null; country: string; suggested_website_url: string;
+  source: "osm" | "ai" | null; confidence: "high" | "medium" | null; brand_count: number; brand_names: string | null;
+}
+
+export async function getWebsiteSuggestions(context: AppContext, limit = 300): Promise<WebsiteSuggestion[]> {
   const db = getDB(context);
   const result = await db.prepare(`
-    SELECT id, name, city, country, suggested_website_url FROM stores
-    WHERE active = 1 AND suggested_website_url IS NOT NULL
-    ORDER BY name COLLATE NOCASE
+    SELECT s.id, s.name, s.city, s.country, s.suggested_website_url,
+      s.suggested_website_source AS source, s.suggested_website_confidence AS confidence,
+      (SELECT COUNT(*) FROM brand_stores x WHERE x.store_id = s.id) AS brand_count,
+      (SELECT GROUP_CONCAT(name, ', ') FROM (
+         SELECT b.name FROM brand_stores x JOIN brands b ON b.id = x.brand_id
+         WHERE x.store_id = s.id AND b.review_status IS NULL AND b.active = 1 ORDER BY b.name COLLATE NOCASE LIMIT 3)) AS brand_names
+    FROM stores s
+    WHERE s.active = 1 AND s.suggested_website_url IS NOT NULL
+    ORDER BY s.name COLLATE NOCASE
     LIMIT ?
-  `).bind(limit).all<{ id: number; name: string; city: string | null; country: string; suggested_website_url: string }>();
+  `).bind(limit).all<WebsiteSuggestion>();
   return result.results;
 }
 
@@ -822,5 +834,76 @@ export async function acceptSuggestedWebsite(context: AppContext, storeId: numbe
 
 export async function dismissSuggestedWebsite(context: AppContext, storeId: number): Promise<void> {
   const db = getDB(context);
-  await db.prepare(`UPDATE stores SET suggested_website_url = NULL WHERE id = ?`).bind(storeId).run();
+  await db.prepare(`
+    UPDATE stores SET suggested_website_url = NULL, suggested_website_source = NULL, suggested_website_confidence = NULL
+    WHERE id = ?
+  `).bind(storeId).run();
+}
+
+// ── Review queue (research triage) ───────────────────────────
+
+export interface CloseCallBrand {
+  id: number; name: string; fit_score: number | null; review_note: string | null;
+  website_url: string | null; instagram_url: string | null; sustainability_notes: string | null; tags: string;
+  store_count: number; store_names: string | null;
+}
+
+// Researched discovered brands that scored between the publish and reject bands (or got no
+// score), waiting for an admin: best scores first
+export async function getCloseCallBrands(context: AppContext, limit = 200): Promise<CloseCallBrand[]> {
+  const db = getDB(context);
+  const result = await db.prepare(`
+    SELECT b.id, b.name, b.fit_score, b.review_note, b.website_url, b.instagram_url, b.sustainability_notes, b.tags,
+      (SELECT COUNT(*) FROM brand_stores x WHERE x.brand_id = b.id) AS store_count,
+      (SELECT GROUP_CONCAT(name, ', ') FROM (
+         SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
+         WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names
+    FROM brands b
+    WHERE b.review_status = 'pending' AND b.merged_into_id IS NULL AND ${CLOSE_CALL_SQL}
+    ORDER BY b.fit_score IS NULL, b.fit_score DESC, b.name COLLATE NOCASE
+    LIMIT ?
+  `).bind(limit).all<CloseCallBrand>();
+  return result.results;
+}
+
+export async function countCloseCallBrands(context: AppContext): Promise<number> {
+  const row = await getDB(context).prepare(`
+    SELECT COUNT(*) AS n FROM brands b
+    WHERE b.review_status = 'pending' AND b.merged_into_id IS NULL AND ${CLOSE_CALL_SQL}
+  `).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+// Discovered brands that research published on its own lately, newest first, to spot-check
+export async function getAutoPublishedBrands(context: AppContext, days = 14, limit = 100) {
+  const db = getDB(context);
+  const result = await db.prepare(`
+    SELECT id, name, fit_score, review_note, website_url, auto_published_at FROM brands
+    WHERE auto_published_at > datetime('now', ?) AND review_status IS NULL AND active = 1 AND merged_into_id IS NULL
+    ORDER BY auto_published_at DESC, id DESC
+    LIMIT ?
+  `).bind(`-${days} days`, limit).all<{
+    id: number; name: string; fit_score: number | null; review_note: string | null; website_url: string | null; auto_published_at: string;
+  }>();
+  return result.results;
+}
+
+// An admin's call on a close call: publish it with the links store scrapes kept for it
+export async function publishPendingBrand(context: AppContext, id: number): Promise<void> {
+  await getDB(context).prepare(`
+    UPDATE brands SET active = 1, include_in_global = 1, review_status = NULL, updated_at = datetime('now')
+    WHERE id = ? AND review_status = 'pending'
+  `).bind(id).run();
+}
+
+// An admin's "no" on a pending brand, or on one research published: hidden, links kept, so
+// "Publish anyway" can still restore it. Research's own reason is kept after the admin's.
+export async function rejectBrandInReview(context: AppContext, id: number): Promise<void> {
+  await getDB(context).prepare(`
+    UPDATE brands SET active = 0, review_status = 'rejected',
+      review_note = 'Rejected in review' || CASE WHEN review_note IS NOT NULL AND review_note != ''
+        THEN ' (research said: ' || review_note || ')' ELSE '' END,
+      updated_at = datetime('now')
+    WHERE id = ? AND (review_status = 'pending' OR (review_status IS NULL AND auto_published_at IS NOT NULL))
+  `).bind(id).run();
 }

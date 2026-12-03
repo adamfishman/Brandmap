@@ -89,7 +89,7 @@ wrangler secret put ANTHROPIC_API_KEY      # Required for every Claude task (scr
 wrangler secret put BRAVE_SEARCH_API_KEY   # Only for Workers AI models set to search with Brave
 ```
 
-`ENVIRONMENT`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AI_GATEWAY_ID`, `WORKERS_AI_DAILY_NEURONS` and `BRAVE_MONTHLY_SEARCHES` are set in `wrangler.toml` under `[vars]`.
+`ENVIRONMENT`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AI_GATEWAY_ID`, `WORKERS_AI_DAILY_NEURONS`, `BRAVE_MONTHLY_SEARCHES` and `BRAND_RESEARCH_DAILY` are set in `wrangler.toml` under `[vars]`.
 
 ## Deploying
 
@@ -106,7 +106,7 @@ The `/admin` routes are protected by Cloudflare Access. Create an Access applica
   - Set `store_locator_url` to the page the scraper should hit
 - **Edit a brand** — `/admin/brands/{id}` — update fields, link/unlink stores manually
 - **Create/edit stores** — `/admin/stores/new` and `/admin/stores/{id}`
-- **Review discoveries** — `/admin/review` — override auto-rejected brands, accept or dismiss suggested store websites
+- **Review discoveries** — `/admin/review` — decide close calls, watch what's waiting for research, spot-check automatic publishes, override auto-rejected brands, and accept or dismiss suggested store websites (see [Reviewing discovered brands](#reviewing-discovered-brands))
 - **View scrape logs** — `/admin/logs` — brand stockist and store-site scrapes, including the ones running now
 - **Choose AI models** — `/admin/ai-models` — model and effort per AI task, and the list of models to choose from
 - **See AI usage** — `/admin/ai-usage` — tokens, web searches and estimated cost per task and model
@@ -148,12 +148,24 @@ A batch stops at the first error that every later item would hit too: no Anthrop
 
 | Task | What it does |
 |---|---|
+| Research discovered brands | Queues research for the best unresearched leads, `BRAND_RESEARCH_DAILY` a day (10 in `wrangler.toml`; `0` turns it off). See below. |
 | Geocode | Fills `lat`/`lng` from OpenStreetMap Nominatim (1 request/sec): street address first, then the shop by name in its city, then the city centre. `stores.geocode_status` records `exact`, `approx` (city centre — drawn as a dashed circle on the map), `manual` (edited in admin) or `failed`. Clear a store's coordinates in admin to re-queue it. |
-| Find websites | For stores with no website, OpenStreetMap is asked first: one Nominatim lookup of the shop by name in its city (`osmStoreWebsite` in `worker/geocode.ts`), taking its `website` (or `contact:website`) tag if the place is a shop whose name matches. That costs no AI call or search. Otherwise the AI with web search looks for the store's own site. Results land in `stores.suggested_website_url` and wait in `/admin/review`; nothing is applied automatically. Each store is searched once. |
+| Find websites | For stores with no website, OpenStreetMap is asked first: one Nominatim lookup of the shop by name in its city (`osmStoreWebsite` in `worker/geocode.ts`), taking its `website` (or `contact:website`) tag if the place is a shop whose name matches. That costs no AI call or search. Otherwise the AI with web search looks for the store's own site. Results land in `stores.suggested_website_url`, with where they came from (`osm` or `ai`) and the AI's confidence (`high` or `medium`) in `suggested_website_source` and `suggested_website_confidence` (migration `0011`), and wait in `/admin/review`; nothing is applied automatically. Each store is searched once. |
 | Scrape store sites | Reads a store's website for the brands it carries: Shopify's public `/products.json` vendor list when available, otherwise Claude reads the store's brands/designers page. Known brands are linked with `source='store_site'`, `confirmed=0`; unknown brands are created hidden with `review_status='pending'`. Stores are re-scraped every 30 days. |
-| Enrich brands | The AI with web search fills in a brand's website, Instagram, store locator, description and tags (`worker/brand-enrich.ts`). Wikidata is asked first (`worker/wikidata.ts`, free and keyless): if it has an item with the brand's name whose description reads like a brand or maker, its official website and Instagram go into the prompt for the AI to check, and the AI gets 2 searches instead of 4. The AI still runs, since it judges the fit and finds the store locator. The daily batch only does this for curated brands with blank fields. Brands discovered on store sites wait, hidden, on `/admin/review` (most widely stocked first) until you pick one and press Research, so AI spend goes on brands you chose. A researched discovered brand is published automatically, or rejected with a reason in `review_note` if they aren't a brand or don't fit Brandmap (fast fashion, mass-market, no evidence of quality). A discovered brand whose website matches an existing brand is merged into it. Curated brands only get empty fields filled and are never rejected. Each brand is enriched once; "Fill in from web" on a brand's admin page runs it again. |
+| Enrich brands | The AI with web search fills in a brand's website, Instagram, store locator, description and tags (`worker/brand-enrich.ts`). Wikidata is asked first (`worker/wikidata.ts`, free and keyless): if it has an item with the brand's name whose description reads like a brand or maker, its official website and Instagram go into the prompt for the AI to check, and the AI gets 2 searches instead of 4. The AI still runs, since it judges the fit and finds the store locator. The daily batch only does this for curated brands with blank fields. Brands discovered on store sites are researched too, but only the day's best leads (see [Reviewing discovered brands](#reviewing-discovered-brands)), or one you pick on `/admin/review`. Research gives a discovered brand a fit score from 0 to 100 (`brands.fit_score`) and a one-line reason (`review_note`). At 75 or more it is published automatically (`auto_published_at` is set); under 40, or not a brand at all, it is rejected; in between it stays pending as a close call for you to decide. A discovered brand whose website matches an existing brand is merged into it. Curated brands only get empty fields filled and are never rejected. Each brand is enriched once; "Fill in from web" on a brand's admin page runs it again. |
 
 Auto-rejected brands are listed on `/admin/review` with their reason; "Publish anyway" (or switching the brand to active) overrides it. Store scrapes keep linking rejected brands, hidden, so an override restores all their stores. Enrichment saves a brand's store locator URL but leaves `scrape_strategy` as `manual`; set it in admin to add the brand to the weekly stockist scrape.
+
+### Reviewing discovered brands
+
+`/admin/review` puts a pending brand in one of these places (`worker/brand-triage.ts`):
+
+- **Your call**: researched brands scoring 40 to 74, or ones research couldn't score, best score first, with the reason, description, tags and links. Publish or reject each.
+- **Waiting for research**: unresearched brands, ranked for free by the stores that carry them. A lead is strong when two or more of those stores already carry three or more Brandmap brands, and the reason names a few of them. The nightly cron researches the top `BRAND_RESEARCH_DAILY` of these; "Research next 10" and "Research now" do it on demand. With Claude Haiku and web search this costs about $0.04 a brand at most, so roughly $0.40 a day at the default.
+- **Set aside**: names that aren't brands (gift cards, shipping, a bare category like "Accessories", garbled text, a number). These are never researched; "Reject all" rejects them with the reason.
+- **Published automatically, last 14 days**: brands research published on its own, to spot-check; Unpublish rejects one.
+
+Suggested store websites are sorted strongest first: a domain that carries the store's name and came from OpenStreetMap or a high-confidence search is a strong match, and "Accept the strong matches" takes all of them at once.
 
 ## AI models and usage
 

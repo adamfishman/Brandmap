@@ -36,10 +36,11 @@ export interface StoreScrapeMessage {
   logId: number;
 }
 
-// A website search or brand enrichment from the daily maintenance run (worker/maintenance.ts)
+// A website search or brand enrichment from the daily maintenance run (worker/maintenance.ts),
+// or research of a discovered brand (worker/brand-triage.ts)
 export interface MaintenanceMessage {
   kind: "maintenance";
-  task: QueuedMaintenanceTask;
+  task: QueuedMaintenanceTask | "research_brands";
   id: number;
 }
 

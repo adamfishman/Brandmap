@@ -343,6 +343,7 @@ describe('daily maintenance', () => {
     expect(sent).toEqual([
       { kind: 'maintenance', task: 'websites', id: 1 },
       { kind: 'maintenance', task: 'enrich_brands', id: 5 },
+      { kind: 'maintenance', task: 'research_brands', id: 6 },
     ]);
     // Only geocoding (Nominatim) runs in the cron itself
     expect(fetchMock.mock.calls.every(([url]) => String(url).includes('nominatim'))).toBe(true);
