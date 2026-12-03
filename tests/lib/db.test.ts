@@ -7,7 +7,6 @@ import {
   getAllBrands,
   getBrandBySlug,
   getBrandById,
-  getAllBrandsAdmin,
   setBrandActive,
   createBrand,
   updateBrand,
@@ -17,6 +16,9 @@ import {
   getMapData,
   getStoreById,
   getAllStoresAdmin,
+  getBrandsAdminPage,
+  getBrandStatusCounts,
+  getBrandLetters,
   getStoreStatusCounts,
   setStoresActive,
   getStoreCountries,
@@ -32,6 +34,7 @@ import {
   removeBrandStoreCollab,
   getRecentScrapeLogs,
 } from '~/lib/db.server';
+import { brandIndexLetter } from '~/lib/brand-letters';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -177,13 +180,13 @@ describe('getBrandById', () => {
   });
 });
 
-describe('getAllBrandsAdmin', () => {
+describe('getBrandsAdminPage columns', () => {
   it('returns all brands including inactive, sorted by name', async () => {
     const { db, ctx } = fresh();
     await insertBrand(db, { id: 1, name: 'Beta', slug: 'beta', active: 0 });
     await insertBrand(db, { id: 2, name: 'Alpha', slug: 'alpha', active: 1 });
 
-    const brands = await getAllBrandsAdmin(ctx);
+    const { brands } = await getBrandsAdminPage(ctx);
     expect(brands).toHaveLength(2);
     expect(brands[0].name).toBe('Alpha');
     expect(brands[1].name).toBe('Beta');
@@ -403,6 +406,58 @@ describe('getStoreById', () => {
     const store = await getStoreById(ctx, 7);
     expect(store).not.toBeNull();
     expect(store!.active).toBe(0);
+  });
+});
+
+describe('getBrandsAdminPage', () => {
+  async function seed(db: D1Database) {
+    const names = ['alden', 'Barbour', 'Écru Studio', '3sixteen', 'Beams', 'Engineered Garments'];
+    for (const [i, name] of names.entries()) await insertBrand(db, { id: i + 1, name, active: i % 2 });
+    await db.prepare(`UPDATE brands SET review_status = 'pending' WHERE id = 2`).run();
+  }
+
+  it('sorts case-insensitively and pages with the full total', async () => {
+    const { db, ctx } = fresh();
+    await seed(db);
+    const p1 = await getBrandsAdminPage(ctx, 1, 4);
+    const p2 = await getBrandsAdminPage(ctx, 2, 4);
+    expect(p1.brands.map((b) => b.name)).toEqual(['3sixteen', 'alden', 'Barbour', 'Beams']);
+    expect(p2.brands).toHaveLength(2);
+    expect(p1.total).toBe(6);
+  });
+
+  it('filters by letter, folding accents, with # for digits and symbols', async () => {
+    const { db, ctx } = fresh();
+    await seed(db);
+    const e = await getBrandsAdminPage(ctx, 1, 50, { letter: 'E' });
+    const hash = await getBrandsAdminPage(ctx, 1, 50, { letter: '#' });
+    const a = await getBrandsAdminPage(ctx, 1, 50, { letter: 'A' });
+    expect(e.brands.map((b) => b.name).sort()).toEqual(['Engineered Garments', 'Écru Studio']);
+    expect(hash.brands.map((b) => b.name)).toEqual(['3sixteen']);
+    expect(a.brands.map((b) => b.name)).toEqual(['alden']);
+  });
+
+  it('filters by search and status', async () => {
+    const { db, ctx } = fresh();
+    await seed(db);
+    expect((await getBrandsAdminPage(ctx, 1, 50, { q: 'bar' })).brands.map((b) => b.id)).toEqual([2]);
+    expect((await getBrandsAdminPage(ctx, 1, 50, { status: 'pending' })).brands.map((b) => b.id)).toEqual([2]);
+    expect((await getBrandsAdminPage(ctx, 1, 50, { status: 'active' })).total).toBe(3);
+  });
+
+  it('counts statuses and lists present letters', async () => {
+    const { db, ctx } = fresh();
+    await seed(db);
+    expect(await getBrandStatusCounts(ctx)).toEqual({ total: 6, active: 3, inactive: 3, pending: 1, rejected: 0 });
+    expect((await getBrandStatusCounts(ctx, { letter: 'B' })).total).toBe(2);
+    expect(await getBrandLetters(ctx)).toEqual(['A', 'B', 'E', '#']);
+    expect(await getBrandLetters(ctx, 'bea')).toEqual(['B']);
+  });
+
+  it('indexes names by their unaccented first letter', () => {
+    expect(brandIndexLetter(' écru')).toBe('E');
+    expect(brandIndexLetter('ßtudio')).toBe('S');
+    expect(brandIndexLetter('3sixteen')).toBe('#');
   });
 });
 
