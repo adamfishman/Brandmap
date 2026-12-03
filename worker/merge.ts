@@ -6,7 +6,9 @@
  * The loser is kept, inactive, with merged_into_id set, so its old URL redirects and a
  * later scrape that names it lands on the survivor. Each merge is logged in `merges` with
  * a JSON snapshot of the loser, its links and collabs, and of the survivor's fields and
- * shared links the merge may change, taken in the same batch before anything moves. Each merge is one list of statements, so several can share one D1 batch:
+ * shared links the merge may change, taken in the same batch before anything moves. Each list in
+ * it is wrapped in json(): newer SQLite (3.5x, as in better-sqlite3 13.2) no longer keeps a
+ * subquery's json_group_array as JSON inside json_object, and would save it as a quoted string. Each merge is one list of statements, so several can share one D1 batch:
  * all or nothing, and one subrequest.
  */
 
@@ -33,20 +35,20 @@ export function brandMergeStatements(db: DB, loserId: number, survivorId: number
           'include_in_global', b.include_in_global, 'website_url', b.website_url, 'instagram_url', b.instagram_url,
           'store_locator_url', b.store_locator_url, 'sustainability_notes', b.sustainability_notes,
           'scrape_strategy', b.scrape_strategy, 'tags', b.tags),
-        'links', (SELECT json_group_array(json_object('store_id', store_id, 'confirmed', confirmed, 'source', source,
-          'relationship', relationship, 'mainline', mainline, 'created_at', created_at)) FROM brand_stores WHERE brand_id = b.id),
-        'collabs', (SELECT json_group_array(json_object('store_id', bs.store_id, 'partner_name', c.partner_name,
+        'links', json((SELECT json_group_array(json_object('store_id', store_id, 'confirmed', confirmed, 'source', source,
+          'relationship', relationship, 'mainline', mainline, 'created_at', created_at)) FROM brand_stores WHERE brand_id = b.id)),
+        'collabs', json((SELECT json_group_array(json_object('store_id', bs.store_id, 'partner_name', c.partner_name,
           'partner_brand_id', c.partner_brand_id)) FROM brand_store_collabs c JOIN brand_stores bs ON bs.id = c.brand_store_id
-          WHERE bs.brand_id = b.id),
-        'partner_of', (SELECT json_group_array(id) FROM brand_store_collabs WHERE partner_brand_id = b.id),
+          WHERE bs.brand_id = b.id)),
+        'partner_of', json((SELECT json_group_array(id) FROM brand_store_collabs WHERE partner_brand_id = b.id)),
         -- The survivor's fields and shared links as they were, since the merge below may change them
         'survivor', json_object('website_url', v.website_url, 'instagram_url', v.instagram_url,
           'store_locator_url', v.store_locator_url, 'sustainability_notes', v.sustainability_notes, 'tags', v.tags,
           'review_status', v.review_status, 'active', v.active, 'include_in_global', v.include_in_global,
           'scrape_strategy', v.scrape_strategy),
-        'survivor_links', (SELECT json_group_array(json_object('store_id', t.store_id, 'confirmed', t.confirmed,
+        'survivor_links', json((SELECT json_group_array(json_object('store_id', t.store_id, 'confirmed', t.confirmed,
           'mainline', t.mainline, 'relationship', t.relationship)) FROM brand_stores t
-          WHERE t.brand_id = v.id AND t.store_id IN (SELECT store_id FROM brand_stores WHERE brand_id = b.id)))
+          WHERE t.brand_id = v.id AND t.store_id IN (SELECT store_id FROM brand_stores WHERE brand_id = b.id))))
       FROM brands b, brands v WHERE b.id = ? AND v.id = ?
     `).bind(survivorId, meta.tier, meta.reason ?? null, meta.method, loserId, survivorId),
     // Links keep their created_at, so the Stats page doesn't count moved links as new
@@ -134,19 +136,19 @@ export function storeMergeStatements(db: DB, loserId: number, survivorId: number
           'state_region', s.state_region, 'country', s.country, 'postal_code', s.postal_code, 'lat', s.lat, 'lng', s.lng,
           'geocode_status', s.geocode_status, 'website_url', s.website_url, 'instagram_url', s.instagram_url,
           'phone', s.phone, 'hours', s.hours, 'google_place_id', s.google_place_id, 'active', s.active),
-        'links', (SELECT json_group_array(json_object('brand_id', brand_id, 'confirmed', confirmed, 'source', source,
-          'relationship', relationship, 'mainline', mainline, 'created_at', created_at)) FROM brand_stores WHERE store_id = s.id),
-        'collabs', (SELECT json_group_array(json_object('brand_id', bs.brand_id, 'partner_name', c.partner_name,
+        'links', json((SELECT json_group_array(json_object('brand_id', brand_id, 'confirmed', confirmed, 'source', source,
+          'relationship', relationship, 'mainline', mainline, 'created_at', created_at)) FROM brand_stores WHERE store_id = s.id)),
+        'collabs', json((SELECT json_group_array(json_object('brand_id', bs.brand_id, 'partner_name', c.partner_name,
           'partner_brand_id', c.partner_brand_id, 'store_exclusive', c.store_exclusive)) FROM brand_store_collabs c
-          JOIN brand_stores bs ON bs.id = c.brand_store_id WHERE bs.store_id = s.id),
+          JOIN brand_stores bs ON bs.id = c.brand_store_id WHERE bs.store_id = s.id)),
         -- The survivor's fields and shared links as they were, since the merge below may change them
         'survivor', json_object('address', v.address, 'city', v.city, 'state_region', v.state_region,
           'postal_code', v.postal_code, 'lat', v.lat, 'lng', v.lng, 'geocode_status', v.geocode_status,
           'website_url', v.website_url, 'instagram_url', v.instagram_url, 'phone', v.phone, 'hours', v.hours,
           'google_place_id', v.google_place_id, 'match_key', v.match_key, 'city_key', v.city_key),
-        'survivor_links', (SELECT json_group_array(json_object('brand_id', t.brand_id, 'confirmed', t.confirmed,
+        'survivor_links', json((SELECT json_group_array(json_object('brand_id', t.brand_id, 'confirmed', t.confirmed,
           'mainline', t.mainline, 'relationship', t.relationship)) FROM brand_stores t
-          WHERE t.store_id = v.id AND t.brand_id IN (SELECT brand_id FROM brand_stores WHERE store_id = s.id)))
+          WHERE t.store_id = v.id AND t.brand_id IN (SELECT brand_id FROM brand_stores WHERE store_id = s.id))))
       FROM stores s, stores v WHERE s.id = ? AND v.id = ?
     `).bind(survivorId, meta.tier, meta.reason ?? null, meta.method, loserId, survivorId),
     db.prepare(`
