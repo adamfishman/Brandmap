@@ -181,6 +181,11 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   // every store and link, so it runs here once a day rather than on each review page load.
   try {
     await rankPendingBrands(env);
+  } catch (e) {
+    // Research is still queued below, from the last saved ranking
+    console.error("brand lead ranking failed", e);
+  }
+  try {
     await queueBrandResearch(env, dailyResearchLimit(env));
   } catch (e) {
     console.error("brand research queueing failed", e);

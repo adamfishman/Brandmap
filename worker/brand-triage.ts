@@ -157,15 +157,20 @@ export async function rankPendingBrands(env: Pick<Env, "DB">): Promise<void> {
         OR brand_leads.good_store_count IS NOT excluded.good_store_count
         OR brand_leads.store_names IS NOT excluded.store_names
     `),
+    env.DB.prepare(`
+      INSERT INTO lead_rankings (id, ranked_at) VALUES (1, datetime('now'))
+      ON CONFLICT (id) DO UPDATE SET ranked_at = excluded.ranked_at
+    `),
   ]);
 }
 
 // Every unresearched pending brand with its lead, best first, from the saved ranking: about
 // three rows read per pending brand. `withDetails` adds the curated brands stocked alongside
-// (one extra query) for the first that many rows only. Ranks first if nothing is saved yet.
+// (one extra query) for the first that many rows only. Ranks first if no ranking has run yet;
+// an empty brand_leads alone means nothing was waiting at the last ranking.
 export async function loadPendingLeads(env: Pick<Env, "DB">, withDetails = 0): Promise<PendingLead[]> {
-  const saved = await env.DB.prepare(`SELECT 1 AS ok FROM brand_leads LIMIT 1`).first();
-  if (!saved) await rankPendingBrands(env);
+  const ran = await env.DB.prepare(`SELECT 1 AS ok FROM lead_rankings WHERE id = 1`).first();
+  if (!ran) await rankPendingBrands(env);
   const { results } = await env.DB.prepare(`
     SELECT b.id, b.name, b.enriched_at, l.brand_id IS NOT NULL AS ranked,
       COALESCE(l.store_count, 0) AS store_count, COALESCE(l.good_store_count, 0) AS good_store_count, l.store_names

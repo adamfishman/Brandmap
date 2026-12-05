@@ -213,6 +213,18 @@ describe('pending leads and research queue', () => {
     ]);
   });
 
+  it('ranks on a page load only before any ranking has run', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    // Nothing waiting at the last ranking: brand_leads is empty, but a ranking ran
+    await rankPendingBrands(env);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM brand_leads`).first('n')).toBe(0);
+    await pending(db, 11, 'Anatomica', [1, 2]);
+    const leads = await loadPendingLeads(env);
+    expect(leads.map((l) => [l.name, l.ranked, l.lead.level])).toEqual([['Anatomica', false, 'weak']]);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM brand_leads`).first('n')).toBe(0);
+  });
+
   it('drops brands no longer waiting and rewrites only changed rows', async () => {
     const { db, env } = freshEnv();
     await seed(db);
@@ -228,11 +240,10 @@ describe('pending leads and research queue', () => {
     const results = await rankPendingBrands(env).then(() => db.prepare(`SELECT * FROM brand_leads`).all().then((r) => r.results));
     expect(results).toEqual([{ brand_id: 10, store_count: 2, good_store_count: 1, store_names: 'Good Shop\u001fGeneral Store' }]);
 
-    // Nothing changed: the upsert writes nothing
-    const before = db.prepare(`SELECT total_changes() AS n`);
-    const n0 = await before.first('n');
+    // Nothing changed: the only write is the ranking time
+    const n0 = await db.prepare(`SELECT total_changes() AS n`).first<number>('n');
     await rankPendingBrands(env);
-    expect(await db.prepare(`SELECT total_changes() AS n`).first('n')).toBe(n0);
+    expect(await db.prepare(`SELECT total_changes() AS n`).first('n')).toBe(n0! + 1);
   });
 
   it('rejects only names that are still set aside', async () => {
@@ -444,10 +455,11 @@ describe('review page', () => {
     const { action, loader } = await import('~/routes/_admin.admin.review');
     const ctx = (await import('../mocks/context')).contextWithEnv(env);
     const load = async () => loader(routeArgs({ request: await adminRequest(), context: ctx, params: {} })) as any;
-    expect(await load()).toMatchObject({ waitingCount: 2, unranked: 1 });
+    expect(await load()).toMatchObject({ waitingCount: 2, unranked: 1, researchable: 1 });
+    expect((await load()).waiting.map((b: any) => [b.name, b.ranked])).toEqual([['Anatomica', true], ['Newcomer', false]]);
     expect(await action(routeArgs({ request: await adminRequest(form({ _action: 'rank_leads' })), context: ctx, params: {} })))
       .toEqual({ ok: true, message: 'Ranked every waiting brand again.' });
-    expect(await load()).toMatchObject({ waitingCount: 2, unranked: 0, strongLeads: 2 });
+    expect(await load()).toMatchObject({ waitingCount: 2, unranked: 0, researchable: 2, strongLeads: 2 });
   });
 
   it('researches one brand on demand and reports a close call', async () => {
