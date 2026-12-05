@@ -5,7 +5,8 @@ import { makeD1 } from '../mocks/d1';
 import { makeContext, routeArgs } from '../mocks/context';
 import { ACCESS_ENV, signAccessJwt, stubAccessCerts } from '../mocks/access';
 import {
-  dailyResearchLimit, loadPendingLeads, queueBrandResearch, rejectSetAside, runBrandResearch, setAsideReason, triageLead,
+  dailyResearchLimit, loadPendingLeads, queueBrandResearch, rankPendingBrands, rejectSetAside, runBrandResearch, setAsideReason,
+  triageLead,
 } from '../../worker/brand-triage';
 import { applyEnrichment, fitScore } from '../../worker/brand-enrich';
 import { findStoreWebsite, parseWebsiteAnswerDetail, websiteMatchesName } from '../../worker/website-finder';
@@ -179,6 +180,59 @@ describe('pending leads and research queue', () => {
       ? Response.json({ search: [] }) : new Response('boom', { status: 500 })));
     await runBrandResearch(env, 11);
     expect(await row(db, 11)).toMatchObject({ review_status: 'pending', enriched_at: null });
+  });
+
+  it('reads leads from the saved ranking, ranking once when nothing is saved', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    await pending(db, 11, 'Anatomica', [1, 2]);
+    await pending(db, 10, 'Lonely Label', [3]);
+    expect((await loadPendingLeads(env)).map((l) => [l.name, l.lead.level, l.ranked])).toEqual([
+      ['Anatomica', 'strong', true], ['Lonely Label', 'weak', true],
+    ]);
+    expect(await db.prepare(`SELECT brand_id, store_count, good_store_count, store_names FROM brand_leads ORDER BY brand_id`).all().then((r) => r.results))
+      .toEqual([
+        { brand_id: 10, store_count: 1, good_store_count: 0, store_names: 'General Store' },
+        { brand_id: 11, store_count: 2, good_store_count: 2, store_names: 'Fine Shop\u001fGood Shop' },
+      ]);
+
+    // New links wait for the next ranking; a brand found meanwhile sorts last and isn't researched
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (10, 1), (10, 2)`).run();
+    await pending(db, 12, 'Newcomer', [1, 2]);
+    let leads = await loadPendingLeads(env);
+    expect(leads.map((l) => [l.name, l.store_count, l.ranked])).toEqual([
+      ['Anatomica', 2, true], ['Lonely Label', 1, true], ['Newcomer', 0, false],
+    ]);
+    expect(leads[2].lead).toEqual({ level: 'weak', rank: -0.5, reason: 'Found since the last ranking; ranked tonight' });
+    expect((await queueBrandResearch(env, 10)).names).toEqual(['Anatomica', 'Lonely Label']);
+
+    await rankPendingBrands(env);
+    leads = await loadPendingLeads(env);
+    expect(leads.map((l) => [l.name, l.store_count, l.lead.level])).toEqual([
+      ['Lonely Label', 3, 'strong'], ['Anatomica', 2, 'strong'], ['Newcomer', 2, 'strong'],
+    ]);
+  });
+
+  it('drops brands no longer waiting and rewrites only changed rows', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    await pending(db, 10, 'Lonely Label', [3]);
+    await pending(db, 11, 'Anatomica', [1, 2]);
+    await pending(db, 12, 'Held', [1]);
+    await rankPendingBrands(env);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM brand_leads`).first('n')).toBe(3);
+
+    await db.prepare(`UPDATE brands SET review_status = NULL, active = 1 WHERE id = 11`).run();
+    await db.prepare(`UPDATE brands SET fit_score = 55, enriched_at = datetime('now') WHERE id = 12`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (10, 1)`).run();
+    const results = await rankPendingBrands(env).then(() => db.prepare(`SELECT * FROM brand_leads`).all().then((r) => r.results));
+    expect(results).toEqual([{ brand_id: 10, store_count: 2, good_store_count: 1, store_names: 'Good Shop\u001fGeneral Store' }]);
+
+    // Nothing changed: the upsert writes nothing
+    const before = db.prepare(`SELECT total_changes() AS n`);
+    const n0 = await before.first('n');
+    await rankPendingBrands(env);
+    expect(await db.prepare(`SELECT total_changes() AS n`).first('n')).toBe(n0);
   });
 
   it('rejects only names that are still set aside', async () => {
@@ -379,6 +433,21 @@ describe('review page', () => {
     await run({ _action: 'reject_pending', id: '10' });
     expect((await row(db, 10)).review_status).toBe('rejected');
     expect((await run({ _action: 'queue_research' })).message).toBe('Nothing left to research.');
+  });
+
+  it('ranks leads again on request', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    await pending(db, 10, 'Anatomica', [1, 2]);
+    await rankPendingBrands(env);
+    await pending(db, 11, 'Newcomer', [1, 2]);
+    const { action, loader } = await import('~/routes/_admin.admin.review');
+    const ctx = (await import('../mocks/context')).contextWithEnv(env);
+    const load = async () => loader(routeArgs({ request: await adminRequest(), context: ctx, params: {} })) as any;
+    expect(await load()).toMatchObject({ waitingCount: 2, unranked: 1 });
+    expect(await action(routeArgs({ request: await adminRequest(form({ _action: 'rank_leads' })), context: ctx, params: {} })))
+      .toEqual({ ok: true, message: 'Ranked every waiting brand again.' });
+    expect(await load()).toMatchObject({ waitingCount: 2, unranked: 0, strongLeads: 2 });
   });
 
   it('researches one brand on demand and reports a close call', async () => {

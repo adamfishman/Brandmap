@@ -7,7 +7,6 @@ import {
   ADMIN_BRANDS_PAGE_SIZE,
   getBrandLetters,
   getBrandsAdminPage,
-  getBrandStatusCounts,
   isAdminBrandStatus,
   setBrandActive,
 } from "~/lib/db.server";
@@ -32,9 +31,8 @@ export async function loader({ request, url, context }: LoaderFunctionArgs) {
   const letter = isAdminBrandLetter(letterParam) ? letterParam : undefined;
   const q = params.get("q")?.trim() || undefined;
 
-  const [{ brands, total }, statusCounts, letters] = await Promise.all([
+  const [{ brands, total, statusCounts }, letters] = await Promise.all([
     getBrandsAdminPage(context, page, ADMIN_BRANDS_PAGE_SIZE, { status, letter, q }),
-    getBrandStatusCounts(context, { letter, q }),
     getBrandLetters(context, q),
   ]);
   return {

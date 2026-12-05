@@ -213,24 +213,26 @@ function adminBrandsWhere(query: AdminBrandsQuery) {
 }
 
 // Paged: rendering every brand in one request blows the Workers Free plan CPU limit.
-// Sorting happens in SQL (NOCASE) rather than with localeCompare in the Worker.
+// Sorting happens in SQL (NOCASE) rather than with localeCompare in the Worker. The total comes
+// from the per-status counts, which the page shows anyway: each query here reads every brand.
 export async function getBrandsAdminPage(
   context: AppContext,
   page = 1,
   pageSize = ADMIN_BRANDS_PAGE_SIZE,
   query: AdminBrandsQuery = {},
-): Promise<{ brands: AdminBrandRow[]; total: number }> {
+): Promise<{ brands: AdminBrandRow[]; total: number; statusCounts: Record<AdminBrandStatus, number> & { total: number } }> {
   const db = getDB(context);
   const offset = (Math.max(1, page) - 1) * pageSize;
   const { where, args } = adminBrandsWhere(query);
-  const [result, count] = await Promise.all([
+  const [result, statusCounts] = await Promise.all([
     db.prepare(
       `SELECT id, name, slug, scrape_strategy, tags, active, review_status FROM brands ${where}
        ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?`
     ).bind(...args, pageSize, offset).all<AdminBrandRow>(),
-    db.prepare(`SELECT COUNT(*) AS n FROM brands ${where}`).bind(...args).first<{ n: number }>(),
+    getBrandStatusCounts(context, { letter: query.letter, q: query.q }),
   ]);
-  return { brands: result.results, total: count?.n ?? 0 };
+  const total = query.status ? statusCounts[query.status] : statusCounts.total;
+  return { brands: result.results, total, statusCounts };
 }
 
 // Per-status counts for the admin status filter, within the given letter and search.

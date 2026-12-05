@@ -20,7 +20,7 @@ import { queueStoreScrapes, type MaintenanceMessage } from "./scrape-queue";
 import { activeScrapeIdsSql } from "./scrape-log";
 import { findStoreWebsite } from "./website-finder";
 import { enrichBrand, ENRICH_PENDING_WHERE } from "./brand-enrich";
-import { dailyResearchLimit, queueBrandResearch, runBrandResearch } from "./brand-triage";
+import { dailyResearchLimit, queueBrandResearch, rankPendingBrands, runBrandResearch } from "./brand-triage";
 import { isStopError, recentStopError } from "./ai-models";
 import { brandMatchKey, cityKey, storeMatchKey } from "../app/lib/match";
 
@@ -177,8 +177,10 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   await runMaintenanceBatch(env, "store_brands", { maxItems: 40, maxMs: 3 * 60_000 });
   await queueMaintenance(env, "websites", 25);
   await queueMaintenance(env, "enrich_brands", 100);
-  // Discovered brands, best leads first, so the review page shows them scored
+  // Discovered brands, best leads first, so the review page shows them scored. Ranking reads
+  // every store and link, so it runs here once a day rather than on each review page load.
   try {
+    await rankPendingBrands(env);
     await queueBrandResearch(env, dailyResearchLimit(env));
   } catch (e) {
     console.error("brand research queueing failed", e);
