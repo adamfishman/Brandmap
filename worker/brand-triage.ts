@@ -5,9 +5,10 @@
  * seen once at a general store is not. Names that are plainly not brands (gift cards, sale
  * pages, product categories, garbled store-page text) are set aside, never researched.
  *
- * The review page lists unresearched brands in this order, and the daily cron sends the
- * best few leads to the scrape queue for research (BRAND_RESEARCH_DAILY a day), where
- * enrichBrand scores each one for fit (worker/brand-enrich.ts).
+ * The daily cron ranks every pending brand once and saves the counts to brand_leads (ranking
+ * reads every store and link). The review page lists unresearched brands in that order, and
+ * the cron sends the best few leads to the scrape queue for research (BRAND_RESEARCH_DAILY a
+ * day), where enrichBrand scores each one for fit (worker/brand-enrich.ts).
  */
 
 import type { Env } from "./index";
@@ -97,6 +98,8 @@ export interface PendingLead {
   store_count: number;
   good_store_count: number;
   enriched_at: string | null;
+  // False for a brand found since the last ranking: its counts come with the next one
+  ranked: boolean;
   alongside: string[];
   store_names: string[];
   lead: Lead;
@@ -119,36 +122,73 @@ const RETAILER_CTES = `WITH hosts AS (
     retailer_quality AS (
       SELECT r.k, MAX(sq.curated) AS curated FROM retailer r JOIN store_quality sq ON sq.store_id = r.id GROUP BY r.k)`;
 
-// Every unresearched pending brand with its lead, best first. `withDetails` adds the
-// curated brands stocked alongside (one extra query) for the first that many rows only.
+const PENDING_SQL = `b.review_status = 'pending' AND b.merged_into_id IS NULL AND NOT ${CLOSE_CALL_SQL}`;
+
+// Ranks every unresearched pending brand and saves its counts to brand_leads. This reads every
+// store and link (about 190k rows on production, where D1's free tier allows 5M a day), so it
+// runs from the daily cron and the review page's "Rank again" button, never on a page load.
+// Rows that didn't change aren't rewritten, and brands no longer waiting lose theirs.
+export async function rankPendingBrands(env: Pick<Env, "DB">): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare(`
+      DELETE FROM brand_leads WHERE brand_id NOT IN (SELECT b.id FROM brands b WHERE ${PENDING_SQL})
+    `),
+    env.DB.prepare(`
+      ${RETAILER_CTES},
+      ranked AS (
+        SELECT b.id, COUNT(DISTINCT r.k) AS store_count,
+          COUNT(DISTINCT CASE WHEN rq.curated >= ${GOOD_STORE_MIN} THEN r.k END) AS good_store_count,
+          (SELECT GROUP_CONCAT(name, char(31)) FROM (
+             SELECT MIN(s.name) AS name, MAX(COALESCE(q.curated, 0)) AS curated FROM brand_stores x
+             JOIN stores s ON s.id = x.store_id JOIN retailer y ON y.id = x.store_id
+             LEFT JOIN retailer_quality q ON q.k = y.k
+             WHERE x.brand_id = b.id GROUP BY y.k ORDER BY curated DESC, name LIMIT 3)) AS store_names
+        FROM brands b
+        LEFT JOIN brand_stores bs ON bs.brand_id = b.id
+        LEFT JOIN retailer r ON r.id = bs.store_id
+        LEFT JOIN retailer_quality rq ON rq.k = r.k
+        WHERE ${PENDING_SQL}
+        GROUP BY b.id)
+      INSERT INTO brand_leads (brand_id, store_count, good_store_count, store_names)
+      SELECT id, store_count, good_store_count, store_names FROM ranked WHERE true
+      ON CONFLICT (brand_id) DO UPDATE SET
+        store_count = excluded.store_count, good_store_count = excluded.good_store_count, store_names = excluded.store_names
+      WHERE brand_leads.store_count IS NOT excluded.store_count
+        OR brand_leads.good_store_count IS NOT excluded.good_store_count
+        OR brand_leads.store_names IS NOT excluded.store_names
+    `),
+    env.DB.prepare(`
+      INSERT INTO lead_rankings (id, ranked_at) VALUES (1, datetime('now'))
+      ON CONFLICT (id) DO UPDATE SET ranked_at = excluded.ranked_at
+    `),
+  ]);
+}
+
+// Every unresearched pending brand with its lead, best first, from the saved ranking: about
+// three rows read per pending brand. `withDetails` adds the curated brands stocked alongside
+// (one extra query) for the first that many rows only. Ranks first if no ranking has run yet;
+// an empty brand_leads alone means nothing was waiting at the last ranking.
 export async function loadPendingLeads(env: Pick<Env, "DB">, withDetails = 0): Promise<PendingLead[]> {
+  const ran = await env.DB.prepare(`SELECT 1 AS ok FROM lead_rankings WHERE id = 1`).first();
+  if (!ran) await rankPendingBrands(env);
   const { results } = await env.DB.prepare(`
-    ${RETAILER_CTES}
-    SELECT b.id, b.name, b.enriched_at, COUNT(DISTINCT r.k) AS store_count,
-      COUNT(DISTINCT CASE WHEN rq.curated >= ${GOOD_STORE_MIN} THEN r.k END) AS good_store_count,
-      (SELECT GROUP_CONCAT(name, char(31)) FROM (
-         SELECT MIN(s.name) AS name, MAX(COALESCE(q.curated, 0)) AS curated FROM brand_stores x
-         JOIN stores s ON s.id = x.store_id JOIN retailer y ON y.id = x.store_id
-         LEFT JOIN retailer_quality q ON q.k = y.k
-         WHERE x.brand_id = b.id GROUP BY y.k ORDER BY curated DESC, name LIMIT 3)) AS store_names
+    SELECT b.id, b.name, b.enriched_at, l.brand_id IS NOT NULL AS ranked,
+      COALESCE(l.store_count, 0) AS store_count, COALESCE(l.good_store_count, 0) AS good_store_count, l.store_names
     FROM brands b
-    LEFT JOIN brand_stores bs ON bs.brand_id = b.id
-    LEFT JOIN retailer r ON r.id = bs.store_id
-    LEFT JOIN retailer_quality rq ON rq.k = r.k
-    WHERE b.review_status = 'pending' AND b.merged_into_id IS NULL AND NOT ${CLOSE_CALL_SQL}
-    GROUP BY b.id
-  `).all<{ id: number; name: string; enriched_at: string | null; store_count: number; good_store_count: number; store_names: string | null }>();
+    LEFT JOIN brand_leads l ON l.brand_id = b.id
+    WHERE ${PENDING_SQL}
+  `).all<{ id: number; name: string; enriched_at: string | null; ranked: number; store_count: number; good_store_count: number; store_names: string | null }>();
 
   const rows = results.map((r) => ({
-    id: r.id, name: r.name, enriched_at: r.enriched_at, store_count: r.store_count, good_store_count: r.good_store_count,
-    store_names: r.store_names ? r.store_names.split("\u001f") : [], alongside: [] as string[],
+    id: r.id, name: r.name, enriched_at: r.enriched_at, ranked: r.ranked === 1, store_count: r.store_count,
+    good_store_count: r.good_store_count, store_names: r.store_names ? r.store_names.split("\u001f") : [], alongside: [] as string[],
   }));
   // Order by the counts first; the names alongside only change the wording
   const ranked = rows
-    .map((r) => ({ ...r, lead: triageLead({ name: r.name, storeCount: r.store_count, goodStoreCount: r.good_store_count }) }))
+    .map((r) => ({ ...r, lead: leadFor(r) }))
     .sort(byLead);
 
-  const detailed = ranked.filter((r) => r.lead.level !== "set_aside").slice(0, withDetails);
+  const detailed = ranked.filter((r) => r.ranked && r.lead.level !== "set_aside").slice(0, withDetails);
   if (detailed.length) {
     const alongside = await curatedAlongside(env, detailed.map((r) => r.id));
     for (const r of detailed) {
@@ -158,13 +198,14 @@ export async function loadPendingLeads(env: Pick<Env, "DB">, withDetails = 0): P
       });
     }
   }
-  for (const r of ranked) {
-    // Rows without details still get store names in a weak lead's wording
-    if (r.lead.level === "weak" && !detailed.includes(r)) {
-      r.lead = triageLead({ name: r.name, storeCount: r.store_count, goodStoreCount: r.good_store_count, storeNames: r.store_names });
-    }
-  }
   return ranked;
+}
+
+// A brand found since the last ranking sorts below every ranked lead, set-aside names apart
+function leadFor(r: { name: string; ranked: boolean; store_count: number; good_store_count: number; store_names: string[] }): Lead {
+  const lead = triageLead({ name: r.name, storeCount: r.store_count, goodStoreCount: r.good_store_count, storeNames: r.store_names });
+  if (r.ranked || lead.level === "set_aside") return lead;
+  return { level: "weak", rank: -0.5, reason: "Found since the last ranking; ranked tonight" };
 }
 
 function byLead(a: { lead: Lead; store_count: number; name: string }, b: { lead: Lead; store_count: number; name: string }): number {
@@ -205,7 +246,7 @@ export async function queueBrandResearch(
 ): Promise<{ queued: number; names: string[] }> {
   if (limit <= 0) return { queued: 0, names: [] };
   const leads = (await loadPendingLeads(env))
-    .filter((l) => l.lead.level !== "set_aside" && l.enriched_at === null)
+    .filter((l) => l.ranked && l.lead.level !== "set_aside" && l.enriched_at === null)
     .slice(0, limit);
   const messages: MaintenanceMessage[] = leads.map((l) => ({ kind: "maintenance", task: "research_brands", id: l.id }));
   for (let i = 0; i < messages.length; i += 100) {

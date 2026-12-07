@@ -10,7 +10,7 @@ import { hostOf } from "~/lib/url";
 import { parseTags } from "~/lib/types";
 import { getEnv } from "~/load-context";
 import { enrichBrand, PUBLISH_AT, REJECT_BELOW } from "../../worker/brand-enrich";
-import { dailyResearchLimit, loadPendingLeads, queueBrandResearch, rejectSetAside } from "../../worker/brand-triage";
+import { dailyResearchLimit, loadPendingLeads, queueBrandResearch, rankPendingBrands, rejectSetAside } from "../../worker/brand-triage";
 import { websiteMatchesName } from "../../worker/website-finder";
 
 export const meta: MetaFunction = () => [{ title: "Review — Admin" }];
@@ -50,10 +50,15 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
     .sort((a, b) => MATCH_ORDER[a.match] - MATCH_ORDER[b.match]);
   return {
     closeCalls, closeCallCount,
-    waiting: waiting.slice(0, LEADS_SHOWN).map((l) => ({ id: l.id, name: l.name, store_count: l.store_count, lead: l.lead, tried: l.enriched_at !== null })),
+    waiting: waiting.slice(0, LEADS_SHOWN).map((l) => ({
+      id: l.id, name: l.name, store_count: l.store_count, ranked: l.ranked, lead: l.lead, tried: l.enriched_at !== null,
+    })),
     waitingCount: waiting.length,
+    unranked: waiting.filter((l) => !l.ranked).length,
+    // What "Research next" would queue: ranked, never tried (queueBrandResearch's filter)
+    researchable: waiting.filter((l) => l.ranked && l.enriched_at === null).length,
     strongLeads: waiting.filter((l) => l.lead.level === "strong").length,
-    setAside: setAside.map((l) => ({ id: l.id, name: l.name, store_count: l.store_count, reason: l.lead.reason })),
+    setAside: setAside.map((l) => ({ id: l.id, name: l.name, store_count: l.store_count, ranked: l.ranked, reason: l.lead.reason })),
     autoPublished, rejected, websites: sites,
     // Passed down: the component can't import worker modules into the client bundle
     bands: { publishAt: PUBLISH_AT, rejectBelow: REJECT_BELOW },
@@ -83,6 +88,11 @@ export async function action({ request, context }: ActionFunctionArgs) {
       const leads = await loadPendingLeads(env);
       const n = await rejectSetAside(env, leads.filter((l) => l.lead.level === "set_aside").map((l) => l.id));
       return { ok: true, message: `Rejected ${n} set-aside name${n === 1 ? "" : "s"}. They're listed under rejected brands if you need one back.` };
+    }
+    case "rank_leads": {
+      // Reads every store and link (about 190k rows on production), so only on request
+      await rankPendingBrands(env);
+      return { ok: true, message: "Ranked every waiting brand again." };
     }
     case "queue_research": {
       const { queued, names } = await queueBrandResearch(env, RESEARCH_BATCH);
@@ -134,7 +144,7 @@ function Links({ website, instagram }: { website: string | null; instagram?: str
 
 export default function AdminReviewPage() {
   const {
-    closeCalls, closeCallCount, waiting, waitingCount, strongLeads, setAside, autoPublished, rejected, websites,
+    closeCalls, closeCallCount, waiting, waitingCount, unranked, researchable, strongLeads, setAside, autoPublished, rejected, websites,
     bands, researchDaily, researchBatch,
   } = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
@@ -214,12 +224,18 @@ export default function AdminReviewPage() {
           ? <>The {researchDaily} best are researched each night.</>
           : <>Nightly research is off.</>} Research looks each brand up, fills in its details and scores its fit.
         {strongLeads > 0 && <> {strongLeads} strong lead{strongLeads === 1 ? "" : "s"}.</>}
-        {waitingCount > waiting.length && <> Showing the best {waiting.length}.</>}
+        {waitingCount > waiting.length && <> Showing the best {waiting.length}.</>} Leads are ranked each night
+        {unranked > 0 && <>; {unranked} found since then wait for the next ranking</>}.
       </p>
       {waiting.length > 0 && (
-        <Form method="post" style={{ marginBottom: "1rem" }}>
-          <button type="submit" name="_action" value="queue_research" className="btn" disabled={busy}>
-            {pendingAction === "queue_research" ? "Queueing…" : `Research next ${Math.min(researchBatch, waitingCount)}`}
+        <Form method="post" style={{ marginBottom: "1rem", display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <button type="submit" name="_action" value="queue_research" className="btn" disabled={busy || researchable === 0}>
+            {pendingAction === "queue_research" ? "Queueing…"
+              : researchable === 0 ? "Nothing ranked to research" : `Research next ${Math.min(researchBatch, researchable)}`}
+          </button>
+          <button type="submit" name="_action" value="rank_leads" className="btn btn--outline" disabled={busy}
+            title="Ranking reads every store and link, a good share of the database's free daily reads, so it runs once a night">
+            {pendingAction === "rank_leads" ? "Ranking…" : "Rank again now"}
           </button>
         </Form>
       )}
@@ -240,7 +256,7 @@ export default function AdminReviewPage() {
                     {b.lead.reason}
                     {b.tried && <div style={{ color: "var(--text-muted)" }}>Researched once with no usable answer.</div>}
                   </td>
-                  <td className="mono">{b.store_count}</td>
+                  <td className="mono" title={b.ranked ? undefined : "Counted at the next ranking"}>{b.ranked ? b.store_count : "–"}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     <Form method="post">
                       <input type="hidden" name="id" value={b.id} />
@@ -277,7 +293,7 @@ export default function AdminReviewPage() {
                   <tr key={b.id}>
                     <td><Link to={`/admin/brands/${b.id}`} className="admin-link">{b.name}</Link></td>
                     <td style={{ fontSize: "0.8rem" }}>{b.reason}</td>
-                    <td className="mono">{b.store_count}</td>
+                    <td className="mono" title={b.ranked ? undefined : "Counted at the next ranking"}>{b.ranked ? b.store_count : "–"}</td>
                   </tr>
                 ))}
               </tbody>

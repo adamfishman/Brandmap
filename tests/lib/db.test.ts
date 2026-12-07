@@ -443,6 +443,10 @@ describe('getBrandsAdminPage', () => {
     expect((await getBrandsAdminPage(ctx, 1, 50, { q: 'bar' })).brands.map((b) => b.id)).toEqual([2]);
     expect((await getBrandsAdminPage(ctx, 1, 50, { status: 'pending' })).brands.map((b) => b.id)).toEqual([2]);
     expect((await getBrandsAdminPage(ctx, 1, 50, { status: 'active' })).total).toBe(3);
+    // The total comes from the status counts, within the letter and search
+    expect(await getBrandsAdminPage(ctx, 1, 50, { status: 'pending', q: 'bar' })).toMatchObject({
+      total: 1, statusCounts: { total: 1, pending: 1 },
+    });
   });
 
   it('counts statuses and lists present letters', async () => {
