@@ -31,13 +31,29 @@ export async function braveSearchesThisMonth(env: Pick<Env, "DB">): Promise<numb
   return row?.searches ?? 0;
 }
 
+// Searches Brave answered that the D1 count missed (a failed write), this month
+let uncounted: { month: string; searches: number } = { month: "", searches: 0 };
+
+function currentMonth(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+function uncountedSearches(month: string): number {
+  return uncounted.month === month ? uncounted.searches : 0;
+}
+
+// For tests: forget searches the count missed
+export function resetUncountedBraveSearches(): void {
+  uncounted = { month: "", searches: 0 };
+}
+
 // One search. Throws when the key is missing, the month's searches are used up, or Brave refuses.
 export async function braveSearch(env: BraveEnv, query: string, count: number): Promise<SearchItem[]> {
   if (!env.BRAVE_SEARCH_API_KEY) {
     throw new Error("No Brave Search API key; set it with: wrangler secret put BRAVE_SEARCH_API_KEY");
   }
   const limit = braveMonthlyLimit(env);
-  const used = await braveSearchesThisMonth(env);
+  const used = await braveSearchesThisMonth(env) + uncountedSearches(currentMonth());
   if (used >= limit) {
     throw new Error(`Brave search monthly limit reached (${used} of ${limit} searches); retry next month or raise BRAVE_MONTHLY_SEARCHES`);
   }
@@ -59,7 +75,12 @@ export async function braveSearch(env: BraveEnv, query: string, count: number): 
   await env.DB.prepare(`
     INSERT INTO brave_search_months (month, searches) VALUES (strftime('%Y-%m', 'now'), 1)
     ON CONFLICT(month) DO UPDATE SET searches = searches + 1
-  `).run().catch((err) => console.error("[brave] couldn't count the search", err));
+  `).run().catch((err) => {
+    // Kept in memory so the cap still holds in this isolate while D1 writes fail
+    const month = currentMonth();
+    uncounted = { month, searches: uncountedSearches(month) + 1 };
+    console.error("[brave] couldn't count the search", err);
+  });
   const data = await res.json() as { web?: { results?: { url?: string; title?: string; description?: string; extra_snippets?: string[] }[] } };
   return (data.web?.results ?? []).map((r) => ({
     url: r.url,

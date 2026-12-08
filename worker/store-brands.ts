@@ -431,6 +431,8 @@ async function readBrandVersion(env: Pick<Env, "DB">): Promise<number | null> {
 async function keepNewBrands(env: Pick<Env, "DB">, startVersion: number | null, created: BrandRow[]): Promise<void> {
   if (startVersion === null || brandList?.version !== startVersion) return;
   const now = await readBrandVersion(env).catch(() => null);
+  // Checked again after the wait, in case another scrape in this isolate reloaded the list
+  if (brandList?.version !== startVersion) return;
   brandList = now === startVersion + created.length
     ? { version: now, brands: [...brandList.brands, ...created] }
     : null;

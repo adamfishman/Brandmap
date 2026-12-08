@@ -32,10 +32,13 @@ END;
 
 -- 2. A brand website's host, indexed, so enrichment's same-website check is one index lookup
 -- instead of a LIKE '%host%' scan of every brand. Worked out as hostOf (app/lib/url.ts) does
--- with new URL() for http(s) URLs, in three generated columns so each step stays readable:
+-- with new URL() for http(s) URLs, in four generated columns so each step stays readable:
 --   website_url_norm:  lowercased, tabs and line breaks removed, trimmed
 --   website_authority: after "http(s):" and any slashes, up to the path, query or fragment
---   website_host:      without user info, port or "www." ("https://u@www.Foo.com:81/x" -> "foo.com")
+--   website_hostport:  after the last "@", as new URL() splits off user info
+--   website_host:      without the port or "www." ("https://u@www.Foo.com:81/x" -> "foo.com")
+-- It matches hostOf for plain ASCII hosts, which is every brand website so far; it doesn't
+-- punycode a non-ASCII host or decode %-escapes, so such a site would only match itself.
 -- Virtual, so SQLite computes them on read and every write keeps them current.
 ALTER TABLE brands ADD COLUMN website_url_norm TEXT GENERATED ALWAYS AS (
   lower(trim(replace(replace(replace(website_url, char(9), ''), char(10), ''), char(13), '')))
@@ -43,8 +46,12 @@ ALTER TABLE brands ADD COLUMN website_url_norm TEXT GENERATED ALWAYS AS (
 ALTER TABLE brands ADD COLUMN website_authority TEXT GENERATED ALWAYS AS (
   CASE WHEN website_url_norm LIKE 'http:%' OR website_url_norm LIKE 'https:%' THEN substr((replace(replace(replace(ltrim(substr(website_url_norm, instr(website_url_norm, ':') + 1), '/\'), '\', '/'), '?', '/'), '#', '/') || '/'), 1, instr((replace(replace(replace(ltrim(substr(website_url_norm, instr(website_url_norm, ':') + 1), '/\'), '\', '/'), '?', '/'), '#', '/') || '/'), '/') - 1) END
 ) VIRTUAL;
+-- rtrim(a, <a without its "@"s>) leaves everything up to the last "@" ('' when there is none)
+ALTER TABLE brands ADD COLUMN website_hostport TEXT GENERATED ALWAYS AS (
+  substr(website_authority, length(rtrim(website_authority, replace(website_authority, '@', ''))) + 1)
+) VIRTUAL;
 ALTER TABLE brands ADD COLUMN website_host TEXT GENERATED ALWAYS AS (
-  NULLIF(CASE WHEN substr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), 1, instr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), ':') - 1) LIKE 'www.%' THEN substr(substr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), 1, instr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), ':') - 1), 5) ELSE substr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), 1, instr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), ':') - 1) END, '')
+  NULLIF(CASE WHEN substr(website_hostport || ':', 1, instr(website_hostport || ':', ':') - 1) LIKE 'www.%' THEN substr(substr(website_hostport || ':', 1, instr(website_hostport || ':', ':') - 1), 5) ELSE substr(website_hostport || ':', 1, instr(website_hostport || ':', ':') - 1) END, '')
 ) VIRTUAL;
 CREATE INDEX IF NOT EXISTS idx_brands_website_host ON brands(website_host);
 

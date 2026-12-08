@@ -701,7 +701,7 @@ describe('enrichment', () => {
       'https://www.Foo.com/x', 'http://foo.com', 'https://foo.com:8080/a', 'https://shop.foo.co.uk?x=1', 'HTTPS://WWW.BAR.JP#top',
       ' https://baz.com/ ', 'https://foo.com\n', '\thttps://fo\no.com/', 'https://user:pw@www.foo.com:81/x', 'https:/foo.com',
       'https:\\\\foo.com\\x', 'http:foo.com', 'https://foo.com?a=b/c', 'https://foo.com#x/y', 'http://www.www.foo.com',
-      'ftp://foo.com', 'foo.com', 'https://',
+      'ftp://foo.com', 'foo.com', 'https://', 'https://a@b@foo.com/', 'https://a:b@c@www.foo.com:9/x', 'https://@foo.com',
     ];
     for (const [i, url] of urls.entries()) {
       await db.prepare(`INSERT INTO brands (id, name, slug, tags, website_url) VALUES (?, ?, ?, '[]', ?)`).bind(100 + i, `B${i}`, `b${i}`, url).run();

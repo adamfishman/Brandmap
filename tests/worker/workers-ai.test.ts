@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { callAi } from '../../worker/ai';
 import { getTaskConfig, isStopError, AI_TASKS, type AiTask } from '../../worker/ai-models';
-import { braveMonthlyLimit } from '../../worker/brave';
+import { braveMonthlyLimit, braveSearch } from '../../worker/brave';
 import { renderResults, searchQuery, stripThinking } from '../../worker/workers-ai';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -233,6 +233,8 @@ describe('Brave search provider', () => {
     await callAi(env, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: hi });
     expect(run.mock.calls[1][1].messages.at(-1).content).toContain('Example Store Portland');
     expect(errors).toHaveBeenCalled();
+    // The missed search still counts toward the cap in this isolate
+    await expect(braveSearch({ ...env, BRAVE_MONTHLY_SEARCHES: '1' }, 'q', 5)).rejects.toThrow('monthly limit reached (1 of 1');
     errors.mockRestore();
   });
 
