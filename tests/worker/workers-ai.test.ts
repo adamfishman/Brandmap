@@ -197,19 +197,29 @@ describe('Brave search provider', () => {
 
   it('stops at the monthly limit, counting only this month\'s Brave searches', async () => {
     const { db, env, fetchMock } = await braveSetup([searchCall('a'), searchCall('b', 'call_2'), answer('{}')]);
-    const insert = (n: number, provider: string, when = "datetime('now')") =>
-      db.prepare(`INSERT INTO ai_usage_events (task, model, web_search_requests, search_provider, created_at) VALUES ('websites', ?, ?, ?, ${when})`)
-        .bind(GEMMA, n, provider).run();
-    await insert(8, 'brave');
-    await insert(500, 'ceramic');
-    await insert(500, 'brave', "datetime('now', 'start of month', '-1 day')");
+    const months = (month: string, n: number) =>
+      db.prepare(`INSERT OR REPLACE INTO brave_search_months (month, searches) VALUES (${month}, ?)`).bind(n).run();
+    await months("strftime('%Y-%m', 'now')", 8);
+    await months("strftime('%Y-%m', 'now', 'start of month', '-1 day')", 500);
 
-    // 8 recorded + 1 in this call reaches 9; the second search is refused before Brave is called
+    // 8 made this month + 1 in this call reaches 9; the second search is refused before Brave is called
     await expect(callAi({ ...env, BRAVE_MONTHLY_SEARCHES: '9' }, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: hi }))
       .rejects.toThrow('Brave search monthly limit reached (9 of 9 searches)');
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect((await usageRows(db)).at(-1)).toMatchObject({ web_search_requests: 1, search_provider: 'brave' });
     expect(isStopError('Brave search monthly limit reached (9 of 9 searches)')).toBe(true);
+  });
+
+  it('counts a search only once Brave answers it', async () => {
+    const count = (db: D1Database) =>
+      db.prepare(`SELECT searches FROM brave_search_months WHERE month = strftime('%Y-%m', 'now')`).first('searches');
+    const ok = await braveSetup([searchCall('a'), answer('{}')]);
+    await callAi(ok.env, 'websites', { max_tokens: 4096, messages: hi });
+    expect(await count(ok.db)).toBe(1);
+
+    const refused = await braveSetup([searchCall('q')], () => new Response('busy', { status: 429 }));
+    await callAi(refused.env, 'websites', { max_tokens: 4096, messages: hi }).catch(() => {});
+    expect(await count(refused.db)).toBe(0);
   });
 
   it('defaults to 950 searches a month', async () => {

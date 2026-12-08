@@ -4,7 +4,8 @@
  *     Brave isn't one of Cloudflare's Web Search API providers.
  *   - Brave gives about $5 of free credit a month (~1,000 searches) and bills anything past it
  *     to the card on file, with no cap of its own. So searches stop for the month once
- *     BRAVE_MONTHLY_SEARCHES have been recorded since the 1st (UTC), counted in ai_usage_events.
+ *     BRAVE_MONTHLY_SEARCHES have been made since the 1st (UTC), counted in brave_search_months
+ *     (migration 0013): one row to read per search, not a sum over the month's usage events.
  * https://api-dashboard.search.brave.com/app/documentation/web-search/get-started
  */
 
@@ -22,23 +23,21 @@ export function braveMonthlyLimit(env: { BRAVE_MONTHLY_SEARCHES?: string }): num
   return env.BRAVE_MONTHLY_SEARCHES && Number.isFinite(n) && n >= 0 ? n : DEFAULT_BRAVE_MONTHLY_SEARCHES;
 }
 
-// Brave searches recorded since the 1st of this month (UTC)
+// Brave searches made since the 1st of this month (UTC)
 export async function braveSearchesThisMonth(env: Pick<Env, "DB">): Promise<number> {
-  const row = await env.DB.prepare(`
-    SELECT COALESCE(SUM(web_search_requests), 0) AS n FROM ai_usage_events
-    WHERE search_provider = 'brave' AND created_at >= date('now', 'start of month')
-  `).first<{ n: number }>();
-  return row?.n ?? 0;
+  const row = await env.DB.prepare(
+    `SELECT searches FROM brave_search_months WHERE month = strftime('%Y-%m', 'now')`
+  ).first<{ searches: number }>();
+  return row?.searches ?? 0;
 }
 
-// One search. `pending` is the searches this call already made, which aren't recorded yet.
-// Throws when the key is missing, the month's searches are used up, or Brave refuses.
-export async function braveSearch(env: BraveEnv, query: string, count: number, pending = 0): Promise<SearchItem[]> {
+// One search. Throws when the key is missing, the month's searches are used up, or Brave refuses.
+export async function braveSearch(env: BraveEnv, query: string, count: number): Promise<SearchItem[]> {
   if (!env.BRAVE_SEARCH_API_KEY) {
     throw new Error("No Brave Search API key; set it with: wrangler secret put BRAVE_SEARCH_API_KEY");
   }
   const limit = braveMonthlyLimit(env);
-  const used = (await braveSearchesThisMonth(env)) + pending;
+  const used = await braveSearchesThisMonth(env);
   if (used >= limit) {
     throw new Error(`Brave search monthly limit reached (${used} of ${limit} searches); retry next month or raise BRAVE_MONTHLY_SEARCHES`);
   }
@@ -55,6 +54,11 @@ export async function braveSearch(env: BraveEnv, query: string, count: number, p
     const detail = (await res.text().catch(() => "")).slice(0, 200);
     throw new Error(`Brave search error: ${res.status}${detail ? ` ${detail}` : ""}`);
   }
+  // Counted once Brave answers, so a refused search isn't counted against the month
+  await env.DB.prepare(`
+    INSERT INTO brave_search_months (month, searches) VALUES (strftime('%Y-%m', 'now'), 1)
+    ON CONFLICT(month) DO UPDATE SET searches = searches + 1
+  `).run();
   const data = await res.json() as { web?: { results?: { url?: string; title?: string; description?: string; extra_snippets?: string[] }[] } };
   return (data.web?.results ?? []).map((r) => ({
     url: r.url,

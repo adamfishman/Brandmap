@@ -388,15 +388,59 @@ export function ungarble(name: string): string | null {
   return m ? m[2] : null;
 }
 
+interface BrandRow { id: number; name: string; slug: string; review_status: string | null; merged_into_id: number | null }
+
+// Every brand, kept in memory between queue messages while the isolate lives: each store is
+// its own queue invocation, and reading all ~8.5k brands for each one was the app's biggest
+// D1 cost. data_versions.brands (migration 0013) moves on any change to a brand's name, slug,
+// review status or merge, and on every insert or delete, so a run reads that one row and
+// reloads the list only when it has moved. Without the row, the list is read every time.
+let brandList: { version: number; brands: BrandRow[] } | null = null;
+
+const BRAND_VERSION_SQL = `SELECT version FROM data_versions WHERE name = 'brands'`;
+
+async function loadBrandList(env: Pick<Env, "DB">): Promise<{ brands: BrandRow[]; version: number | null }> {
+  const version = await readBrandVersion(env);
+  if (version !== null && brandList?.version === version) return brandList;
+  const all = env.DB.prepare(`SELECT id, name, slug, review_status, merged_into_id FROM brands`);
+  if (version === null) {
+    brandList = null;
+    return { brands: (await all.all<BrandRow>()).results, version: null };
+  }
+  // Read together so the version kept is the one these rows are at
+  const [v, rows] = await env.DB.batch([env.DB.prepare(BRAND_VERSION_SQL), all]);
+  brandList = { version: (v.results[0] as { version: number }).version, brands: rows.results as BrandRow[] };
+  return brandList;
+}
+
+// Null before migration 0013 has run
+function readBrandVersion(env: Pick<Env, "DB">): Promise<number | null> {
+  return env.DB.prepare(BRAND_VERSION_SQL).first<number>("version").catch(() => null);
+}
+
+// Adds the brands this scrape created to the kept list. Each insert moved the version by one,
+// so if it moved by exactly that many, nothing else changed meanwhile; otherwise the next run
+// reloads.
+async function keepNewBrands(env: Pick<Env, "DB">, startVersion: number | null, created: BrandRow[]): Promise<void> {
+  if (startVersion === null || brandList?.version !== startVersion) return;
+  const now = await readBrandVersion(env);
+  brandList = now === startVersion + created.length
+    ? { version: now, brands: [...brandList.brands, ...created] }
+    : null;
+}
+
+// For tests: forget the kept brand list
+export function resetBrandListCache(): void {
+  brandList = null;
+}
+
 // Works out every brand, link and collab in memory, then writes them in a few D1
 // batches: a store listing hundreds of brands used to make several calls per brand.
 async function linkBrandsToStore(
   env: Pick<Env, "DB">, store: StoreForBrandScrape, names: string[],
 ): Promise<{ linked: number; newBrands: number; collabs: number }> {
   const storeId = store.id;
-  const { results: brands } = await env.DB.prepare(
-    `SELECT id, name, slug, review_status, merged_into_id FROM brands`
-  ).all<{ id: number; name: string; slug: string; review_status: string | null; merged_into_id: number | null }>();
+  const { brands, version } = await loadBrandList(env);
 
   // A merged-away brand's names lead to the brand it was merged into ("Fullcount" -> Full Count)
   const lookup = buildBrandLookup<KnownBrand>(brands.filter((b) => b.merged_into_id === null));
@@ -467,6 +511,11 @@ async function linkBrandsToStore(
       VALUES (?, ?, ?, 'manual', '[]', 0, 0, 'pending') RETURNING id
     `).bind(brand.name, slug, brandMatchKey(brand.name))));
     inserted.forEach((r, i) => { chunk[i].brand.id = r.results[0].id; });
+  }
+  if (created.length) {
+    await keepNewBrands(env, version, created.map(({ brand, slug }) => ({
+      id: brand.id, name: brand.name, slug, review_status: "pending", merged_into_id: null,
+    })));
   }
 
   // Each link is an insert plus, for mainline, an upgrade of an existing collab-only link

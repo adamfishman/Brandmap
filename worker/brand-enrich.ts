@@ -246,10 +246,12 @@ async function findBrandByWebsite(
 ): Promise<{ id: number; name: string } | null> {
   const host = hostOf(website);
   if (!host) return null;
+  // website_host (migration 0013) is indexed, so this reads only the brands on that host.
+  // It's computed in SQL; hostOf below still decides, as before.
   const { results } = await env.DB.prepare(`
     SELECT id, name, website_url FROM brands
-    WHERE id != ? AND website_url LIKE ? AND (review_status IS NULL OR review_status = 'pending')
-  `).bind(excludeId, `%${host}%`).all<{ id: number; name: string; website_url: string }>();
+    WHERE website_host = ? AND id != ? AND (review_status IS NULL OR review_status = 'pending')
+  `).bind(host, excludeId).all<{ id: number; name: string; website_url: string }>();
   return results.find((b) => {
     const url = safeHttpUrl(b.website_url);
     return url !== null && hostOf(url) === host;
@@ -264,8 +266,24 @@ async function seenAtStores(env: Pick<Env, "DB">, brandId: number): Promise<stri
   return results.map((s) => (s.website_url ? `${s.name} (${s.website_url})` : s.name));
 }
 
-// Tags already used by curated brands, so new brands share the same vocabulary
+// Tags already used by curated brands, so new brands share the same vocabulary. Kept for an
+// hour between queue messages: each brand is enriched in its own invocation, and the list
+// (one row per tagged brand) barely moves in a night.
+const TAG_VOCABULARY_TTL_MS = 60 * 60_000;
+let tagVocabularyCache: { at: number; tags: string[] } | null = null;
+
+export function resetTagVocabularyCache(): void {
+  tagVocabularyCache = null;
+}
+
 async function tagVocabulary(env: Pick<Env, "DB">): Promise<string[]> {
+  if (tagVocabularyCache && Date.now() - tagVocabularyCache.at < TAG_VOCABULARY_TTL_MS) return tagVocabularyCache.tags;
+  const tags = await readTagVocabulary(env);
+  tagVocabularyCache = { at: Date.now(), tags };
+  return tags;
+}
+
+async function readTagVocabulary(env: Pick<Env, "DB">): Promise<string[]> {
   const { results } = await env.DB.prepare(
     `SELECT tags FROM brands WHERE active = 1 AND tags != '[]'`
   ).all<{ tags: string }>();
