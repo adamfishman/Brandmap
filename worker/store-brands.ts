@@ -409,13 +409,20 @@ async function loadBrandList(env: Pick<Env, "DB">): Promise<{ brands: BrandRow[]
   }
   // Read together so the version kept is the one these rows are at
   const [v, rows] = await env.DB.batch([env.DB.prepare(BRAND_VERSION_SQL), all]);
-  brandList = { version: (v.results[0] as { version: number }).version, brands: rows.results as BrandRow[] };
-  return brandList;
+  const kept = (v.results[0] as { version: number } | undefined)?.version;
+  const brands = rows.results as BrandRow[];
+  brandList = kept === undefined ? null : { version: kept, brands };
+  return { brands, version: kept ?? null };
 }
 
-// Null before migration 0013 has run
-function readBrandVersion(env: Pick<Env, "DB">): Promise<number | null> {
-  return env.DB.prepare(BRAND_VERSION_SQL).first<number>("version").catch(() => null);
+// Null before migration 0013 has run (no table, or no row); other errors are thrown
+async function readBrandVersion(env: Pick<Env, "DB">): Promise<number | null> {
+  try {
+    return await env.DB.prepare(BRAND_VERSION_SQL).first<number>("version");
+  } catch (err) {
+    if (/no such table/i.test(String(err))) return null;
+    throw err;
+  }
 }
 
 // Adds the brands this scrape created to the kept list. Each insert moved the version by one,
@@ -423,7 +430,7 @@ function readBrandVersion(env: Pick<Env, "DB">): Promise<number | null> {
 // reloads.
 async function keepNewBrands(env: Pick<Env, "DB">, startVersion: number | null, created: BrandRow[]): Promise<void> {
   if (startVersion === null || brandList?.version !== startVersion) return;
-  const now = await readBrandVersion(env);
+  const now = await readBrandVersion(env).catch(() => null);
   brandList = now === startVersion + created.length
     ? { version: now, brands: [...brandList.brands, ...created] }
     : null;

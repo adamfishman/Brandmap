@@ -11,6 +11,7 @@ import {
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { backfillMatchKeys, countPending, runMaintenanceBatch } from '../../worker/maintenance';
 import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
+import { hostOf } from '~/lib/url';
 import {
   acceptSuggestedWebsite, getDiscoveredBrands, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
 } from '~/lib/db.server';
@@ -692,6 +693,21 @@ describe('enrichment', () => {
     expect(JSON.parse(merge.snapshot)).toMatchObject({ brand: { name: 'MATiAS 2', review_status: 'pending' }, links: [{ store_id: 1 }] });
     const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
     expect(links.results).toEqual([{ brand_id: 1 }]);
+  });
+
+  it('works out website_host in SQL as hostOf does', async () => {
+    const { db } = await setup();
+    const urls = [
+      'https://www.Foo.com/x', 'http://foo.com', 'https://foo.com:8080/a', 'https://shop.foo.co.uk?x=1', 'HTTPS://WWW.BAR.JP#top',
+      ' https://baz.com/ ', 'https://foo.com\n', '\thttps://fo\no.com/', 'https://user:pw@www.foo.com:81/x', 'https:/foo.com',
+      'https:\\\\foo.com\\x', 'http:foo.com', 'https://foo.com?a=b/c', 'https://foo.com#x/y', 'http://www.www.foo.com',
+      'ftp://foo.com', 'foo.com', 'https://',
+    ];
+    for (const [i, url] of urls.entries()) {
+      await db.prepare(`INSERT INTO brands (id, name, slug, tags, website_url) VALUES (?, ?, ?, '[]', ?)`).bind(100 + i, `B${i}`, `b${i}`, url).run();
+    }
+    const { results } = await db.prepare(`SELECT website_url, website_host FROM brands WHERE id >= 100 ORDER BY id`).all<any>();
+    expect(results.map((r: any) => r.website_host)).toEqual(urls.map((u) => (/^\s*https?:/i.test(u) ? hostOf(u) || null : null)));
   });
 
   it('looks up a website\'s brands through the indexed host', async () => {

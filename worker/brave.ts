@@ -54,11 +54,12 @@ export async function braveSearch(env: BraveEnv, query: string, count: number): 
     const detail = (await res.text().catch(() => "")).slice(0, 200);
     throw new Error(`Brave search error: ${res.status}${detail ? ` ${detail}` : ""}`);
   }
-  // Counted once Brave answers, so a refused search isn't counted against the month
+  // Counted once Brave answers, so a refused search isn't counted against the month. A failed
+  // count is logged, not thrown: the search is already paid for, so its results are kept.
   await env.DB.prepare(`
     INSERT INTO brave_search_months (month, searches) VALUES (strftime('%Y-%m', 'now'), 1)
     ON CONFLICT(month) DO UPDATE SET searches = searches + 1
-  `).run();
+  `).run().catch((err) => console.error("[brave] couldn't count the search", err));
   const data = await res.json() as { web?: { results?: { url?: string; title?: string; description?: string; extra_snippets?: string[] }[] } };
   return (data.web?.results ?? []).map((r) => ({
     url: r.url,

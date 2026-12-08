@@ -30,11 +30,21 @@ BEGIN
   UPDATE data_versions SET version = version + 1 WHERE name = 'brands';
 END;
 
--- 2. A brand website's host ("https://www.Foo.com/x" -> "foo.com", as hostOf in app/lib/url.ts
--- for http(s) URLs), indexed, so enrichment's same-website check is one index lookup instead
--- of a LIKE '%host%' scan of every brand. Computed by SQLite, so every write keeps it current.
+-- 2. A brand website's host, indexed, so enrichment's same-website check is one index lookup
+-- instead of a LIKE '%host%' scan of every brand. Worked out as hostOf (app/lib/url.ts) does
+-- with new URL() for http(s) URLs, in three generated columns so each step stays readable:
+--   website_url_norm:  lowercased, tabs and line breaks removed, trimmed
+--   website_authority: after "http(s):" and any slashes, up to the path, query or fragment
+--   website_host:      without user info, port or "www." ("https://u@www.Foo.com:81/x" -> "foo.com")
+-- Virtual, so SQLite computes them on read and every write keeps them current.
+ALTER TABLE brands ADD COLUMN website_url_norm TEXT GENERATED ALWAYS AS (
+  lower(trim(replace(replace(replace(website_url, char(9), ''), char(10), ''), char(13), '')))
+) VIRTUAL;
+ALTER TABLE brands ADD COLUMN website_authority TEXT GENERATED ALWAYS AS (
+  CASE WHEN website_url_norm LIKE 'http:%' OR website_url_norm LIKE 'https:%' THEN substr((replace(replace(replace(ltrim(substr(website_url_norm, instr(website_url_norm, ':') + 1), '/\'), '\', '/'), '?', '/'), '#', '/') || '/'), 1, instr((replace(replace(replace(ltrim(substr(website_url_norm, instr(website_url_norm, ':') + 1), '/\'), '\', '/'), '?', '/'), '#', '/') || '/'), '/') - 1) END
+) VIRTUAL;
 ALTER TABLE brands ADD COLUMN website_host TEXT GENERATED ALWAYS AS (
-  CASE WHEN lower(trim(website_url)) LIKE 'http://%' OR lower(trim(website_url)) LIKE 'https://%' THEN NULLIF(substr((replace(replace(replace(replace((CASE WHEN substr(lower(trim(website_url)), instr(lower(trim(website_url)), '://') + 3) LIKE 'www.%' THEN substr(substr(lower(trim(website_url)), instr(lower(trim(website_url)), '://') + 3), 5) ELSE substr(lower(trim(website_url)), instr(lower(trim(website_url)), '://') + 3) END), '?', '/'), '#', '/'), ':', '/'), '\', '/') || '/'), 1, instr((replace(replace(replace(replace((CASE WHEN substr(lower(trim(website_url)), instr(lower(trim(website_url)), '://') + 3) LIKE 'www.%' THEN substr(substr(lower(trim(website_url)), instr(lower(trim(website_url)), '://') + 3), 5) ELSE substr(lower(trim(website_url)), instr(lower(trim(website_url)), '://') + 3) END), '?', '/'), '#', '/'), ':', '/'), '\', '/') || '/'), '/') - 1), '') END
+  NULLIF(CASE WHEN substr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), 1, instr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), ':') - 1) LIKE 'www.%' THEN substr(substr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), 1, instr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), ':') - 1), 5) ELSE substr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), 1, instr((substr(website_authority, instr(website_authority, '@') + 1) || ':'), ':') - 1) END, '')
 ) VIRTUAL;
 CREATE INDEX IF NOT EXISTS idx_brands_website_host ON brands(website_host);
 

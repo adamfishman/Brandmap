@@ -222,6 +222,20 @@ describe('Brave search provider', () => {
     expect(await count(refused.db)).toBe(0);
   });
 
+  it('keeps a search\'s results when counting it fails', async () => {
+    const { db, env, run } = await braveSetup([searchCall('Example Store Portland'), answer('{"url": null}')]);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Fails the counting write but not the monthly check before it
+    const prepare = db.prepare.bind(db);
+    vi.spyOn(db, 'prepare').mockImplementation((sql: string) =>
+      sql.includes('INSERT INTO brave_search_months') ? prepare('INSERT INTO no_such_table VALUES (1)') : prepare(sql));
+
+    await callAi(env, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: hi });
+    expect(run.mock.calls[1][1].messages.at(-1).content).toContain('Example Store Portland');
+    expect(errors).toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
   it('defaults to 950 searches a month', async () => {
     expect(braveMonthlyLimit({})).toBe(950);
     expect(braveMonthlyLimit({ BRAVE_MONTHLY_SEARCHES: '0' })).toBe(0);
