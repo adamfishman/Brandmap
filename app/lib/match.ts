@@ -100,10 +100,28 @@ export function brandWordKey(name: string): string {
   return words.join("-").slice(0, 80);
 }
 
+// Suffixes also dropped when run into the last word ("Omotodenim" = "Omoto Denim"). Only
+// long, distinctive ones: "co", "inc" or "japan" end ordinary words ("Disco", "Marco").
+const FUSED_BRAND_SUFFIXES = ["clothing", "apparel", "company", "official", "studio", "denim", "mfg"];
+
 // Brand key with the word breaks removed too: "Full Count" = "Fullcount",
 // "Merz b. Schwanen" = "MerzbSchwanen". Stored as brands.match_key.
 export function brandMatchKey(name: string): string | null {
-  return brandWordKey(name).replace(/-/g, "") || null;
+  const words = brandWordKey(name).split("-");
+  const last = words[words.length - 1];
+  const fused = FUSED_BRAND_SUFFIXES.find((s) => last.endsWith(s));
+  // At least three letters left, so the brand's own name is still there
+  if (fused && /[a-z].*[a-z].*[a-z]/.test(last.slice(0, -fused.length))) {
+    words[words.length - 1] = last.slice(0, -fused.length);
+  }
+  return words.join("") || null;
+}
+
+// Whether two brands with the same match key are spelled the same apart from spacing,
+// punctuation and a separate suffix word, so they can be merged without a look. False when
+// only a suffix run into the name matched them: "MINEDENIM" and "MINE" may be different brands.
+export function sameBrandSpelling(a: string, b: string): boolean {
+  return brandWordKey(a).replace(/-/g, "") === brandWordKey(b).replace(/-/g, "");
 }
 
 // ── Cities ───────────────────────────────────────────────────

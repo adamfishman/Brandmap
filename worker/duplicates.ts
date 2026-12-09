@@ -24,7 +24,7 @@
  */
 
 import type { Env } from "./index";
-import { brandMatchKey, cityKey, decodeEntities, distanceKm, pairKey, repairMojibake, storeMatchKey } from "../app/lib/match";
+import { brandMatchKey, cityKey, decodeEntities, distanceKm, pairKey, repairMojibake, sameBrandSpelling, storeMatchKey } from "../app/lib/match";
 import { looksGarbled, ungarble } from "./store-brands";
 import { hostOf } from "../app/lib/url";
 import { brandMergeStatements, storeMergeStatements } from "./merge";
@@ -281,6 +281,7 @@ export function planBrands(rows: BrandRow[], dismissed: Set<string>): {
       const pair: Pair = { kind: "brand", tier: "B1", reason: "same name apart from spacing and punctuation", survivor: brandSide(head), loser: brandSide(b) };
       const [h1, h2] = [hostOf(head.website_url), hostOf(b.website_url)];
       if (h1 && h2 && h1 !== h2) review.push({ ...pair, tier: "R-brand", reason: `same name, different websites (${h1}, ${h2})` });
+      else if (!sameBrandSpelling(head.name, b.name)) review.push({ ...pair, tier: "R-brand", reason: "same name apart from a suffix run into it (\"Omotodenim\")" });
       else auto.push(pair);
     }
   }

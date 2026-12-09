@@ -157,6 +157,16 @@ describe('planBrands', () => {
     expect(review).toEqual([expect.objectContaining({ tier: 'R-brand' })]);
   });
 
+  it('reviews twins matched only by a suffix run into the name', () => {
+    const omoto = brand({ name: 'Omoto Denim', review_status: null, match_key: 'omoto', links: 26 });
+    const fused = brand({ name: 'Omotodenim', match_key: 'omoto' });
+    const { auto, review } = planBrands([omoto, fused], new Set());
+    expect(auto).toEqual([]);
+    expect(review).toEqual([expect.objectContaining({
+      tier: 'R-brand', survivor: expect.objectContaining({ id: omoto.id }), loser: expect.objectContaining({ id: fused.id }),
+    })]);
+  });
+
   it('rejects garbled names with no twin, but not ones a merge or ungarbling fixes', () => {
     const orslow = brand({ name: 'orSlow', review_status: null, match_key: 'orslow' });
     const doubled = brand({ name: 'o.orSlow', match_key: 'oorslow' });
