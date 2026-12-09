@@ -16,7 +16,7 @@
 import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
 import { brandKey } from "./store-brands";
-import { brandMatchKey } from "../app/lib/match";
+import { brandMatchKey, sameBrandSpelling } from "../app/lib/match";
 import { findBrandTwinByKey, mergeBrandInto } from "./merge";
 import { hostOf, safeHttpUrl } from "../app/lib/url";
 import { parseTags } from "../app/lib/types";
@@ -68,9 +68,11 @@ export async function enrichBrand(
 ): Promise<{ outcome: EnrichOutcome; detail: string }> {
   // A discovered brand spelled like one we have ("Fullcount" / "Full Count") is that brand:
   // merged before any AI spend. Older rows get their key from the match_keys backfill.
+  // A twin found only by a suffix run into the name ("MINEDENIM" / "MINE") isn't merged
+  // here: it's researched, and /admin/duplicates offers the pair for review.
   if (brand.review_status === "pending") {
     const twin = await findBrandTwinByKey(env, brand.name, brand.id);
-    if (twin) {
+    if (twin && sameBrandSpelling(brand.name, twin.name)) {
       await mergeBrandInto(env, brand.id, twin.id, { tier: "B1", reason: "same name key", method: "enrich" });
       return { outcome: "merged", detail: `merged into ${twin.name} (same name)` };
     }

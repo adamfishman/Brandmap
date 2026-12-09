@@ -953,6 +953,19 @@ describe('enrichment: discovered brand spelled like one we have', () => {
     expect(links.results).toEqual([{ store_id: 1, mainline: 1 }, { store_id: 2, mainline: 1 }]);
   });
 
+  it('researches a twin matched only by a suffix run into the name instead of merging it', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, match_key)
+      VALUES (1, 'MINE', 'mine', '[]', 0, 'pending', 'mine'), (2, 'MINEDENIM', 'minedenim', '[]', 0, 'pending', 'mine')`).run();
+    const { findBrandTwinByKey } = await import('../../worker/merge');
+    expect(await findBrandTwinByKey(env, 'MINEDENIM', 2)).toEqual({ id: 1, name: 'MINE' });
+    stubFetch([]);
+
+    const brand = await db.prepare(`SELECT * FROM brands WHERE id = 2`).first<any>();
+    expect((await enrichBrand(brand, env).catch(() => ({ outcome: 'error' }))).outcome).not.toBe('merged');
+    expect(await db.prepare(`SELECT merged_into_id FROM brands WHERE id = 2`).first()).toEqual({ merged_into_id: null });
+  });
+
   it('leaves curated brands and rejected twins alone', async () => {
     const { db, env } = freshEnv();
     await db.prepare(`INSERT INTO brands (id, name, slug, tags, active, review_status, match_key)

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  brandMatchKey, brandWordKey, cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey,
+  brandMatchKey, brandWordKey, cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, sameBrandSpelling, storeMatchKey,
 } from '~/lib/match';
 
 // Pairs below are real duplicates found in production (Nov 2026 analysis)
@@ -54,6 +54,26 @@ describe('brand keys', () => {
   it('has no key without Latin letters', () => {
     expect(brandWordKey('赭')).toBe('');
     expect(brandMatchKey('!!!')).toBeNull();
+  });
+
+  it.each([
+    ['Omotodenim', 'Omoto Denim'], ['Fooclothing', 'Foo Clothing'], ['Barapparel', 'Bar Apparel'],
+    ['Omotodenim Co.', 'Omoto Denim'], ['Naked & Famousdenim', 'Naked & Famous Denim'],
+  ])('%s = %s (suffix run into the name)', (a, b) => {
+    expect(brandMatchKey(a)).toBe(brandMatchKey(b));
+  });
+
+  it('keeps a fused suffix that would leave too little or is too common', () => {
+    expect(brandMatchKey('Denim')).toBe('denim');
+    expect(brandMatchKey('Kidenim')).toBe('kidenim');
+    expect(brandMatchKey('Disco')).toBe('disco');
+    expect(brandMatchKey('Bluejapan')).toBe('bluejapan');
+  });
+
+  it('tells a spelling twin from a suffix-only match', () => {
+    expect(sameBrandSpelling('Full Count', 'Fullcount')).toBe(true);
+    expect(sameBrandSpelling('Omoto Denim', 'Omoto')).toBe(true);
+    expect(sameBrandSpelling('Omotodenim', 'Omoto Denim')).toBe(false);
   });
 
   it('keeps different brands apart', () => {
