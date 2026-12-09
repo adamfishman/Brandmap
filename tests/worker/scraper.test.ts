@@ -516,6 +516,23 @@ describe('upsertStores matching by match key', () => {
     expect(await storeIds(db)).toEqual([1]);
   });
 
+  it('finds a row without a key by its slug, and skips that lookup when every row has a key', async () => {
+    const { db, env } = await setup();
+    const prefixLookups = (prepare: { mock: { calls: unknown[][] } }) =>
+      prepare.mock.calls.filter(([sql]) => String(sql).includes("j.value || '-'")).length;
+    const prepare = vi.spyOn(db, 'prepare');
+
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country, match_key) VALUES (1, 'Keyed', 'keyed', 'Oslo', 'NO', 'keyed')`).run();
+    await upsertStores(env, 1, [{ name: 'Elsewhere', city: 'Oslo', country: 'NO' }]);
+    expect(prefixLookups(prepare)).toBe(0);
+
+    // Written by hand, so no key until the nightly backfill: found by its slug's prefix
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (5, 'Frog Shop', 'frog-shop-bergen', 'Bergen', 'NO')`).run();
+    await upsertStores(env, 1, [{ name: 'Frog Shop', city: 'Bergen', country: 'NO' }]);
+    expect(prefixLookups(prepare)).toBe(1);
+    expect(await storeIds(db)).toContain(5);
+  });
+
   it('matches across city spellings, suffixes and postal districts', async () => {
     const { db, env } = await setup();
     await upsertStores(env, 1, [{ name: 'Denimheads', city: 'Praha', country: 'CZ' }]);

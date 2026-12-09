@@ -591,24 +591,28 @@ function chunks<T>(items: T[], size: number): T[][] {
 // Each match is its own indexed seek, joined by UNION: with an OR in one join condition
 // SQLite scanned every store for every slug instead (~100K rows read for 35 slugs,
 // versus ~180 this way). CROSS JOIN keeps json_each as the outer loop.
+// The slug-prefix part costs about 4 reads a slug, most of the query, and only finds rows
+// without a key, which the nightly backfill keys within a day (none, or a handful, on
+// production). So it runs only when one row without a key exists, which costs one read.
+const CANDIDATE_COLUMNS = "s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id";
+
 async function loadStoreCandidates(
   env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[],
 ): Promise<StoreCandidate[]> {
+  if (!stores.length) return [];
   const byId = new Map<number, StoreCandidate>();
+  const unkeyed = await env.DB.prepare(`SELECT 1 FROM stores WHERE match_key IS NULL LIMIT 1`).first();
   for (const chunk of chunks(stores, 100)) {
     const keys = [...new Set(chunk.map((s) => s.key).filter((k): k is string => !!k))];
     const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]).filter(Boolean))];
     const { results } = await env.DB.prepare(
       `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?))
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id
-         FROM k CROSS JOIN stores s ON s.match_key = k.value
+       SELECT ${CANDIDATE_COLUMNS} FROM k CROSS JOIN stores s ON s.match_key = k.value
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id
-         FROM j CROSS JOIN stores s ON s.slug = j.value
+       SELECT ${CANDIDATE_COLUMNS} FROM j CROSS JOIN stores s ON s.slug = j.value` + (unkeyed ? `
        UNION
-       SELECT s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id
-         FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
-        WHERE s.match_key IS NULL`
+       SELECT ${CANDIDATE_COLUMNS} FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
+        WHERE s.match_key IS NULL` : "")
     ).bind(JSON.stringify(keys), JSON.stringify(slugs)).all<StoreCandidate>();
     for (const r of results) byId.set(r.id, r);
   }

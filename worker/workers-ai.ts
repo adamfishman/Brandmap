@@ -125,7 +125,7 @@ async function runToolCall(
   let items: SearchItem[];
   if (config.model.web_search_tool === "brave") {
     // Counted once Brave answers, so a search refused at the monthly cap isn't counted against it
-    items = await braveSearch(env, query.slice(0, QUERY_CHARS), SEARCH_RESULTS, usage.server_tool_use.web_search_requests);
+    items = await braveSearch(env, query.slice(0, QUERY_CHARS), SEARCH_RESULTS);
     usage.server_tool_use.web_search_requests++;
   } else {
     usage.server_tool_use.web_search_requests++;

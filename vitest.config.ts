@@ -7,6 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   test: {
     environment: 'node',
+    setupFiles: ['tests/setup.ts'],
     coverage: {
       provider: 'v8',
       include: ['app/**/*.{ts,tsx}', 'worker/**/*.ts'],
@@ -18,10 +19,10 @@ export default defineConfig({
       // whenever coverage improves; commit the change with your tests.
       thresholds: {
         autoUpdate: process.env.CI ? false : (value) => Math.floor(value),
-        statements: 77,
+        statements: 78,
         branches: 59,
         functions: 67,
-        lines: 78,
+        lines: 79,
       },
     },
   },

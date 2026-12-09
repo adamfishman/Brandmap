@@ -11,6 +11,7 @@ import {
 import { findStoreWebsite, parseWebsiteAnswer } from '../../worker/website-finder';
 import { backfillMatchKeys, countPending, runMaintenanceBatch } from '../../worker/maintenance';
 import { applyEnrichment, cleanTags, enrichBrand } from '../../worker/brand-enrich';
+import { hostOf } from '~/lib/url';
 import {
   acceptSuggestedWebsite, getDiscoveredBrands, getRejectedBrands, getStoreById, publishRejectedBrand, setBrandActive, updateStore, createStore,
 } from '~/lib/db.server';
@@ -196,9 +197,73 @@ describe('scrapeStoreBrands — batching', () => {
     const r = await scrapeStoreBrands({ id: 10, name: 'Shop', website_url: 'https://shop.example' }, env);
     expect(r).toMatchObject({ found: 151, linked: 151, newBrands: 150 });
 
-    // 150 new brands and 151 links: two insert batches and four link batches, no per-brand lookups
-    expect(batch).toHaveBeenCalledTimes(6);
+    // The brand list (one batch with its version), then 150 new brands and 151 links: two
+    // insert batches and four link batches, no per-brand lookups
+    expect(batch).toHaveBeenCalledTimes(7);
     expect(prepare.mock.calls.filter(([sql]) => String(sql).includes('SELECT 1 FROM brands'))).toHaveLength(0);
+  });
+});
+
+describe('scrapeStoreBrands — brand list kept between stores', () => {
+  const listReads = (prepare: { mock: { calls: unknown[][] } }) =>
+    prepare.mock.calls.filter(([sql]) => String(sql).includes('merged_into_id FROM brands')).length;
+
+  async function setup() {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Kapital', 'kapital', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (10, 'One', 'one', 'https://one.example'), (11, 'Two', 'two', 'https://two.example'), (12, 'Three', 'three', 'https://three.example')`).run();
+    let vendors: string[] = [];
+    stubFetch([['/products.json', (url) => json({ products: url.includes('page=1') ? vendors.map((vendor) => ({ vendor })) : [] })]]);
+    const prepare = vi.spyOn(db, 'prepare');
+    const scrape = (id: number, list: string[]) => {
+      vendors = list;
+      return scrapeStoreBrands({ id, name: `Store ${id}`, website_url: `https://s${id}.example` }, env);
+    };
+    return { db, prepare, scrape };
+  }
+
+  it('reads every brand once, then only the version, while nothing changes', async () => {
+    const { prepare, scrape } = await setup();
+    await scrape(10, ['Kapital']);
+    await scrape(11, ['Kapital']);
+    await scrape(12, ['KAPITAL']);
+    expect(listReads(prepare)).toBe(1);
+  });
+
+  it('keeps the brands a scrape creates, so the next store finds them without a reload', async () => {
+    const { db, prepare, scrape } = await setup();
+    expect(await scrape(10, ['Kapital', 'New Maker'])).toMatchObject({ newBrands: 1 });
+    expect(await scrape(11, ['New Maker'])).toMatchObject({ newBrands: 0, linked: 1 });
+    expect(listReads(prepare)).toBe(1);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM brands WHERE name = 'New Maker'`).first('n')).toBe(1);
+  });
+
+  it('reloads when a brand changes anywhere else, such as a merge or a new brand', async () => {
+    const { db, prepare, scrape } = await setup();
+    await scrape(10, ['Kapital']);
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (2, 'Kapital Kountry', 'kapital-kountry', '[]')`).run();
+    await db.prepare(`UPDATE brands SET merged_into_id = 1 WHERE id = 2`).run();
+    expect(await scrape(11, ['Kapital Kountry'])).toMatchObject({ newBrands: 0, linked: 1 });
+    expect(listReads(prepare)).toBe(2);
+    // Linked to the brand it was merged into
+    expect(await db.prepare(`SELECT brand_id FROM brand_stores WHERE store_id = 11`).first('brand_id')).toBe(1);
+  });
+
+  it('ignores changes that don\'t touch names, slugs, review status or merges', async () => {
+    const { db, prepare, scrape } = await setup();
+    await scrape(10, ['Kapital']);
+    await db.prepare(`UPDATE brands SET tags = '["denim"]', review_status = review_status WHERE id = 1`).run();
+    await scrape(11, ['Kapital']);
+    expect(listReads(prepare)).toBe(1);
+  });
+
+  it('reads the list every time without the version row', async () => {
+    const { db, prepare, scrape } = await setup();
+    for (const t of ['brands_version_insert', 'brands_version_delete', 'brands_version_update']) await db.prepare(`DROP TRIGGER ${t}`).run();
+    await db.prepare(`DROP TABLE data_versions`).run();
+    await scrape(10, ['Kapital']);
+    await scrape(11, ['Kapital', 'Other Maker']);
+    expect(listReads(prepare)).toBe(2);
   });
 });
 
@@ -530,6 +595,26 @@ describe('enrichment', () => {
     expect(body.messages[0].content).toContain('denim, japanese'); // existing tag vocabulary
   });
 
+  it('reads the tag vocabulary once an hour, not for every brand', async () => {
+    const { db, env } = await setup();
+    await discovered(db, 2, 'IRON HEART');
+    await discovered(db, 3, 'FLAT HEAD');
+    stubFetch([['wikidata.org', () => json({ search: [] })], ['api.anthropic.com', () => claudeText('{"is_brand": true, "fits": false}')]]);
+    const prepare = vi.spyOn(db, 'prepare');
+    const tagReads = () => prepare.mock.calls.filter(([sql]) => String(sql).includes('SELECT tags FROM brands')).length;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+
+    await enrichBrand((await row(db, 2))!, env);
+    await enrichBrand((await row(db, 3))!, env);
+    expect(tagReads()).toBe(1);
+
+    clock.mockReturnValue(now + 61 * 60_000);
+    await enrichBrand((await row(db, 2))!, env);
+    expect(tagReads()).toBe(2);
+    clock.mockRestore();
+  });
+
   it('puts what Wikidata lists in the prompt and searches less', async () => {
     const { db, env } = await setup();
     await discovered(db, 2, 'IRON HEART');
@@ -608,6 +693,32 @@ describe('enrichment', () => {
     expect(JSON.parse(merge.snapshot)).toMatchObject({ brand: { name: 'MATiAS 2', review_status: 'pending' }, links: [{ store_id: 1 }] });
     const links = await db.prepare(`SELECT brand_id FROM brand_stores`).all<any>();
     expect(links.results).toEqual([{ brand_id: 1 }]);
+  });
+
+  it('works out website_host in SQL as hostOf does', async () => {
+    const { db } = await setup();
+    const urls = [
+      'https://www.Foo.com/x', 'http://foo.com', 'https://foo.com:8080/a', 'https://shop.foo.co.uk?x=1', 'HTTPS://WWW.BAR.JP#top',
+      ' https://baz.com/ ', 'https://foo.com\n', '\thttps://fo\no.com/', 'https://user:pw@www.foo.com:81/x', 'https:/foo.com',
+      'https:\\\\foo.com\\x', 'http:foo.com', 'https://foo.com?a=b/c', 'https://foo.com#x/y', 'http://www.www.foo.com',
+      'ftp://foo.com', 'foo.com', 'https://', 'https://a@b@foo.com/', 'https://a:b@c@www.foo.com:9/x', 'https://@foo.com',
+    ];
+    for (const [i, url] of urls.entries()) {
+      await db.prepare(`INSERT INTO brands (id, name, slug, tags, website_url) VALUES (?, ?, ?, '[]', ?)`).bind(100 + i, `B${i}`, `b${i}`, url).run();
+    }
+    const { results } = await db.prepare(`SELECT website_url, website_host FROM brands WHERE id >= 100 ORDER BY id`).all<any>();
+    expect(results.map((r: any) => r.website_host)).toEqual(urls.map((u) => (/^\s*https?:/i.test(u) ? hostOf(u) || null : null)));
+  });
+
+  it('looks up a website\'s brands through the indexed host', async () => {
+    const { db } = await setup();
+    await db.prepare(`UPDATE brands SET website_url = ' HTTPS://WWW.Matias.com:443/shop?x=1' WHERE id = 1`).run();
+    expect(await db.prepare(`SELECT website_host FROM brands WHERE id = 1`).first('website_host')).toBe('matias.com');
+    const plan = await db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM brands WHERE website_host = ? AND id != ?`).bind('matias.com', 2).all<any>();
+    expect(plan.results.map((r: any) => r.detail).join(' ')).toContain('idx_brands_website_host');
+    await discovered(db, 2, 'MATiAS 2');
+    const r = await applyEnrichment(env0(db), (await row(db, 2))!, { is_brand: true, fits: true, website_url: 'http://matias.com' });
+    expect(r.outcome).toBe('merged');
   });
 
   it('keeps collabs, mainline and partner links when merging', async () => {
