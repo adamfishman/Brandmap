@@ -372,6 +372,11 @@ describe('scrapeBrand with a recipe', () => {
     expect(result.status).toBe('success');
     expect(result.message).toContain('unusable');
     expect((await db.prepare(`SELECT scrape_recipe_note FROM brands WHERE id = 1`).first<any>()).scrape_recipe_note).toMatch(/^Unusable recipe: not JSON/);
+
+    // No recipe was kept, but it still waits before asking for another
+    const calls = stubSite(() => STOCKISTS, { read: MODEL_READ, recipe: 'Sorry, I cannot help with that.' });
+    await scrapeBrand((await getScrapeBrand(env, 1))!, env);
+    expect(calls).toEqual(['read']);
   });
 
   it('notes a recipe call that errors, and still saves the model\'s reading', async () => {

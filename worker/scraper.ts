@@ -297,7 +297,7 @@ async function scrapeWithRecipe(brand: Brand, env: Env, html: string): Promise<P
 
   const read = await readWithModel(brand, env, html);
   const lastTry = brand.scrape_recipe_at ? Date.parse(`${brand.scrape_recipe_at.replace(" ", "T")}Z`) : NaN;
-  const due = broke !== null || !saved || brand.scrape_recipe_status !== "failed"
+  const due = broke !== null || brand.scrape_recipe_status !== "failed"
     || !(Date.now() - lastTry < RECIPE_RETRY_DAYS * 86_400_000);
   // A partly read page isn't a fair check of a recipe
   if (!due || read.partialError) {
