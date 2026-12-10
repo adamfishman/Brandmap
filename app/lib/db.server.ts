@@ -8,6 +8,7 @@ import { scrapeLogStatusSql } from "../../worker/scrape-log";
 import { CLOSE_CALL_SQL } from "../../worker/review-sql";
 import { brandMatchKey, cityKey, storeMatchKey } from "./match";
 import { ADMIN_BRAND_LETTERS, brandIndexLetter } from "./brand-letters";
+import { cachedSnapshot } from "./snapshots.server";
 
 function getDB(context: AppContext) {
   return getEnv(context).DB;
@@ -15,25 +16,32 @@ function getDB(context: AppContext) {
 
 // ── Brands ──────────────────────────────────────────────────
 
+// The public brands list reads every live brand's links and stores (~20k rows), so it is saved
+// as a snapshot: rebuilt when a live brand changes (data_versions.brands_public, migration 0015)
+// and at least every PUBLIC_BRANDS_MAX_AGE, which is how long new store counts can take to show.
+const PUBLIC_BRANDS_MAX_AGE = 6 * 60 * 60;
+
+type PublicBrandRow = Pick<Brand, "id" | "name" | "slug" | "scrape_strategy" | "sustainability_notes" | "tags"> & {
+  store_count: number;
+  country_count: number;
+};
+
 export async function getAllBrands(context: AppContext): Promise<BrandListItem[]> {
   const db = getDB(context);
-  const brands = await db.prepare(`
-    SELECT b.*,
-      COUNT(DISTINCT s.id) AS store_count,
-      COUNT(DISTINCT s.country) AS country_count
-    FROM brands b
-    LEFT JOIN brand_stores bs ON bs.brand_id = b.id
-    LEFT JOIN stores s ON s.id = bs.store_id AND s.active = 1 AND s.is_online_only = 0
-    WHERE b.active = 1
-    GROUP BY b.id
-    ORDER BY b.name ASC
-  `).all<Brand & { store_count: number; country_count: number }>();
+  const rows = await cachedSnapshot(db, "public_brands", "brands_public", PUBLIC_BRANDS_MAX_AGE, async () =>
+    (await db.prepare(`
+      SELECT b.id, b.name, b.slug, b.scrape_strategy, b.sustainability_notes, b.tags,
+        COUNT(DISTINCT s.id) AS store_count,
+        COUNT(DISTINCT s.country) AS country_count
+      FROM brands b
+      LEFT JOIN brand_stores bs ON bs.brand_id = b.id
+      LEFT JOIN stores s ON s.id = bs.store_id AND s.active = 1 AND s.is_online_only = 0
+      WHERE b.active = 1
+      GROUP BY b.id
+      ORDER BY b.name ASC
+    `).all<PublicBrandRow>()).results);
 
-  return brands.results.map(b => ({
-    ...b,
-    stores: [],
-    parsedTags: parseTags(b.tags),
-  }));
+  return rows.map(b => ({ ...b, parsedTags: parseTags(b.tags) }));
 }
 
 export interface HomeOverview {
@@ -212,9 +220,51 @@ function adminBrandsWhere(query: AdminBrandsQuery) {
   return { where: clauses.length ? `WHERE ${clauses.join(" AND ")}` : "", args };
 }
 
+// Index letter of a name's first character (as BRAND_INITIAL_SQL takes it), by the same lists
+// the letter filter uses, so the counts below always agree with the filtered list.
+const INITIAL_LETTER: Map<string, string> = new Map(
+  [...LETTER_INITIALS].flatMap(([letter, initials]) => initials.map((c) => [c, letter] as [string, string])),
+);
+
+type BrandCounts = { total: number; active: number; pending: number; rejected: number };
+
+// Brand counts by index letter, for the admin list's letter bar and status counts. Reading them
+// means a pass over every brand (~9k rows), so they are saved as a snapshot and rebuilt only
+// when a brand is added, removed, renamed, switched on or off, or reviewed (data_versions.brands,
+// migrations 0013 and 0015). The day limit is only a backstop.
+const BRAND_INDEX_MAX_AGE = 24 * 60 * 60;
+
+async function getBrandIndex(context: AppContext): Promise<Record<string, BrandCounts>> {
+  const db = getDB(context);
+  return cachedSnapshot(db, "admin_brand_index", "brands", BRAND_INDEX_MAX_AGE, async () => {
+    const { results } = await db.prepare(`
+      SELECT ${BRAND_INITIAL_SQL} AS initial, COUNT(*) AS total,
+        COALESCE(SUM(active = 1), 0) AS active,
+        COALESCE(SUM(review_status = 'pending'), 0) AS pending,
+        COALESCE(SUM(review_status = 'rejected'), 0) AS rejected
+      FROM brands GROUP BY initial
+    `).all<BrandCounts & { initial: string | null }>();
+    const byLetter: Record<string, BrandCounts> = {};
+    for (const r of results) {
+      const letter = INITIAL_LETTER.get(r.initial ?? "") ?? "#";
+      const c = (byLetter[letter] ??= { total: 0, active: 0, pending: 0, rejected: 0 });
+      c.total += r.total;
+      c.active += r.active;
+      c.pending += r.pending;
+      c.rejected += r.rejected;
+    }
+    return byLetter;
+  });
+}
+
+function withInactive(c: BrandCounts): Record<AdminBrandStatus, number> & { total: number } {
+  return { total: c.total, active: c.active, inactive: c.total - c.active, pending: c.pending, rejected: c.rejected };
+}
+
 // Paged: rendering every brand in one request blows the Workers Free plan CPU limit.
-// Sorting happens in SQL (NOCASE) rather than with localeCompare in the Worker. The total comes
-// from the per-status counts, which the page shows anyway: each query here reads every brand.
+// Sorting happens in SQL (NOCASE, on idx_brands_name_nocase) rather than with localeCompare in
+// the Worker, so a page reads about one page of rows. The total comes from the per-status counts,
+// which the page shows anyway.
 export async function getBrandsAdminPage(
   context: AppContext,
   page = 1,
@@ -235,11 +285,24 @@ export async function getBrandsAdminPage(
   return { brands: result.results, total, statusCounts };
 }
 
-// Per-status counts for the admin status filter, within the given letter and search.
+// Per-status counts for the admin status filter, within the given letter and search. Without a
+// search they come from the saved letter index; a search counts its matches directly.
 export async function getBrandStatusCounts(
   context: AppContext,
   query: Pick<AdminBrandsQuery, "letter" | "q"> = {},
 ): Promise<Record<AdminBrandStatus, number> & { total: number }> {
+  if (!query.q?.trim()) {
+    const index = await getBrandIndex(context);
+    const sum: BrandCounts = { total: 0, active: 0, pending: 0, rejected: 0 };
+    for (const [letter, c] of Object.entries(index)) {
+      if (query.letter && letter !== query.letter) continue;
+      sum.total += c.total;
+      sum.active += c.active;
+      sum.pending += c.pending;
+      sum.rejected += c.rejected;
+    }
+    return withInactive(sum);
+  }
   const db = getDB(context);
   const { where, args } = adminBrandsWhere(query);
   const row = await db.prepare(`
@@ -248,20 +311,22 @@ export async function getBrandStatusCounts(
       COALESCE(SUM(review_status = 'pending'), 0) AS pending,
       COALESCE(SUM(review_status = 'rejected'), 0) AS rejected
     FROM brands ${where}
-  `).bind(...args).first<{ total: number; active: number; pending: number; rejected: number }>();
-  const total = row?.total ?? 0;
-  const active = row?.active ?? 0;
-  return { total, active, inactive: total - active, pending: row?.pending ?? 0, rejected: row?.rejected ?? 0 };
+  `).bind(...args).first<BrandCounts>();
+  return withInactive(row ?? { total: 0, active: 0, pending: 0, rejected: 0 });
 }
 
 // Letters of the index bar that have at least one brand (within the given search).
 export async function getBrandLetters(context: AppContext, q?: string): Promise<string[]> {
+  if (!q?.trim()) {
+    const index = await getBrandIndex(context);
+    return ADMIN_BRAND_LETTERS.filter((l) => (index[l]?.total ?? 0) > 0);
+  }
   const db = getDB(context);
   const { where, args } = adminBrandsWhere({ q });
   const result = await db.prepare(
     `SELECT DISTINCT ${BRAND_INITIAL_SQL} AS initial FROM brands ${where}`
   ).bind(...args).all<{ initial: string }>();
-  const present = new Set(result.results.map((r) => brandIndexLetter(r.initial ?? "")));
+  const present = new Set(result.results.map((r) => INITIAL_LETTER.get(r.initial ?? "") ?? "#"));
   return ADMIN_BRAND_LETTERS.filter((l) => present.has(l));
 }
 

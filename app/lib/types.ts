@@ -110,10 +110,12 @@ export interface BrandWithStores extends Brand {
   partnerCollabs?: PartnerCollab[];
 }
 
-export interface BrandListItem extends BrandWithStores {
+// A brand as the public brands list shows it
+export type BrandListItem = Pick<Brand, "id" | "name" | "slug" | "scrape_strategy" | "sustainability_notes" | "tags"> & {
+  parsedTags: string[];
   store_count: number;
   country_count: number;
-}
+};
 
 // What the map page needs of a store: the pin, the popup, and its brands by id
 export interface MapStore extends Pick<Store,

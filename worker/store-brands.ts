@@ -392,8 +392,8 @@ interface BrandRow { id: number; name: string; slug: string; review_status: stri
 
 // Every brand, kept in memory between queue messages while the isolate lives: each store is
 // its own queue invocation, and reading all ~8.5k brands for each one was the app's biggest
-// D1 cost. data_versions.brands (migration 0013) moves on any change to a brand's name, slug,
-// review status or merge, and on every insert or delete, so a run reads that one row and
+// D1 cost. data_versions.brands (migrations 0013, 0015) moves on any change to a brand's name, slug,
+// review status, merge or active flag, and on every insert or delete, so a run reads that one row and
 // reloads the list only when it has moved. Without the row, the list is read every time.
 let brandList: { version: number; brands: BrandRow[] } | null = null;
 
