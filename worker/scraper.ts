@@ -11,7 +11,7 @@ import { finishScrapeLog, markScrapeRunning, startScrapeLog, type ScrapeStatus }
 import { callAi } from "./ai";
 import { errorMessage, isStopError } from "./ai-models";
 import { safeHttpUrl } from "../app/lib/url";
-import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
+import { normalizeCountry, normalizeLocation, normalizeRegion } from "../app/lib/geo.server";
 import { cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey } from "../app/lib/match";
 import { parseAreaTables, type AreaTables, type UnplacedStore } from "./area-tables";
 import { parseCountryLists } from "./country-lists";
@@ -610,15 +610,20 @@ async function loadStoreCandidates(
   for (const chunk of chunks(stores, 100)) {
     const keys = [...new Set(chunk.map((s) => s.key).filter((k): k is string => !!k))];
     const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]).filter(Boolean))];
+    // A store listed with no city may already be on the map under its name and city, the city
+    // also in its name ("ROOP TOKYO" in Tokyo: slug roop-tokyo-tokyo, match key "roop")
+    const cityless = [...new Set(chunk.filter(({ store }) => !cityKey(store.city)).map(({ store }) => slugify(store.name)).filter(Boolean))];
     const { results } = await env.DB.prepare(
-      `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?))
+      `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?)), p AS (SELECT value FROM json_each(?))
        SELECT ${CANDIDATE_COLUMNS} FROM k CROSS JOIN stores s ON s.match_key = k.value
        UNION
-       SELECT ${CANDIDATE_COLUMNS} FROM j CROSS JOIN stores s ON s.slug = j.value` + (unkeyed ? `
+       SELECT ${CANDIDATE_COLUMNS} FROM j CROSS JOIN stores s ON s.slug = j.value
+       UNION
+       SELECT ${CANDIDATE_COLUMNS} FROM p CROSS JOIN stores s ON s.slug >= p.value || '-' AND s.slug < p.value || '.'` + (unkeyed ? `
        UNION
        SELECT ${CANDIDATE_COLUMNS} FROM j CROSS JOIN stores s ON s.slug >= j.value || '-' AND s.slug < j.value || '.'
         WHERE s.match_key IS NULL` : "")
-    ).bind(JSON.stringify(keys), JSON.stringify(slugs)).all<StoreCandidate>();
+    ).bind(JSON.stringify(keys), JSON.stringify(slugs), JSON.stringify(cityless)).all<StoreCandidate>();
     for (const r of results) byId.set(r.id, r);
   }
   return [...byId.values()].sort((a, b) => a.id - b.id);
@@ -660,7 +665,10 @@ export function matchExistingStore(
 
   const sameName = candidates.filter((s) => {
     if (!s.active) return false;
-    if ((s.match_key ?? storeMatchKey(s.name, s.city)) !== key) return false;
+    const sKey = s.match_key ?? storeMatchKey(s.name, s.city);
+    // With no city of its own, the store's name is read with the row's city, which drops a city
+    // at the end of the name the way the row's key did ("ROOP TOKYO" with Tokyo -> "roop")
+    if (sKey !== key && (ck || !s.city || storeMatchKey(store.name, s.city) !== sKey)) return false;
     // Rows written before normalization may still hold names ("United States")
     const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toUpperCase();
     return !country || !sCountry || country === sCountry;
@@ -686,13 +694,20 @@ export function matchExistingStore(
     if (near) return { match: near };
   }
 
-  // Rows that don't conflict: either side has no city to compare
-  const compatible = ck ? sameName.filter((s) => !candidateCity(s)) : sameName;
-  if (compatible.length === 1) return { match: compatible[0] };
   // A list that names only the prefecture or state ("Kyoto": LOFTMAN) tells a chain's branches apart by it
-  const region = (store.state_region ?? "").trim().toUpperCase();
+  const region = regionCode(country, store.state_region);
+  // Rows that don't conflict: either side has no city to compare, and with no city the rows in
+  // another state or prefecture are other branches (WOODY HOUSE in Osaka isn't the Kyoto one).
+  // Only where regions are one level: a British row's county isn't comparable with a nation.
+  const compatible = ck
+    ? sameName.filter((s) => !candidateCity(s))
+    : sameName.filter((s) => {
+      const r = region && ONE_LEVEL_REGIONS.has(country) && regionCode(country, s.state_region);
+      return !r || r === region;
+    });
+  if (compatible.length === 1) return { match: compatible[0] };
   if (!ck && region && compatible.length > 1) {
-    const sameRegion = compatible.filter((s) => (s.state_region ?? "").trim().toUpperCase() === region);
+    const sameRegion = compatible.filter((s) => regionCode(country, s.state_region) === region);
     if (sameRegion.length === 1) return { match: sameRegion[0] };
   }
 
@@ -702,6 +717,14 @@ export function matchExistingStore(
     return { match: null, ambiguous: compatible.slice(0, 5), reason: ck ? "candidates have no city" : "no city to compare" };
   }
   return { match: null };
+}
+
+// Countries whose region codes are all one level (states, prefectures)
+const ONE_LEVEL_REGIONS = new Set(["JP", "US"]);
+
+// A state or prefecture as its code, or null when it isn't one ("Minesota", a city)
+function regionCode(country: string, region: string | null | undefined): string | null {
+  return (country && normalizeRegion(country, region)) || null;
 }
 
 // ─────────────────────────────────────────────────────────────
