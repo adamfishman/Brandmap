@@ -143,7 +143,7 @@ export default function EditBrandPage() {
         </Link>
       </div>
       <h1 style={{ marginBottom: "0.5rem" }}>{brand.name}</h1>
-      <p className="mono" style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: "2rem" }}>
+      <p className="mono admin-slug" style={{ fontSize: "0.75rem", color: "var(--text-muted)", marginBottom: "2rem" }}>
         {brand.active === 1 ? (
           <Link to={`/brands/${brand.slug}`}>/brands/{brand.slug} — view on site →</Link>
         ) : (
@@ -160,7 +160,7 @@ export default function EditBrandPage() {
         </p>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "3rem", alignItems: "start" }}>
+      <div className="admin-split">
         <div>
         <Form method="post" className="admin-form">
           <div className="form-field">
@@ -261,9 +261,9 @@ export default function EditBrandPage() {
           </h3>
           <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginBottom: "1.5rem" }}>
             {linkedStores.map((store) => (
-              <div key={store.id} style={{ padding: "0.5rem 0", borderBottom: "1px solid var(--line)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontSize: "0.9rem" }}>
+              <div key={store.id} className="linked-store">
+              <div className="linked-store__main">
+                <span className="linked-store__name">
                   {store.name}
                   <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
                     {[store.city, store.region_label ?? store.state_region].filter(Boolean).join(", ")}
@@ -275,8 +275,8 @@ export default function EditBrandPage() {
                     <span className="badge badge--skipped" style={{ marginLeft: "0.5rem" }}>Collabs only</span>
                   )}
                 </span>
-                <span style={{ display: "flex", gap: "0.5rem" }}>
-                <Form method="post" style={{ display: "inline" }}>
+                <span className="linked-store__actions">
+                <Form method="post">
                   <input type="hidden" name="_action" value="set_mainline" />
                   <input type="hidden" name="store_id" value={store.id} />
                   <input type="hidden" name="mainline" value={store.mainline === 0 ? "1" : "0"} />
@@ -284,7 +284,7 @@ export default function EditBrandPage() {
                     {store.mainline === 0 ? "Mark main line" : "Mark collabs only"}
                   </button>
                 </Form>
-                <Form method="post" style={{ display: "inline" }}>
+                <Form method="post">
                   <input type="hidden" name="_action" value="set_relationship" />
                   <input type="hidden" name="store_id" value={store.id} />
                   <input type="hidden" name="relationship" value={store.relationship === "own" ? "stockist" : "own"} />
@@ -292,7 +292,7 @@ export default function EditBrandPage() {
                     {store.relationship === "own" ? "Mark stockist" : "Mark brand store"}
                   </button>
                 </Form>
-                <Form method="post" style={{ display: "inline" }}>
+                <Form method="post">
                   <input type="hidden" name="_action" value="unlink" />
                   <input type="hidden" name="store_id" value={store.id} />
                   <button type="submit" className="btn btn--outline btn--small" style={{ color: "var(--danger)" }}>
@@ -301,23 +301,23 @@ export default function EditBrandPage() {
                 </Form>
                 </span>
               </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center", marginTop: "0.4rem", fontSize: "0.75rem" }}>
+              <div className="linked-store__collabs">
                 {store.collabs.map((c) => (
-                  <Form key={c.id} method="post" className="tag" style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}
+                  <Form key={c.id} method="post" className="tag collab-tag"
                     title={c.source_label ?? undefined}>
                     <input type="hidden" name="_action" value="remove_collab" />
                     <input type="hidden" name="collab_id" value={c.id} />
                     {c.store_exclusive ? "store exclusive" : `x ${c.partner_name}`}
                     {!c.store_exclusive && c.partner_brand_id == null && <span style={{ opacity: 0.6 }}>(untracked)</span>}
                     <button type="submit" aria-label={`Remove collab with ${c.partner_name}`}
-                      style={{ background: "none", border: 0, color: "var(--danger)", cursor: "pointer", padding: 0 }}>×</button>
+                      className="collab-tag__remove">×</button>
                   </Form>
                 ))}
-                <Form method="post" style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}>
+                <Form method="post" className="collab-add">
                   <input type="hidden" name="_action" value="add_collab" />
                   <input type="hidden" name="store_id" value={store.id} />
-                  <input name="partner_name" placeholder="Collab partner" className="input" style={{ width: "10rem", padding: "0.2rem 0.4rem", fontSize: "0.75rem" }} />
-                  <label style={{ display: "inline-flex", gap: "0.2rem", alignItems: "center" }}>
+                  <input name="partner_name" placeholder="Collab partner" aria-label="Collab partner" className="input" />
+                  <label className="collab-add__exclusive">
                     <input type="checkbox" name="store_exclusive" value="1" /> store exclusive
                   </label>
                   <button type="submit" className="btn btn--outline btn--small">Add collab</button>
@@ -329,7 +329,7 @@ export default function EditBrandPage() {
               <p style={{ color: "var(--text-muted)", fontSize: "0.85rem" }}>No stores linked yet.</p>
             )}
             {pageCount > 1 && (
-              <div style={{ display: "flex", gap: "1rem", alignItems: "center", marginTop: "0.5rem" }}>
+              <div className="admin-pager" style={{ marginTop: "0.5rem" }}>
                 {page > 1 ? <Link to={pageHref(page - 1)} className="admin-link">← Prev</Link> : <span />}
                 <span style={{ fontSize: "0.85rem" }}>Page {page} of {pageCount}</span>
                 {page < pageCount && <Link to={pageHref(page + 1)} className="admin-link">Next →</Link>}
@@ -340,15 +340,15 @@ export default function EditBrandPage() {
           <h4 style={{ marginBottom: "0.75rem", fontSize: "0.8rem", fontFamily: "var(--font-mono)", textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--text-muted)" }}>
             Add a store
           </h4>
-          <Form method="get" style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem" }}>
-            <input type="search" name="q" defaultValue={q} placeholder="Search stores by name or city" className="input" style={{ flex: 1 }} />
+          <Form method="get" className="admin-search-row">
+            <input type="search" name="q" defaultValue={q} placeholder="Search stores by name or city" aria-label="Search stores to link" className="input" />
             <button type="submit" className="btn btn--outline">Search</button>
           </Form>
           {q && (
             <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
               {matches.map((s) => (
-                <div key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "0.5rem 0", borderBottom: "1px solid var(--line)" }}>
-                  <span style={{ fontSize: "0.9rem" }}>
+                <div key={s.id} className="store-match">
+                  <span className="store-match__name">
                     {s.name}
                     <span style={{ color: "var(--text-muted)", fontSize: "0.75rem", marginLeft: "0.5rem" }}>
                       {[s.city, s.region_label ?? s.state_region].filter(Boolean).join(", ")}
