@@ -349,6 +349,22 @@ describe('scrapeBrand with a recipe', () => {
     expect(calls).toEqual(['read', 'recipe']);
   });
 
+  it('gives shops the recipe\'s default country, so a US page with no country heading needs no model', async () => {
+    const { db, env } = await recipeBrand(`scrape_recipe_status='ok'`);
+    const usRecipe = { rules: [{ role: 'store', tag: 'h3' }, { role: 'address', tag: 'p' }], country: 'USA' };
+    await db.prepare(`UPDATE brands SET scrape_recipe = ?, scrape_recipe_stores = 3 WHERE id = 1`).bind(JSON.stringify(usRecipe)).run();
+    const page = `<main><h3>Standard &amp; Strange</h3><p>5843 College Ave, Oakland, CA 94618</p>
+      <h3>Blue in Green</h3><p>8 Greene St, New York, NY 10013</p>
+      <h3>Berkeley Supply</h3><p>2300 E 6th Ave, Denver, CO 80206</p></main>`;
+    const calls = stubSite(() => page, {});
+
+    const result = await scrapeBrand((await getScrapeBrand(env, 1))!, env);
+    expect(calls).toEqual([]);
+    expect(result.stores_found).toBe(3);
+    const oakland = await db.prepare(`SELECT city, state_region, country FROM stores WHERE name = 'Standard & Strange'`).first<any>();
+    expect(oakland).toMatchObject({ city: 'Oakland', state_region: 'CA', country: 'US' });
+  });
+
   it('notes an unusable recipe without failing the scrape', async () => {
     const { db, env } = await recipeBrand();
     stubSite(() => STOCKISTS, { read: MODEL_READ, recipe: 'Sorry, I cannot help with that.' });

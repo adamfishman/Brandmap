@@ -287,7 +287,7 @@ async function scrapeWithRecipe(brand: Brand, env: Env, html: string): Promise<P
     const found = runRecipe(saved, blocks, brand.store_locator_url);
     broke = recipeDrift(found.length, brand.scrape_recipe_stores);
     if (!broke) {
-      const placed = await placeRecipeStores(brand, env, found, []);
+      const placed = await placeRecipeStores(brand, env, found, [], saved.country);
       await env.DB.prepare(
         `UPDATE brands SET scrape_recipe_stores = ?, scrape_recipe_note = ? WHERE id = ?`,
       ).bind(found.length, `Read ${found.length} shops on ${today()}`, brand.id).run();
@@ -317,7 +317,7 @@ async function scrapeWithRecipe(brand: Brand, env: Env, html: string): Promise<P
       await saveRecipe(env, brand.id, { status: verdict.pass ? "ok" : "failed", recipe: written },
         `${verdict.pass ? "Passed" : "Failed"} its check on ${today()}: ${verdict.summary}`, found.length);
       if (verdict.pass) {
-        const placed = await placeRecipeStores(brand, env, found, read.stores);
+        const placed = await placeRecipeStores(brand, env, found, read.stores, written.country);
         return { ...placed, note: joinNotes(`wrote a recipe and read the page with it (${verdict.summary})`, placed.note) };
       }
       outcome = `the new recipe failed its check (${verdict.summary})`;
@@ -396,9 +396,9 @@ ${listing}`;
 // just read, else the model is asked (placeStores). Shops it can't place are left out and read
 // again next scrape, as with area tables.
 async function placeRecipeStores(
-  brand: Brand, env: Env, found: RecipeStore[], modelRead: ScrapedStore[],
+  brand: Brand, env: Env, found: RecipeStore[], modelRead: ScrapedStore[], defaultCountry?: string,
 ): Promise<{ stores: ScrapedStore[]; note?: string; partialError?: string; placesGuessed: true }> {
-  const stores = found.map((s) => recipeStoreToScraped(s));
+  const stores = found.map((s) => recipeStoreToScraped(s, defaultCountry));
   const missing = () => stores.filter((s) => !s.city);
   if (missing().length) {
     const rows = await env.DB.prepare(`
