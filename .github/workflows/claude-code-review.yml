@@ -64,10 +64,10 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Keep on until a full review of a code PR runs with no permission
-          # denials or early stops; without it the log hides both. The repo is
-          # private, so the output stays private.
-          show_full_output: true
+          # Off: Actions logs are public on a public repo, and full output would
+          # show everything the review agent read and ran. Turn it on briefly in
+          # a branch to debug permission denials or early stops.
+          show_full_output: false
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
           # The plugin skips PRs it judges "trivial" or that Claude has already
