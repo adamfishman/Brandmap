@@ -102,6 +102,53 @@ describe('Workers AI provider', () => {
     expect(run.mock.calls[2][1].tools).toBeUndefined();
   });
 
+  it('runs firstSearch before the model answers and puts its results in the prompt', async () => {
+    // The model answers straight away, as Gemma often did, so the results must already be there
+    const { db, env, run, websearch } = setup([answer('{"is_brand": true}')]);
+    await setTask(db, 'enrich_brands', GEMMA);
+
+    await callAi(env, 'enrich_brands', { max_tokens: 4096, webSearchMaxUses: 2, firstSearch: 'East Harbour Surplus brand', messages: hi });
+
+    expect(websearch).toHaveBeenCalledTimes(1);
+    expect(websearch.mock.calls[0][0]).toMatchObject({ query: 'East Harbour Surplus brand' });
+    const prompt = run.mock.calls[0][1].messages[0].content;
+    expect(prompt.startsWith('hi\n\nWeb search results, run for you:')).toBe(true);
+    expect(prompt).toContain('1 result for "East Harbour Surplus brand"');
+    expect(prompt).toContain('https://example-store.com');
+    // It counts as one of the task's searches, so the model has one left
+    expect(run.mock.calls[0][1].tools[0].function.name).toBe('web_search');
+    expect(await db.prepare(`SELECT web_search_requests FROM ai_usage_events`).first('web_search_requests')).toBe(1);
+  });
+
+  it('counts firstSearch against the task\'s searches', async () => {
+    const { db, env, run, websearch } = setup([searchCall('more'), answer('{}')]);
+    await setTask(db, 'enrich_brands', GEMMA);
+
+    await callAi(env, 'enrich_brands', { max_tokens: 4096, webSearchMaxUses: 2, firstSearch: 'Brand', messages: hi });
+
+    expect(websearch).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][1].tools).toBeUndefined();
+  });
+
+  it('ignores firstSearch on a task that doesn\'t search', async () => {
+    const { db, env, run, websearch } = setup([answer('[]')]);
+    await setTask(db, 'store_brands', GEMMA);
+
+    await callAi(env, 'store_brands', { max_tokens: 100, firstSearch: 'Brand', messages: hi });
+
+    expect(websearch).not.toHaveBeenCalled();
+    expect(run.mock.calls[0][1].messages).toEqual(hi);
+  });
+
+  it('fails, recording the error, when firstSearch is refused', async () => {
+    const { db, env, run } = setup([], () => new Response('insufficient credits', { status: 402 }));
+    await setTask(db, 'enrich_brands', GEMMA);
+
+    await expect(callAi(env, 'enrich_brands', { max_tokens: 4096, firstSearch: 'Brand', messages: hi })).rejects.toThrow('402');
+    expect(run).not.toHaveBeenCalled();
+    expect(await db.prepare(`SELECT error FROM ai_usage_events`).first('error')).toBe('Workers AI web search error: 402 insufficient credits');
+  });
+
   it('uses the AI Gateway and search provider configured', async () => {
     const { db, env, websearch } = setup([searchCall('q'), answer('{}')]);
     await setTask(db, 'enrich_brands', GEMMA);

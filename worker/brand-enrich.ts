@@ -99,7 +99,7 @@ Search the web, then reply with ONLY a JSON object and nothing else:
   "fit_reason": "one short sentence on why it does or doesn't fit, naming the evidence"
 }
 Prefer these existing tags where they fit: ${vocabulary.join(", ") || "denim, workwear, footwear, japanese, made-in-usa"}.
-Set "is_brand": false if this isn't a product brand (for example the retailer's own store name, a gift card, or a product category). Use null for anything you can't verify; don't guess URLs.
+Set "is_brand": false if this isn't a product brand (for example the retailer's own store name, a gift card, or a product category). Don't decide that from the name alone: a name you don't recognize is still a brand when shops sell it as one or it has its own site. Use null for anything you can't verify; don't guess URLs.
 
 "fit_score" is how well the brand belongs in Brandmap, from 0 to 100:
 - 90-100: plainly the same kind of maker as orSlow, Yuketen, Gitman Vintage, Merz b. Schwanen or Dehen 1920
@@ -112,6 +112,8 @@ A brand fits if it shows real care in how things are made: independent or family
     max_tokens: 4096,
     // Wikidata's website and Instagram leave mostly the store locator and the fit to search for
     webSearchMaxUses: wikidata ? 2 : 4,
+    // On Workers AI the first search is ours, so the answer never rests on the model's memory alone
+    firstSearch: `${brand.name} brand`,
     messages: [{ role: "user", content: prompt }],
   }, { brandId: brand.id });
 
