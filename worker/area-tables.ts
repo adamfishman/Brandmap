@@ -59,6 +59,14 @@ export function parseAreaTables(html: string): AreaTables | null {
 
 const PHONE_LABEL = /^(?:TEL|PHONE)\s*[:：]\s*/i;
 
+// A Japanese shop whose address starts with its prefecture ("〒060-0062 北海道札幌市…"), read
+// like an area-table row; null when the address names no prefecture first
+export function japaneseAddressStore(name: string, address: string, phone?: string): ScrapedStore | null {
+  const street = address.replace(/^〒?\s*\d{3}-?\d{4}\s*/, "");
+  const prefectureName = Object.keys(JP_PREFECTURE_CODES).find((p) => street.startsWith(p));
+  return prefectureName ? japaneseStore(name, address, phone, prefectureName, JP_PREFECTURE_CODES[prefectureName]) : null;
+}
+
 function japaneseStore(name: string, address: string, phone: string | undefined, prefectureName: string, prefecture: string): ScrapedStore {
   // "〒004-0873 北海道札幌市清田区平岡3条5丁目3-1"
   const postal = /^〒?\s*(\d{3})-?(\d{4})\s*/.exec(address);

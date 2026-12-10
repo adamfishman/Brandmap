@@ -353,14 +353,14 @@ export async function updateBrand(context: AppContext, id: number, data: Partial
     UPDATE brands SET
       name = ?, match_key = ?, website_url = ?, store_locator_url = ?, instagram_url = ?,
       scrape_strategy = ?, sustainability_notes = ?,
-      tags = ?, active = ?, include_in_global = ?,
+      tags = ?, active = ?, include_in_global = ?, use_recipe = COALESCE(?, use_recipe),
       review_status = CASE WHEN ? = 1 THEN NULL ELSE review_status END,
       updated_at = datetime('now')
     WHERE id = ?
   `).bind(
     data.name, brandMatchKey(data.name ?? ""), data.website_url ?? null, data.store_locator_url ?? null, data.instagram_url ?? null,
     data.scrape_strategy ?? "manual", data.sustainability_notes ?? null,
-    data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, data.active ?? 1, id
+    data.tags ?? "[]", data.active ?? 1, data.include_in_global ?? 1, data.use_recipe ?? null, data.active ?? 1, id
   ).run();
 }
 

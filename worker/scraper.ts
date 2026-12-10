@@ -15,6 +15,10 @@ import { normalizeCountry, normalizeLocation, normalizeRegion } from "../app/lib
 import { cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey } from "../app/lib/match";
 import { parseAreaTables, type AreaTables, type UnplacedStore } from "./area-tables";
 import { parseCountryLists } from "./country-lists";
+import {
+  describeBlocks, judgeRecipe, pageBlocks, parseRecipe, recipeDrift, recipeStoreToScraped, runRecipe,
+  type PageBlock, type Recipe, type RecipeStore,
+} from "./recipe";
 
 export interface Brand {
   id: number;
@@ -23,7 +27,16 @@ export interface Brand {
   store_locator_url: string | null;
   scrape_strategy: "html_static" | "stockist_api" | "manual";
   include_in_global?: number;
+  // Scraper recipes (worker/recipe.ts, migration 0016)
+  use_recipe?: number;
+  scrape_recipe?: string | null;
+  scrape_recipe_status?: string | null;
+  scrape_recipe_stores?: number | null;
+  scrape_recipe_at?: string | null;
 }
+
+const BRAND_COLUMNS = `id, name, slug, store_locator_url, scrape_strategy, use_recipe, scrape_recipe,
+  scrape_recipe_status, scrape_recipe_stores, scrape_recipe_at`;
 
 export interface ScrapedStore {
   name: string;
@@ -40,7 +53,7 @@ export interface ScrapedStore {
 
 export async function getScrapableBrands(env: Pick<Env, "DB">): Promise<Brand[]> {
   const brands = await env.DB.prepare(
-    `SELECT id, name, slug, store_locator_url, scrape_strategy
+    `SELECT ${BRAND_COLUMNS}
      FROM brands WHERE active = 1 AND scrape_strategy != 'manual' AND include_in_global = 1`
   ).all<Brand>();
   return brands.results;
@@ -48,7 +61,7 @@ export async function getScrapableBrands(env: Pick<Env, "DB">): Promise<Brand[]>
 
 export async function getScrapeBrand(env: Pick<Env, "DB">, id: number): Promise<Brand | null> {
   return env.DB.prepare(
-    `SELECT id, name, slug, store_locator_url, scrape_strategy FROM brands WHERE id = ?`
+    `SELECT ${BRAND_COLUMNS} FROM brands WHERE id = ?`
   ).bind(id).first<Brand>();
 }
 
@@ -219,6 +232,14 @@ async function scrapeHtmlStatic(
   const grouped = parseCountryLists(html);
   if (grouped.length) return { stores: grouped };
 
+  if (brand.use_recipe) return scrapeWithRecipe(brand, env, html);
+  return readWithModel(brand, env, html);
+}
+
+type PageRead = { stores: ScrapedStore[]; note?: string; partialError?: string; placesGuessed?: boolean };
+
+// The page's text, read by the model in parts
+async function readWithModel(brand: Brand, env: Env, html: string): Promise<PageRead> {
   // Strip scripts/styles, keep text
   const text = stripTags(html).replace(/\s{2,}/g, " ").trim();
   const { parts, cutOffAt } = splitPageText(text);
@@ -244,6 +265,197 @@ async function scrapeHtmlStatic(
     ? [`Read ${parts.length - failures.length} of ${parts.length} parts of the page`, ...failures, ...(note ? [note] : [])].join("; ")
     : undefined;
   return { stores: dedupeStores(stores), note, partialError, placesGuessed: true };
+}
+
+// ─────────────────────────────────────────────────────────────
+// Scraper recipes (worker/recipe.ts): the page read by a recipe the model wrote once
+// ─────────────────────────────────────────────────────────────
+// A recipe that failed its check is written again after this long, not every week
+export const RECIPE_RETRY_DAYS = 20;
+// How much of the page the model sees when writing a recipe (one line per block)
+const RECIPE_LISTING_CHARS = 60_000;
+
+// With a working recipe, the page is read without the model, and the model is asked only
+// where shops the brand doesn't list yet are. Without one (or when the page has changed so the
+// recipe no longer fits) the model reads the page as before, and a new recipe is written and
+// kept only if it finds the same shops as the model did.
+async function scrapeWithRecipe(brand: Brand, env: Env, html: string): Promise<PageRead> {
+  const blocks = pageBlocks(html);
+  const saved = brand.scrape_recipe ? parseRecipe(brand.scrape_recipe) : null;
+  let broke: string | null = null;
+  if (saved && typeof saved !== "string" && brand.scrape_recipe_status === "ok") {
+    const found = runRecipe(saved, blocks, brand.store_locator_url);
+    broke = recipeDrift(found.length, brand.scrape_recipe_stores);
+    if (!broke) {
+      const placed = await placeRecipeStores(brand, env, found, [], saved.country);
+      await env.DB.prepare(
+        `UPDATE brands SET scrape_recipe_stores = ?, scrape_recipe_note = ? WHERE id = ?`,
+      ).bind(found.length, `Read ${found.length} shops on ${today()}`, brand.id).run();
+      return { ...placed, note: joinNotes(`read with its recipe`, placed.note) };
+    }
+  }
+
+  const read = await readWithModel(brand, env, html);
+  const lastTry = brand.scrape_recipe_at ? Date.parse(`${brand.scrape_recipe_at.replace(" ", "T")}Z`) : NaN;
+  const due = broke !== null || brand.scrape_recipe_status !== "failed"
+    || !(Date.now() - lastTry < RECIPE_RETRY_DAYS * 86_400_000);
+  // A partly read page isn't a fair check of a recipe
+  if (!due || read.partialError) {
+    if (broke) await saveRecipe(env, brand.id, null, `Stopped fitting the page on ${today()}: ${broke}`, null);
+    return { ...read, note: joinNotes(read.note, broke ? `recipe stopped fitting the page (${broke})` : "recipe failed its check earlier") };
+  }
+
+  let outcome: string;
+  try {
+    const written = parseRecipe(await writeRecipe(brand, env, blocks));
+    if (typeof written === "string") {
+      outcome = `the model's recipe was unusable (${written})`;
+      await saveRecipe(env, brand.id, { status: "failed" }, `Unusable recipe: ${written}`, null);
+    } else {
+      const found = runRecipe(written, blocks, brand.store_locator_url);
+      const verdict = judgeRecipe(found, read.stores);
+      await saveRecipe(env, brand.id, { status: verdict.pass ? "ok" : "failed", recipe: written },
+        `${verdict.pass ? "Passed" : "Failed"} its check on ${today()}: ${verdict.summary}`, found.length);
+      if (verdict.pass) {
+        const placed = await placeRecipeStores(brand, env, found, read.stores, written.country);
+        return { ...placed, note: joinNotes(`wrote a recipe and read the page with it (${verdict.summary})`, placed.note) };
+      }
+      outcome = `the new recipe failed its check (${verdict.summary})`;
+    }
+  } catch (err) {
+    if (isStopError(errorMessage(err)) || err instanceof RateLimitedError) throw err;
+    outcome = `writing a recipe failed (${errorMessage(err)})`;
+    await saveRecipe(env, brand.id, { status: "failed" }, `Writing a recipe failed: ${errorMessage(err)}`, null);
+  }
+  return { ...read, note: joinNotes(read.note, broke ? `recipe stopped fitting the page (${broke}); ${outcome}` : outcome) };
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const joinNotes = (...notes: (string | undefined)[]) => notes.filter(Boolean).join("; ") || undefined;
+
+// status: the recipe's new status, with the recipe when a new one was written; null when only
+// a working recipe broke (it's kept, marked failed, and rewritten this run or later)
+async function saveRecipe(
+  env: Env, brandId: number, change: { status: "ok" | "failed"; recipe?: Recipe } | null, note: string, stores: number | null,
+): Promise<void> {
+  if (!change) {
+    await env.DB.prepare(`UPDATE brands SET scrape_recipe_status = 'failed', scrape_recipe_note = ? WHERE id = ?`)
+      .bind(note, brandId).run();
+    return;
+  }
+  await env.DB.prepare(`
+    UPDATE brands SET scrape_recipe = COALESCE(?, scrape_recipe), scrape_recipe_status = ?, scrape_recipe_note = ?,
+      scrape_recipe_stores = ?, scrape_recipe_at = datetime('now')
+    WHERE id = ?
+  `).bind(change.recipe ? JSON.stringify(change.recipe) : null, change.status, note, stores, brandId).run();
+}
+
+async function writeRecipe(brand: Brand, env: Env, blocks: PageBlock[]): Promise<string> {
+  const { listing, shown } = describeBlocks(blocks, RECIPE_LISTING_CHARS);
+  const cut = shown < blocks.length ? `\n(The first ${shown} of the page's ${blocks.length} blocks are shown; the rules are applied to all of them.)\n` : "";
+  const prompt = `You are writing a recipe for reading the stockist page of the brand "${brand.name}" without you.
+
+The page has been split into blocks, one per line below: the block's number, its HTML tag with its classes (and its parent element's), "[link]" when all of its text is a link, then its text.
+${cut}
+A recipe is a list of rules. Each block takes the role of the FIRST rule it fits; blocks no rule fits are skipped. Roles:
+- "store": a shop's name. It starts a new shop; a link on it is taken as the shop's website.
+- "address": a line of the current shop's address (the lines after its name). A "Tel:" number inside a line is taken out as its phone.
+- "phone": the current shop's phone number, on a line of its own.
+- "country": a heading naming the country of the shops below it.
+- "region": a heading naming their state, region or prefecture.
+- "skip": nothing; use it to stop a later rule from catching a block.
+
+A rule fits a block when every condition it gives holds:
+- "tag": the block's tag, or several separated by spaces ("h2 h3")
+- "class": one class the block or its parent has
+- "linked": true when all of the block's text is a link, false when it isn't
+- "text": a regular expression (JavaScript, case-insensitive) the block's text matches
+
+Also give:
+- "start": text from the first block of the shop list (a heading or the first shop), so menus and introductions before it are skipped
+- "stop": text from the first block after the list ends (a footer heading, "Online", a newsletter box), if anything follows it
+- "countries": only for country headings that aren't a plain country name or code, e.g. {"U.S.A.": "US", "日本": "JP"}
+- "country": the 2-letter ISO code of shops no heading or address places, if the whole page is one country
+
+Write rules that fit EVERY shop on the page, not only those shown, and nothing that isn't a shop: online-only shops, the brand's own web shop, "coming soon" notes, menus. Prefer tags, classes and "linked" over text patterns; use "text" for headings (e.g. "^(U\\\\.S\\\\.A\\\\.|CANADA|JAPAN)$") or lines such as "^(tel|phone)". Rules can't look at block numbers.
+
+Return ONLY a JSON object, no explanation or code fences. Example:
+{"start":"U.S.A.","stop":"Online Shop","rules":[{"role":"country","tag":"p","linked":false,"text":"^[A-Z .]{2,20}$"},{"role":"store","tag":"p","linked":true},{"role":"address","tag":"p","linked":false}],"countries":{"U.S.A.":"US"}}
+
+BLOCKS:
+${listing}`;
+
+  return callAi(env, "scrape_recipes", {
+    max_tokens: 4000,
+    messages: [{ role: "user", content: prompt }],
+  }, { brandId: brand.id });
+}
+
+// The recipe's shops with a city: from the address where it says (Japanese and US ones), else
+// the brand's existing row for the same shop, else the model's reading of this page when it was
+// just read, else the model is asked (placeStores). Shops it can't place are left out and read
+// again next scrape, as with area tables.
+async function placeRecipeStores(
+  brand: Brand, env: Env, found: RecipeStore[], modelRead: ScrapedStore[], defaultCountry?: string,
+): Promise<{ stores: ScrapedStore[]; note?: string; partialError?: string; placesGuessed: true }> {
+  const stores = found.map((s) => recipeStoreToScraped(s, defaultCountry));
+  const missing = () => stores.filter((s) => !s.city);
+  if (missing().length) {
+    const rows = await env.DB.prepare(`
+      SELECT s.name, s.city, s.state_region, s.country, s.match_key FROM brand_stores bs
+      JOIN stores s ON s.id = bs.store_id
+      WHERE bs.brand_id = ? AND s.active = 1 AND s.city IS NOT NULL
+    `).bind(brand.id).all<{ name: string; city: string; state_region: string | null; country: string | null; match_key: string | null }>();
+    fillPlaces(missing(), rows.results);
+  }
+  if (missing().length && modelRead.length) fillPlaces(missing(), modelRead.map((s) => ({ ...s, city: s.city ?? null, match_key: null })));
+
+  const unplaced = missing();
+  const placed = stores.filter((s) => s.city);
+  const failures: string[] = [];
+  let asked = 0;
+  for (const batch of chunks(unplaced, PLACE_BATCH)) {
+    try {
+      const got = await placeStores(brand, env, batch.map((s) => ({ name: s.name, address: s.address ?? s.name, phone: s.phone })));
+      asked += batch.length;
+      for (const g of got) {
+        const s = batch.find((b) => b.name === g.name && (b.address ?? b.name) === g.address);
+        if (s) placed.push({ ...s, city: g.city, state_region: g.state_region ?? s.state_region, country: s.country ?? g.country });
+      }
+    } catch (err) {
+      if (isStopError(errorMessage(err)) || err instanceof RateLimitedError) throw err;
+      failures.push(errorMessage(err));
+    }
+  }
+  const left = stores.length - placed.length;
+  return {
+    stores: placed,
+    note: asked ? `asked where ${asked} new shops are` : undefined,
+    partialError: left ? [`Could not place ${left} of ${stores.length} shops`, ...new Set(failures)].join("; ") : undefined,
+    placesGuessed: true,
+  };
+}
+
+// Gives each shop without a city the place of the one row that is the same shop: same country,
+// and the same name once that row's city is taken off the shop's name ("Standard & Strange
+// OAKLAND" is the "Standard & Strange" row in Oakland)
+function fillPlaces(
+  stores: ScrapedStore[],
+  rows: { name: string; city: string | null; state_region?: string | null; country?: string | null; match_key: string | null }[],
+): void {
+  for (const store of stores) {
+    const country = normalizeCountry(store.country);
+    const hits = rows.filter((r) => {
+      if (!r.city || (country && normalizeCountry(r.country) !== country)) return false;
+      const key = storeMatchKey(store.name, r.city);
+      return key !== null && key === (r.match_key ?? storeMatchKey(r.name, r.city));
+    });
+    const places = new Set(hits.map((h) => `${h.city}|${h.country ?? ""}`));
+    if (places.size !== 1) continue;
+    store.city = hits[0].city!;
+    store.state_region ??= hits[0].state_region ?? undefined;
+    store.country ??= normalizeCountry(hits[0].country) ?? undefined;
+  }
 }
 
 // Splits at a space, each part overlapping the one before. cutOffAt is where the text

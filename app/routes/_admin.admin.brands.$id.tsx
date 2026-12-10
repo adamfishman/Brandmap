@@ -124,6 +124,7 @@ export async function action({ params, request, url, context }: ActionFunctionAr
     tags,
     active: form.get("active") === "1" ? 1 : 0,
     include_in_global,
+    use_recipe: form.get("use_recipe") === "1" ? 1 : 0,
   });
 
   return { ok: true };
@@ -216,6 +217,25 @@ export default function EditBrandPage() {
               {" "}Include in "Run All Scrapers"
             </label>
           </div>
+
+          {brand.scrape_strategy === "html_static" && (
+            <div className="form-field">
+              <label className="admin-checkbox">
+                <input type="checkbox" name="use_recipe" value="1" defaultChecked={brand.use_recipe === 1} />
+                {" "}Read the page with a recipe
+              </label>
+              <small style={{ color: "var(--text-muted)", display: "block", marginTop: "0.25rem" }}>
+                The model writes down once how the page lists its shops; weekly scrapes then read it without the model.
+              </small>
+              {brand.scrape_recipe_status && (
+                <p style={{ marginTop: "0.5rem", fontFamily: "var(--font-mono)", fontSize: "0.8rem",
+                  color: brand.scrape_recipe_status === "ok" ? "var(--success)" : "var(--danger)" }}>
+                  Recipe {brand.scrape_recipe_status === "ok" ? "working" : "failed"}
+                  {brand.scrape_recipe_note ? `: ${brand.scrape_recipe_note}` : ""}
+                </p>
+              )}
+            </div>
+          )}
 
           <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem" }}>
             <button type="submit" className="btn">Save Changes</button>

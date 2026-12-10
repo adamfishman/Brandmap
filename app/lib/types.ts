@@ -10,6 +10,12 @@ export interface Brand {
   tags: string; // JSON array string
   active: number;
   include_in_global: number;
+  // Scraper recipes (worker/recipe.ts)
+  use_recipe?: number;
+  scrape_recipe?: string | null;
+  scrape_recipe_status?: string | null;
+  scrape_recipe_note?: string | null;
+  scrape_recipe_at?: string | null;
   last_scraped_at: string | null;
   review_status?: "pending" | "rejected" | null; // set on brands discovered on store sites
   review_note?: string | null; // why enrichment published or rejected a discovered brand
