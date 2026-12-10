@@ -31,10 +31,10 @@ export async function loader({ request, url, context }: LoaderFunctionArgs) {
   const letter = isAdminBrandLetter(letterParam) ? letterParam : undefined;
   const q = params.get("q")?.trim() || undefined;
 
-  const [{ brands, total, statusCounts }, letters] = await Promise.all([
-    getBrandsAdminPage(context, page, ADMIN_BRANDS_PAGE_SIZE, { status, letter, q }),
-    getBrandLetters(context, q),
-  ]);
+  // One after the other: both read the saved letter index, which the first rebuilds if it is out
+  // of date, so the second finds it fresh instead of rebuilding it too.
+  const { brands, total, statusCounts } = await getBrandsAdminPage(context, page, ADMIN_BRANDS_PAGE_SIZE, { status, letter, q });
+  const letters = await getBrandLetters(context, q);
   return {
     brands, total, page,
     pageCount: Math.max(1, Math.ceil(total / ADMIN_BRANDS_PAGE_SIZE)),

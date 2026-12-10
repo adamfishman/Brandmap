@@ -116,6 +116,66 @@ describe('getAllBrands', () => {
   });
 });
 
+describe('getAllBrands snapshot', () => {
+  const ageSnapshots = (db: D1Database) =>
+    db.prepare(`UPDATE snapshots SET built_at = datetime('now', '-7 hours')`).run();
+
+  it('sends only what the list shows, with store and country counts', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, slug: 'a', tags: '["denim"]' });
+    await db.prepare(`UPDATE brands SET review_note = 'private' WHERE id = 1`).run();
+    await insertStore(db, { id: 1, country: 'US' });
+    await insertStore(db, { id: 2, slug: 's2', country: 'JP' });
+    await insertLink(db, 1, 1);
+    await insertLink(db, 1, 2);
+    const [b] = await getAllBrands(ctx);
+    expect(b).toMatchObject({ id: 1, store_count: 2, country_count: 2, parsedTags: ['denim'] });
+    expect(Object.keys(b).sort()).toEqual([
+      'country_count', 'id', 'name', 'parsedTags', 'scrape_strategy', 'slug', 'store_count', 'sustainability_notes', 'tags',
+    ]);
+  });
+
+  it('reuses the saved list until it is too old', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, slug: 'a' });
+    await insertStore(db, { id: 1 });
+    await insertLink(db, 1, 1);
+    expect((await getAllBrands(ctx))[0].store_count).toBe(1);
+    // A store closing doesn't move the version, so its count shows once the snapshot ages out
+    await db.prepare(`UPDATE stores SET active = 0 WHERE id = 1`).run();
+    expect((await getAllBrands(ctx))[0].store_count).toBe(1);
+    await ageSnapshots(db);
+    expect((await getAllBrands(ctx))[0].store_count).toBe(0);
+  });
+
+  it('rebuilds when a live brand changes or one goes live, not for pending brands', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Alpha', slug: 'a' });
+    await getAllBrands(ctx);
+    const version = () => db.prepare(`SELECT version FROM data_versions WHERE name = 'brands_public'`).first<number>('version');
+    const before = await version();
+
+    // A pending brand added by a scrape, or a change to an inactive one, leaves it alone
+    await insertBrand(db, { id: 2, name: 'Beta', slug: 'b', active: 0 });
+    await db.prepare(`UPDATE brands SET tags = '["x"]', review_status = 'pending' WHERE id = 2`).run();
+    expect(await version()).toBe(before);
+
+    await setBrandActive(ctx, 2, true);
+    expect((await getAllBrands(ctx)).map((b) => b.slug)).toEqual(['a', 'b']);
+    await db.prepare(`UPDATE brands SET tags = '["denim"]' WHERE id = 1`).run();
+    expect((await getAllBrands(ctx))[0].parsedTags).toEqual(['denim']);
+    await deleteBrand(ctx, 1);
+    expect((await getAllBrands(ctx)).map((b) => b.slug)).toEqual(['b']);
+  });
+
+  it('works before the snapshots table exists', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, slug: 'a' });
+    await db.prepare(`DROP TABLE snapshots`).run();
+    expect(await getAllBrands(ctx)).toHaveLength(1);
+  });
+});
+
 describe('getBrandBySlug', () => {
   it('returns brand with linked active stores', async () => {
     const { db, ctx } = fresh();
@@ -456,6 +516,32 @@ describe('getBrandsAdminPage', () => {
     expect((await getBrandStatusCounts(ctx, { letter: 'B' })).total).toBe(2);
     expect(await getBrandLetters(ctx)).toEqual(['A', 'B', 'E', '#']);
     expect(await getBrandLetters(ctx, 'bea')).toEqual(['B']);
+  });
+
+  it('keeps the saved counts and letters current as brands change', async () => {
+    const { db, ctx } = fresh();
+    await seed(db);
+    expect(await getBrandStatusCounts(ctx, { letter: 'E' })).toEqual({ total: 2, active: 1, inactive: 1, pending: 0, rejected: 0 });
+    await setBrandActive(ctx, 3, true); // Écru Studio
+    await insertBrand(db, { id: 7, name: 'Zed', active: 0 });
+    await db.prepare(`UPDATE brands SET review_status = 'rejected' WHERE id = 7`).run();
+    expect(await getBrandStatusCounts(ctx, { letter: 'E' })).toEqual({ total: 2, active: 2, inactive: 0, pending: 0, rejected: 0 });
+    expect(await getBrandStatusCounts(ctx)).toEqual({ total: 7, active: 4, inactive: 3, pending: 1, rejected: 1 });
+    expect(await getBrandLetters(ctx)).toEqual(['A', 'B', 'E', 'Z', '#']);
+    await db.prepare(`UPDATE brands SET name = 'Barker' WHERE id = 7`).run();
+    expect(await getBrandLetters(ctx)).toEqual(['A', 'B', 'E', '#']);
+    expect((await getBrandsAdminPage(ctx, 1, 50, { letter: 'B' })).total).toBe(3);
+  });
+
+  it('counts each letter the way the letter filter lists it', async () => {
+    const { db, ctx } = fresh();
+    const names = [' ßtudio', 'Ḁrc', '', '\u00e9cole', 'ñandu', '日本'];
+    for (const [i, name] of names.entries()) await insertBrand(db, { id: i + 1, name });
+    for (const letter of ['S', 'E', 'N', '#', 'A']) {
+      const page = await getBrandsAdminPage(ctx, 1, 50, { letter });
+      expect(page.total).toBe(page.brands.length);
+    }
+    expect(await getBrandLetters(ctx)).toEqual(['E', 'N', 'S', '#']);
   });
 
   it('indexes names by their unaccented first letter', () => {

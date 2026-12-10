@@ -259,7 +259,7 @@ describe('scrapeStoreBrands — brand list kept between stores', () => {
 
   it('reads the list every time without the version row', async () => {
     const { db, prepare, scrape } = await setup();
-    for (const t of ['brands_version_insert', 'brands_version_delete', 'brands_version_update']) await db.prepare(`DROP TRIGGER ${t}`).run();
+    for (const t of ['brands_version_insert', 'brands_version_delete', 'brands_version_update', 'brands_public_version_insert', 'brands_public_version_delete', 'brands_public_version_update']) await db.prepare(`DROP TRIGGER ${t}`).run();
     await db.prepare(`DROP TABLE data_versions`).run();
     await scrape(10, ['Kapital']);
     await scrape(11, ['Kapital', 'Other Maker']);
