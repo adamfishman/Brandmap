@@ -214,15 +214,21 @@ function byLead(a: { lead: Lead; store_count: number; name: string }, b: { lead:
 
 // The curated brands most often stocked at the same stores as each brand, up to three each
 async function curatedAlongside(env: Pick<Env, "DB">, ids: number[]): Promise<Map<number, string[]>> {
+  // Starts from the curated brands' links (a few thousand rows), not from every brand at the
+  // leads' stores: a store-site scrape leaves hundreds of pending brands at one store, so
+  // going through those read about 1.1M rows for the review page's 100 leads.
   const { results } = await env.DB.prepare(`
-    SELECT p.brand_id AS id, c.name, COUNT(*) AS shared
-    FROM brand_stores p
-    JOIN brand_stores q ON q.store_id = p.store_id AND q.brand_id != p.brand_id
-    JOIN brands c ON c.id = q.brand_id
-    WHERE p.brand_id IN (SELECT value FROM json_each(?))
-      AND c.review_status IS NULL AND c.active = 1 AND c.merged_into_id IS NULL
-    GROUP BY p.brand_id, c.id
-    ORDER BY p.brand_id, shared DESC, c.name COLLATE NOCASE
+    WITH leads AS MATERIALIZED (
+      SELECT store_id, brand_id FROM brand_stores WHERE brand_id IN (SELECT value FROM json_each(?))
+    ),
+    curated AS MATERIALIZED (
+      SELECT bs.store_id, c.id, c.name FROM brands c JOIN brand_stores bs ON bs.brand_id = c.id
+      WHERE c.review_status IS NULL AND c.active = 1 AND c.merged_into_id IS NULL
+    )
+    SELECT l.brand_id AS id, cu.name, COUNT(*) AS shared
+    FROM leads l JOIN curated cu ON cu.store_id = l.store_id AND cu.id != l.brand_id
+    GROUP BY l.brand_id, cu.id
+    ORDER BY l.brand_id, shared DESC, cu.name COLLATE NOCASE
   `).bind(JSON.stringify(ids)).all<{ id: number; name: string; shared: number }>();
   const out = new Map<number, string[]>();
   for (const r of results) {
