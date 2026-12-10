@@ -14,6 +14,7 @@ import { safeHttpUrl } from "../app/lib/url";
 import { normalizeCountry, normalizeLocation } from "../app/lib/geo.server";
 import { cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey } from "../app/lib/match";
 import { parseAreaTables, type AreaTables, type UnplacedStore } from "./area-tables";
+import { parseCountryLists } from "./country-lists";
 
 export interface Brand {
   id: number;
@@ -211,6 +212,8 @@ async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<{ stores: Scrap
   if (listed.length) return { stores: listed };
   const tables = parseAreaTables(html);
   if (tables) return placeAreaTables(brand, env, tables);
+  const grouped = parseCountryLists(html);
+  if (grouped.length) return { stores: grouped };
 
   // Strip scripts/styles, keep text
   const text = stripTags(html).replace(/\s{2,}/g, " ").trim();
@@ -480,6 +483,7 @@ export type StoreCandidate = {
   match_key: string | null; city_key: string | null; lat: number | null; lng: number | null;
   phone?: string | null;
   merged_into_id?: number | null;
+  state_region?: string | null;
 };
 
 // An ambiguous match: the scraped store was saved as a new row, and these may be the same shop
@@ -519,6 +523,7 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
     const candidate: StoreCandidate = {
       id: 0, name: store.name, slug, city: store.city ?? null, country: store.country ?? null, active: 1,
       match_key: key, city_key: ck, lat: store.lat ?? null, lng: store.lng ?? null, phone: store.phone ?? null,
+      state_region: store.state_region ?? null,
     };
     candidates.push(candidate);
     pending.push({ candidate, store });
@@ -594,7 +599,7 @@ function chunks<T>(items: T[], size: number): T[][] {
 // The slug-prefix part costs about 4 reads a slug, most of the query, and only finds rows
 // without a key, which the nightly backfill keys within a day (none, or a handful, on
 // production). So it runs only when one row without a key exists, which costs one read.
-const CANDIDATE_COLUMNS = "s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id";
+const CANDIDATE_COLUMNS = "s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id, s.state_region";
 
 async function loadStoreCandidates(
   env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[],
@@ -637,7 +642,9 @@ export interface StoreMatch {
 //   3. coordinates within 300 m                  -> that row
 //   4. one side has no usable city (missing, or a
 //      non-Latin "文京区"), and only one row fits   -> that row
-//   5. several rows fit and none is certain       -> no match; they're logged for review
+//   5. the scraped store has no city, several rows
+//      fit, and only one is in its state or region -> that row
+//   6. several rows fit and none is certain       -> no match; they're logged for review
 // The phone comes first because sources call one shop's city different things ("London" /
 // "Fitzrovia"), and a model asked for the city can answer differently each scrape.
 // Different city keys with nothing else in common are a chain's branches, not twins.
@@ -682,6 +689,12 @@ export function matchExistingStore(
   // Rows that don't conflict: either side has no city to compare
   const compatible = ck ? sameName.filter((s) => !candidateCity(s)) : sameName;
   if (compatible.length === 1) return { match: compatible[0] };
+  // A list that names only the prefecture or state ("Kyoto": LOFTMAN) tells a chain's branches apart by it
+  const region = (store.state_region ?? "").trim().toUpperCase();
+  if (!ck && region && compatible.length > 1) {
+    const sameRegion = compatible.filter((s) => (s.state_region ?? "").trim().toUpperCase() === region);
+    if (sameRegion.length === 1) return { match: sameRegion[0] };
+  }
 
   const slugMatch = bySlug();
   if (slugMatch) return { match: slugMatch };
