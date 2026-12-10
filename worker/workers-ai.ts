@@ -2,7 +2,9 @@
  * AI calls on Cloudflare Workers AI, for tasks set to a Workers AI model (worker/ai-models.ts).
  *   - Runs on the AI binding's chat completions (OpenAI-style messages and tool calls).
  *   - Searching tasks get a web_search function. The model asks for a search, we run it and
- *     hand back the results, until it answers or runs out of searches. The model's
+ *     hand back the results, until it answers or runs out of searches. A request's firstSearch
+ *     is run before the model's first turn and its results put in the prompt: Gemma often
+ *     answered from memory without searching, and called real but little-known brands "not a brand". The model's
  *     web_search_tool picks where: "brave" calls Brave's API with our own key (worker/brave.ts,
  *     capped per month); the others go through Cloudflare's Web Search API on an AI Gateway
  *     (AI_GATEWAY_ID), which needs credits on it.
@@ -77,6 +79,12 @@ export async function callWorkersAi(
   let error: string | null = null;
 
   try {
+    const first = searches > 0 ? request.firstSearch?.trim() : "";
+    if (first) {
+      const results = await runSearch(env, config, first, usage);
+      const last = messages.map((m) => m.role).lastIndexOf("user");
+      if (last >= 0) messages[last] = { ...messages[last], content: `${messages[last].content}\n\nWeb search results, run for you:\n\n${results}` };
+    }
     // Each round with tool calls spends at least one search (or the last one is spent),
     // so this ends within searches + 1 model calls; the cap is a backstop
     for (let round = 0; round <= searches + 1; round++) {
@@ -121,7 +129,12 @@ async function runToolCall(
   const query = searchQuery(call.function.arguments);
   if (!query) return "The search needs a query.";
   if (usage.server_tool_use.web_search_requests >= searches) return "No searches left; answer with what you have found.";
+  return runSearch(env, config, query, usage);
+}
 
+async function runSearch(
+  env: AiEnv, config: AiTaskConfig, query: string, usage: { server_tool_use: { web_search_requests: number } },
+): Promise<string> {
   let items: SearchItem[];
   if (config.model.web_search_tool === "brave") {
     // Counted once Brave answers, so a search refused at the monthly cap isn't counted against it

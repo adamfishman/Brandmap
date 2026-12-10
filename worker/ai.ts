@@ -11,6 +11,10 @@ export interface AiRequest {
   messages: { role: "user" | "assistant"; content: string }[];
   // Web search uses on tasks that search (AI_TASKS[task].webSearch)
   webSearchMaxUses?: number;
+  // Workers AI only: a search we run before the model's first turn, its results added to the
+  // prompt, so a model that skips searching still answers from what the web says. It counts as
+  // one of webSearchMaxUses. Claude searches reliably on its own, so it's ignored there.
+  firstSearch?: string;
 }
 
 // Runs a task's prompt on the model set for it (worker/ai-models.ts) and returns the answer
