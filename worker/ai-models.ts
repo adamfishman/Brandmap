@@ -21,6 +21,7 @@ export const AI_TASKS = {
   store_brands: { label: "Read store sites for brands", help: "Lists the brands a store's website sells", webSearch: false, thinking: false },
   enrich_brands: { label: "Enrich brands", help: "Web search to fill in a brand and judge whether it fits", webSearch: true, thinking: true },
   brand_stockists: { label: "Read brand stockist pages", help: "Pulls stores from a brand's stockist page (weekly scrape)", webSearch: false, thinking: false },
+  scrape_recipes: { label: "Write scraper recipes", help: "Writes down once how a brand's stockist page lists its shops, so weekly scrapes read it without a model", webSearch: false, thinking: true },
 } as const;
 
 export type AiTask = keyof typeof AI_TASKS;

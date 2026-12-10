@@ -104,6 +104,7 @@ describe('/admin/ai-models', () => {
       ['store_brands', 'claude-haiku-5-5', 'low', null],
       ['enrich_brands', 'claude-haiku-5-5', 'low', null],
       ['brand_stockists', 'claude-haiku-5-5', 'low', null],
+      ['scrape_recipes', 'claude-haiku-5-5', 'low', null],
     ]);
     expect(data.models.map((m: any) => m.id)).toEqual([
       'claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', '@cf/zai-org/glm-4.7-flash', '@cf/google/gemma-4-26b-a4b-it',
@@ -135,7 +136,7 @@ describe('/admin/ai-models', () => {
     const data = await load(ctx);
     expect(data.available.anthropic.list).toEqual([]);
     expect(data.available.anthropic.error).toContain('500');
-    expect(data.tasks).toHaveLength(4);
+    expect(data.tasks).toHaveLength(5);
   });
 
   it('switches a task and logs who changed it', async () => {
