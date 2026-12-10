@@ -3,8 +3,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import {
-  scrapeBrand, upsertStore, upsertStores, slugify, storeSlug, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
+  scrapeBrand, upsertStore, upsertStores, matchGuessedPlace, slugify, storeSlug, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
 } from '../../worker/scraper';
+import type { StoreCandidate } from '../../worker/scraper';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -124,6 +125,25 @@ describe('scrapeBrand — stockist_api', () => {
 });
 
 describe('scrapeBrand — html_static', () => {
+  it('finds a shop the model gave a new city by its name, when the page lists it once', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags) VALUES (1, 'TCB', 'tcb', 'html_static', 'https://tcb.example.com/shop', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key)
+      VALUES (40, 'SADDLEMEN', 'saddlemen-sosa', 'Sosa', '12', 'JP', 'saddlemen', 'sosa')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, 40, 0, 'scraped')`).run();
+
+    const modelAnswer = JSON.stringify([{ name: 'SADDLEMEN', city: 'Asahoshi', state_region: 'Chiba', country: 'JP' }]);
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, text: async () => '<html><body>SADDLEMEN 千葉県</body></html>' })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ content: [{ type: 'text', text: modelAnswer }] }) }),
+    );
+    const brand = { id: 1, name: 'TCB', slug: 'tcb', store_locator_url: 'https://tcb.example.com/shop', scrape_strategy: 'html_static' as const };
+    const result = await scrapeBrand(brand, env);
+
+    expect(result.stores_added).toBe(0);
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>())?.n).toBe(1);
+  });
+
   it('fetches HTML, sends to Claude, upserts returned stores', async () => {
     const { db, env } = freshEnv();
     await db.prepare(`INSERT INTO brands (id, name, slug, scrape_strategy, store_locator_url, tags) VALUES (1, 'Eco Brand', 'eco-brand', 'html_static', 'https://eco.example.com/stockists', '[]')`).run();
@@ -492,6 +512,89 @@ describe('upsertStores', () => {
     // 150 stores and 300 slugs: two candidate lookups, then two insert and two link batches
     expect(batch).toHaveBeenCalledTimes(4);
     expect(prepare.mock.calls.filter(([sql]) => String(sql).includes('json_each'))).toHaveLength(2);
+  });
+});
+
+// ─── shops whose places a model named ────────────────────────
+
+describe('upsertStores with places a model guessed', () => {
+  async function setup() {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]'), (2, 'Other', 'other', '[]')`).run();
+    // TCB's SADDLEMEN, saved under the first city the model gave it
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key, phone)
+      VALUES (40, 'SADDLEMEN', 'saddlemen-sosa', 'Sosa', '12', 'JP', 'saddlemen', 'sosa', NULL),
+             (50, 'Clutch Cafe', 'clutch-cafe-london', 'London', NULL, 'GB', 'clutchcafe', 'london', '+44 20 7580 6444')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, 40, 0, 'scraped'), (1, 50, 0, 'scraped')`).run();
+    return { db, env };
+  }
+  const count = async (db: D1Database) => (await db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>())!.n;
+  const linked = async (db: D1Database, brandId = 1) =>
+    (await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = ? ORDER BY store_id`).bind(brandId).all<{ store_id: number }>())
+      .results.map((r) => r.store_id);
+
+  it('takes the brand\'s row with that name when the city is new and the page lists the name once', async () => {
+    const { db, env } = await setup();
+    for (const city of ['Asahi', 'Asashi', 'Saori']) {
+      expect(await upsertStores(env, 1, [{ name: 'SADDLEMEN', city, state_region: 'Chiba', country: 'JP' }], { placesGuessed: true })).toBe(0);
+    }
+    expect(await count(db)).toBe(2);
+  });
+
+  it('still keeps a new city apart when the places came from the page itself', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'SADDLEMEN', city: 'Asahi', state_region: 'Chiba', country: 'JP' }]);
+    expect(await count(db)).toBe(3);
+  });
+
+  it('keeps branches apart when the page lists the name more than once', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [
+      { name: 'SADDLEMEN', city: 'Asahi', state_region: 'Chiba', country: 'JP' },
+      { name: 'SADDLEMEN', city: 'Chiba', state_region: 'Chiba', country: 'JP' },
+    ], { placesGuessed: true });
+    expect(await count(db)).toBe(4);
+  });
+
+  it('does not take a row in another prefecture, with another phone, or that only another brand lists', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'SADDLEMEN', city: 'Osaka', state_region: 'Osaka', country: 'JP' }], { placesGuessed: true });
+    await upsertStores(env, 1, [{ name: 'Clutch Cafe', city: 'Manchester', country: 'GB', phone: '0161 211 5622' }], { placesGuessed: true });
+    expect(await count(db)).toBe(4);
+    await upsertStores(env, 2, [{ name: 'SADDLEMEN', city: 'Asahi', state_region: 'Chiba', country: 'JP' }], { placesGuessed: true });
+    expect(await count(db)).toBe(5);
+    expect(await linked(db, 2)).not.toContain(40);
+  });
+
+  it('takes the row in the same region, then the oldest, when the brand already has copies', async () => {
+    const { db, env } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key)
+      VALUES (41, 'SADDLEMEN', 'saddlemen-asahi', 'Asahi', '12', 'JP', 'saddlemen', 'asahi'),
+             (42, 'SADDLEMEN', 'saddlemen-x', 'Nowhere', NULL, 'JP', 'saddlemen', 'nowhere')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, 41, 0, 'scraped'), (1, 42, 0, 'scraped')`).run();
+    await db.prepare(`UPDATE stores SET state_region = NULL WHERE id = 40`).run();
+    await upsertStores(env, 1, [{ name: 'SADDLEMEN', city: 'Saori', state_region: 'Chiba', country: 'JP' }], { placesGuessed: true });
+    expect(await count(db)).toBe(4);
+    await upsertStores(env, 1, [{ name: 'SADDLEMEN', city: 'Saori', country: 'JP' }], { placesGuessed: true });
+    expect(await count(db)).toBe(4);
+  });
+});
+
+describe('matchGuessedPlace', () => {
+  const row = (id: number, state_region: string | null, extra: Partial<StoreCandidate> = {}): StoreCandidate => ({
+    id, name: 'SADDLEMEN', slug: `s-${id}`, city: 'Sosa', country: 'JP', active: 1, match_key: 'saddlemen', city_key: 'sosa',
+    lat: null, lng: null, state_region, ...extra,
+  });
+  const store = { name: 'SADDLEMEN', city: 'Saori', state_region: 'Chiba', country: 'JP' };
+
+  it('prefers the row in the same prefecture, then the oldest', () => {
+    expect(matchGuessedPlace([row(1, null), row(2, '12'), row(3, '12')], store, new Set([1, 2, 3]))?.id).toBe(2);
+    expect(matchGuessedPlace([row(1, null), row(2, null)], store, new Set([1, 2]))?.id).toBe(1);
+  });
+
+  it('skips rows the brand does not list, inactive rows and rows far away', () => {
+    const far = row(4, '12', { lat: 43.06, lng: 141.35 });
+    expect(matchGuessedPlace([row(1, '12', { active: 0 }), row(2, '12'), far], { ...store, lat: 35.72, lng: 140.65 }, new Set([1, 4]))).toBeNull();
   });
 });
 

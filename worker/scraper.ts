@@ -107,11 +107,12 @@ export async function scrapeBrand(
     // Set when part of a long page couldn't be read; the stores from the rest are still saved
     let partialError: string | undefined;
     let note: string | undefined;
+    let placesGuessed: boolean | undefined;
 
     if (brand.scrape_strategy === "stockist_api") {
       stores = await scrapeStockistApi(brand, env);
     } else if (brand.scrape_strategy === "html_static") {
-      ({ stores, note, partialError } = await scrapeHtmlStatic(brand, env));
+      ({ stores, note, partialError, placesGuessed } = await scrapeHtmlStatic(brand, env));
     }
 
     storesFound = stores.length;
@@ -121,7 +122,7 @@ export async function scrapeBrand(
       if (loc.unresolved.country) unresolved.add(`country "${loc.unresolved.country}"`);
       if (loc.unresolved.state_region) unresolved.add(`region "${loc.country}/${loc.unresolved.state_region}"`);
     }
-    storesAdded = await upsertStores(env, brand.id, stores);
+    storesAdded = await upsertStores(env, brand.id, stores, { placesGuessed });
 
     await env.DB.prepare(
       `UPDATE brands SET last_scraped_at = datetime('now') WHERE id = ?`
@@ -204,14 +205,17 @@ const PAGE_PART_OVERLAP = 400;
 // Six parts covers the longest stockist pages read this way (~35k characters)
 export const MAX_PAGE_PARTS = 6;
 
-async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<{ stores: ScrapedStore[]; note?: string; partialError?: string }> {
+// placesGuessed: the model named the shops' cities or regions (see matchGuessedPlace)
+async function scrapeHtmlStatic(
+  brand: Brand, env: Env,
+): Promise<{ stores: ScrapedStore[]; note?: string; partialError?: string; placesGuessed?: boolean }> {
   const html = await fetchPageHtml(brand.store_locator_url!);
 
   // Structured lists are parsed directly, without AI
   const listed = parseStockistsList(html);
   if (listed.length) return { stores: listed };
   const tables = parseAreaTables(html);
-  if (tables) return placeAreaTables(brand, env, tables);
+  if (tables) return { ...await placeAreaTables(brand, env, tables), placesGuessed: true };
   const grouped = parseCountryLists(html);
   if (grouped.length) return { stores: grouped };
 
@@ -239,7 +243,7 @@ async function scrapeHtmlStatic(brand: Brand, env: Env): Promise<{ stores: Scrap
   const partialError = failures.length
     ? [`Read ${parts.length - failures.length} of ${parts.length} parts of the page`, ...failures, ...(note ? [note] : [])].join("; ")
     : undefined;
-  return { stores: dedupeStores(stores), note, partialError };
+  return { stores: dedupeStores(stores), note, partialError, placesGuessed: true };
 }
 
 // Splits at a space, each part overlapping the one before. cutOffAt is where the text
@@ -492,7 +496,11 @@ type PossibleTwins = { candidate: StoreCandidate; twins: StoreCandidate[]; reaso
 // Saves a scrape's stores in a few D1 calls rather than three per store: a big
 // locator page used to go past the Worker's per-invocation subrequest limit,
 // and the queue retried the whole brand. Returns how many links were added.
-export async function upsertStores(env: Env, brandId: number, scraped: ScrapedStore[]): Promise<number> {
+// placesGuessed: the cities and regions came from a model, which names them differently each
+// scrape, so a shop the brand already lists is looked for by name alone (matchGuessedPlace)
+export async function upsertStores(
+  env: Env, brandId: number, scraped: ScrapedStore[], opts: { placesGuessed?: boolean } = {},
+): Promise<number> {
   // Sources disagree on "US" vs "United States", "Tokyo" vs "13"; store ISO codes
   const stores = scraped.map((s) => {
     const { country, state_region } = normalizeLocation(s);
@@ -507,6 +515,17 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
   if (!stores.length) return 0;
 
   const candidates = await loadStoreCandidates(env, stores);
+  // Name keys this scrape lists once in a country, and this brand's rows among the candidates
+  const listedOnce = new Set<string>();
+  let linked = new Set<number>();
+  if (opts.placesGuessed) {
+    const counts = new Map<string, number>();
+    for (const { store, key } of stores) {
+      if (key) counts.set(`${key}|${store.country ?? ""}`, (counts.get(`${key}|${store.country ?? ""}`) ?? 0) + 1);
+    }
+    for (const [k, n] of counts) if (n === 1) listedOnce.add(k);
+    linked = await loadLinkedStoreIds(env, brandId, candidates);
+  }
 
   // Stores this scrape creates are matched like existing ones, so a repeat later in the list reuses them
   const pending: { candidate: StoreCandidate; store: typeof stores[number]["store"] }[] = [];
@@ -515,6 +534,9 @@ export async function upsertStores(env: Env, brandId: number, scraped: ScrapedSt
   const details = new Map<number, ScrapedStore>();
   const storeRefs = stores.map(({ store, slug, key, cityKey: ck }) => {
     const result = matchExistingStore(candidates, store, slug);
+    if (!result.match && key && listedOnce.has(`${key}|${store.country ?? ""}`)) {
+      result.match = matchGuessedPlace(candidates, store, linked);
+    }
     if (result.match) {
       const id = result.match.merged_into_id ?? result.match.id;
       if (id > 0 && (store.address || store.postal_code || store.phone) && !details.has(id)) details.set(id, store);
@@ -717,6 +739,52 @@ export function matchExistingStore(
     return { match: null, ambiguous: compatible.slice(0, 5), reason: ck ? "candidates have no city" : "no city to compare" };
   }
   return { match: null };
+}
+
+// Which of these rows the brand already lists: one seek per row on brand_stores' (brand_id, store_id) key
+async function loadLinkedStoreIds(env: Env, brandId: number, candidates: StoreCandidate[]): Promise<Set<number>> {
+  const ids = candidates.filter((s) => s.id > 0 && s.active).map((s) => s.id);
+  const linked = new Set<number>();
+  for (const chunk of chunks(ids, 500)) {
+    const { results } = await env.DB.prepare(
+      `SELECT store_id FROM brand_stores WHERE brand_id = ? AND store_id IN (SELECT value FROM json_each(?))`
+    ).bind(brandId, JSON.stringify(chunk)).all<{ store_id: number }>();
+    for (const r of results) linked.add(r.store_id);
+  }
+  return linked;
+}
+
+// Coordinates this far apart are two shops, whatever else agrees
+const OTHER_PLACE_KM = 50;
+
+// For a scrape whose places a model named: the brand's existing row with the same name in the
+// same country, where the scrape lists that name only once there. The model calls one shop's
+// city something new each week (TCB's SADDLEMEN in Chiba was Sosa, Asahi, Asashi, Asahoshi and
+// Saori), and matchExistingStore rightly takes a different city for another branch, so every
+// scrape added a copy. Listed once, the name can't be a second branch on this page.
+// Not when the rows conflict: another state or prefecture, another phone number, or
+// coordinates far apart. Of several rows, the one in the same region, then the oldest.
+export function matchGuessedPlace(
+  candidates: StoreCandidate[], store: ScrapedStore, linkedIds: Set<number>,
+): StoreCandidate | null {
+  const key = storeMatchKey(store.name, store.city);
+  const country = (normalizeCountry(store.country) ?? store.country ?? "").trim().toUpperCase();
+  if (!key || !country) return null;
+  const region = regionCode(country, store.state_region);
+  const phone = phoneKey(store.phone);
+
+  const rows = candidates.filter((s) => {
+    if (s.id <= 0 || !s.active || !linkedIds.has(s.id)) return false;
+    if ((s.match_key ?? storeMatchKey(s.name, s.city)) !== key) return false;
+    if ((normalizeCountry(s.country) ?? s.country ?? "").trim().toUpperCase() !== country) return false;
+    const otherPhone = phoneKey(s.phone);
+    if (phone && otherPhone && phone !== otherPhone) return false;
+    if (store.lat != null && store.lng != null && s.lat != null && s.lng != null
+      && distanceKm({ lat: store.lat, lng: store.lng }, { lat: s.lat, lng: s.lng }) > OTHER_PLACE_KM) return false;
+    const r = regionCode(country, s.state_region);
+    return !region || !r || r === region;
+  });
+  return rows.find((s) => region && regionCode(country, s.state_region) === region) ?? rows[0] ?? null;
 }
 
 // Countries whose region codes are all one level (states, prefectures)
