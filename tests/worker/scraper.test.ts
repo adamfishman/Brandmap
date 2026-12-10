@@ -614,6 +614,32 @@ describe('upsertStores matching by match key', () => {
     expect(await storeIds(db)).toHaveLength(3);
   });
 
+  it('does not take a branch in another state for a store with no city', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'WOODY HOUSE', city: 'Maizuru', state_region: 'Kyoto', country: 'JP' }]);
+    await upsertStores(env, 1, [{ name: 'WOODY HOUSE', state_region: 'Osaka', country: 'JP' }]);
+    expect(await storeIds(db)).toHaveLength(2);
+    // A region that isn't one ("Minesota") doesn't rule a row out
+    await upsertStores(env, 1, [{ name: 'Glasswing', city: 'Seattle', state_region: 'WA', country: 'US' }]);
+    await upsertStores(env, 1, [{ name: 'GLASSWING', state_region: 'Washingtn', country: 'US' }]);
+    expect(await storeIds(db)).toHaveLength(3);
+  });
+
+  it('matches a store with no city to a row whose name ends in its city', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [
+      { name: 'ROOP TOKYO', city: 'Tokyo', state_region: 'Tokyo', country: 'JP' },
+      { name: 'STANDARD & STRANGE NYC', city: 'New York', state_region: 'NY', country: 'US' },
+      { name: 'STANDARD & STRANGE SANTA FE', city: 'Santa Fe', state_region: 'NM', country: 'US' },
+    ]);
+    await upsertStores(env, 1, [
+      { name: 'ROOP TOKYO', state_region: '13', country: 'JP' },
+      { name: 'STANDARD & STRANGE NYC', state_region: 'NY', country: 'US' },
+      { name: 'STANDARD & STRANGE SANTA FE', state_region: 'NM', country: 'US' },
+    ]);
+    expect(await storeIds(db)).toHaveLength(3);
+  });
+
   it('matches by phone number when the city names disagree', async () => {
     const { db, env } = await setup();
     await db.prepare(`INSERT INTO stores (id, name, slug, match_key, city_key, city, country, phone) VALUES (30, 'CLUTCH CAFE', 'clutch-cafe-london', 'clutchcafe', 'london', 'London', 'GB', '+44 20 7580 6444')`).run();
