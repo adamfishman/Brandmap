@@ -1912,3 +1912,242 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   font-size: 0.7rem;
   color: var(--text-muted);
 }
+
+/* ── Admin brand pages: layout that also works on a phone ── */
+.admin-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.admin-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+}
+
+.admin-slug { overflow-wrap: anywhere; }
+
+/* Form beside a side panel; minmax(0, …) stops long rows from widening a column */
+.admin-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 3rem;
+  align-items: start;
+}
+
+.admin-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+.admin-filters__field {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  min-width: 0;
+}
+
+.admin-filters__field label { font-size: 0.85rem; }
+.admin-filters__field .input { min-width: 0; }
+.admin-filters__field--search .input { width: 18rem; max-width: 100%; }
+
+.admin-search-row {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.admin-search-row .input { min-width: 0; }
+
+/* Linked store rows on the brand edit page */
+.linked-store {
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.linked-store__main {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+
+.linked-store__name {
+  font-size: 0.9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.linked-store__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.linked-store__collabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  margin-top: 0.4rem;
+  font-size: 0.75rem;
+}
+
+.collab-tag {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.collab-tag__remove {
+  background: none;
+  border: 0;
+  color: var(--danger);
+  cursor: pointer;
+  padding: 0 0.15rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.collab-add {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.5rem;
+  align-items: center;
+}
+
+.collab-add .input {
+  flex: 0 1 10rem;
+  width: 10rem;
+  min-width: 0;
+  padding: 0.2rem 0.4rem;
+  font-size: 0.75rem;
+}
+
+.collab-add__exclusive {
+  display: inline-flex;
+  gap: 0.2rem;
+  align-items: center;
+}
+
+/* Store search results on the brand edit page */
+.store-match {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.store-match__name {
+  font-size: 0.9rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Tablets and narrow windows: the side panel moves under the form */
+@media (max-width: 960px) {
+  .admin-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.5rem;
+  }
+}
+
+/* Phones */
+@media (max-width: 600px) {
+  .admin-filters { align-items: stretch; }
+  .admin-filters__field { flex: 1 1 100%; }
+  .admin-filters__field label { flex: 0 0 3.5rem; }
+  .admin-filters__field .input,
+  .admin-filters__field--search .input { flex: 1 1 auto; width: auto; }
+
+  .admin-letter-index { gap: 0.35rem; }
+  .admin-letter-index a,
+  .admin-letter-index span { min-width: 2.1rem; padding: 0.4rem 0.35rem; }
+
+  /* Bigger tap targets for the small admin buttons */
+  .admin-content .btn--small { min-height: 2.5rem; }
+
+  .linked-store { padding: 0.85rem 0; }
+  .linked-store__actions { width: 100%; }
+  .linked-store__actions form { flex: 1 1 auto; }
+  .linked-store__actions .btn { width: 100%; }
+
+  .collab-tag { padding-top: 0.4rem; padding-bottom: 0.4rem; }
+  .collab-tag__remove { padding: 0 0.35rem; font-size: 1.15rem; }
+
+  .collab-add { display: flex; width: 100%; }
+  /* 16px text keeps iOS from zooming in when the field gets focus */
+  .collab-add .input { flex: 1 1 100%; width: auto; padding: 0.5rem 0.6rem; font-size: 1rem; }
+
+  /* Tables marked --cards turn each row into a card instead of scrolling sideways */
+  .admin-table--cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+
+  .admin-table--cards,
+  .admin-table--cards tbody { display: block; }
+
+  .admin-table--cards tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 0.75rem;
+    padding: 0.85rem 1rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .admin-table--cards tr:last-child { border-bottom: none; }
+
+  .admin-table--cards td {
+    display: block;
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .admin-table--cards tr:hover td { background: none; }
+
+  .admin-table--cards .admin-card__title {
+    flex: 1 1 0;
+    min-width: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  /* Name and Edit share the first line, then the slug, then the rest */
+  .admin-table--cards .admin-card__title { order: -3; }
+  .admin-table--cards .admin-card__action { order: -2; margin-left: auto; }
+
+  .admin-table--cards .admin-card__wide {
+    flex: 1 1 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .admin-table--cards td[data-label="Slug"] { order: -1; color: var(--text-muted); }
+  .admin-table--cards td[data-label="Tags"] { order: 1; color: var(--text-muted); }
+  .admin-table--cards td[data-label="Tags"]::before {
+    content: "Tags: ";
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    font-size: 0.65rem;
+  }
+}

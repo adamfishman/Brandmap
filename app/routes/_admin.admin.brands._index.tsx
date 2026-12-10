@@ -94,7 +94,7 @@ export default function AdminBrandsIndex() {
 
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}>
+      <div className="admin-page-head">
         <h1>
           Brands{" "}
           <span style={{ fontSize: "0.9rem", color: "var(--text-muted)" }}>({total})</span>
@@ -105,11 +105,12 @@ export default function AdminBrandsIndex() {
       <Form
         method="get"
         role="search"
-        style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", alignItems: "center", marginBottom: "1rem" }}
+        className="admin-filters"
         onChange={onFilterChange}
       >
         {letter && <input type="hidden" name="letter" value={letter} />}
-        <label htmlFor="q" style={{ fontSize: "0.85rem" }}>Search</label>
+        <div className="admin-filters__field admin-filters__field--search">
+        <label htmlFor="q">Search</label>
         <input
           id="q"
           name="q"
@@ -118,15 +119,17 @@ export default function AdminBrandsIndex() {
           placeholder="Search name or slug…"
           defaultValue={q}
           ref={searchInput}
-          style={{ width: "18rem", maxWidth: "100%" }}
         />
-        <label htmlFor="status" style={{ fontSize: "0.85rem" }}>Status</label>
-        <select id="status" name="status" className="input" defaultValue={status} key={`status:${status}`} style={{ width: "auto" }}>
+        </div>
+        <div className="admin-filters__field">
+        <label htmlFor="status">Status</label>
+        <select id="status" name="status" className="input" defaultValue={status} key={`status:${status}`}>
           <option value="">All statuses ({statusCounts.total})</option>
           {(Object.keys(STATUS_LABELS) as (keyof typeof STATUS_LABELS)[]).map((s) => (
             <option key={s} value={s}>{STATUS_LABELS[s]} ({statusCounts[s]})</option>
           ))}
         </select>
+        </div>
         <noscript><button type="submit" className="btn">Filter</button></noscript>
         {filtered && <Link to="/admin/brands" className="admin-link">Clear</Link>}
       </Form>
@@ -145,7 +148,7 @@ export default function AdminBrandsIndex() {
       </nav>
 
       <div className="admin-table-wrap">
-        <table className="admin-table">
+        <table className="admin-table admin-table--cards">
           <thead>
             <tr>
               <th>Name</th>
@@ -159,17 +162,17 @@ export default function AdminBrandsIndex() {
           <tbody>
             {brands.map((brand) => (
               <tr key={brand.id}>
-                <td>{brand.name}</td>
-                <td className="mono" style={{ fontSize: "0.75rem" }}>{brand.slug}</td>
-                <td>
+                <td className="admin-card__title">{brand.name}</td>
+                <td className="mono admin-card__wide" data-label="Slug" style={{ fontSize: "0.75rem" }}>{brand.slug}</td>
+                <td data-label="Strategy">
                   <span className={`strategy strategy--${brand.scrape_strategy === "html_static" ? "html" : brand.scrape_strategy === "stockist_api" ? "api" : "manual"}`}>
                     {brand.scrape_strategy}
                   </span>
                 </td>
-                <td style={{ fontSize: "0.75rem" }}>
+                <td className="admin-card__wide" data-label="Tags" style={{ fontSize: "0.75rem" }}>
                   {parseTags(brand.tags).join(", ") || "—"}
                 </td>
-                <td style={{ whiteSpace: "nowrap" }}>
+                <td data-label="Status" style={{ whiteSpace: "nowrap" }}>
                   <Form method="post" style={{ display: "inline" }}>
                     <input type="hidden" name="id" value={brand.id} />
                     <input type="hidden" name="active" value={brand.active ? "0" : "1"} />
@@ -187,7 +190,7 @@ export default function AdminBrandsIndex() {
                     </span>
                   )}
                 </td>
-                <td>
+                <td className="admin-card__action">
                   <Link to={`/admin/brands/${brand.id}`} className="admin-link">
                     Edit →
                   </Link>
@@ -196,7 +199,7 @@ export default function AdminBrandsIndex() {
             ))}
             {brands.length === 0 && (
               <tr>
-                <td colSpan={6} style={{ color: "var(--text-muted)" }}>No brands match.</td>
+                <td colSpan={6} className="admin-card__wide" style={{ color: "var(--text-muted)" }}>No brands match.</td>
               </tr>
             )}
           </tbody>
@@ -204,7 +207,7 @@ export default function AdminBrandsIndex() {
       </div>
 
       {pageCount > 1 && (
-        <div style={{ display: "flex", gap: "1rem", alignItems: "center", marginTop: "1rem" }}>
+        <div className="admin-pager" style={{ marginTop: "1rem" }}>
           {page > 1 ? <Link to={withParams({ page: String(page - 1) })} className="admin-link">← Prev</Link> : <span />}
           <span style={{ fontSize: "0.85rem" }}>Page {page} of {pageCount}</span>
           {page < pageCount && <Link to={withParams({ page: String(page + 1) })} className="admin-link">Next →</Link>}
