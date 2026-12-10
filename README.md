@@ -1,6 +1,8 @@
 # Brandmap
 
-Find the brands you love, wherever you travel. A store locator for independent, heritage, and sustainable brands — built on Remix, Cloudflare Workers, and D1.
+Find the brands you love, wherever you travel. A store locator for independent, heritage, and sustainable brands — built on React Router, Cloudflare Workers, and D1.
+
+Live at [brandmap.fishman.lol](https://brandmap.fishman.lol).
 
 ## What it does
 
@@ -8,7 +10,7 @@ Brandmap aggregates retailer locations for curated brands (Yuketen, orSlow, Gitm
 
 ## Tech stack
 
-- **Remix** (Cloudflare adapter) — SSR framework
+- **React Router** (framework mode, the successor to Remix) — SSR framework
 - **Cloudflare Workers** — compute
 - **Cloudflare D1** (SQLite) — database
 - **Vite** — build tool
@@ -20,7 +22,7 @@ Brandmap aggregates retailer locations for curated brands (Yuketen, orSlow, Gitm
 
 ```
 app/
-  routes/         # Remix routes (public + admin)
+  routes/         # React Router routes (public + admin)
   lib/
     db.server.ts  # All D1 queries
     auth.server.ts
