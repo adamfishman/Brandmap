@@ -601,6 +601,19 @@ describe('upsertStores matching by match key', () => {
     ]);
   });
 
+  it('picks the branch in the same state when the store has no city', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [
+      { name: 'Stag', city: 'Austin', state_region: 'TX', country: 'US' },
+      { name: 'Stag', city: 'Nashville', state_region: 'TN', country: 'US' },
+    ]);
+    await upsertStores(env, 1, [{ name: 'STAG', state_region: 'Tennessee', country: 'US' }]);
+    expect(await storeIds(db)).toHaveLength(2);
+    // A state with no branch is still ambiguous
+    await upsertStores(env, 1, [{ name: 'STAG', state_region: 'OR', country: 'US' }]);
+    expect(await storeIds(db)).toHaveLength(3);
+  });
+
   it('matches by phone number when the city names disagree', async () => {
     const { db, env } = await setup();
     await db.prepare(`INSERT INTO stores (id, name, slug, match_key, city_key, city, country, phone) VALUES (30, 'CLUTCH CAFE', 'clutch-cafe-london', 'clutchcafe', 'london', 'London', 'GB', '+44 20 7580 6444')`).run();
