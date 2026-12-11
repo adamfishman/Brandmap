@@ -5,6 +5,7 @@
 import { utcDay, utcMonday, utcMonth } from "d3-time";
 import { countryName } from "~/lib/geo.server";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
+import { cachedSnapshot } from "~/lib/snapshots.server";
 
 import { RANGES, type BrandKind, type Range } from "~/lib/stats";
 
@@ -178,9 +179,12 @@ export interface Duplicates {
   store_groups: number; store_extra: number; brand_groups: number; brand_extra: number; ambiguous: number; unkeyed: number;
 }
 
-export async function getStats(db: D1Database, range: Range, now = new Date()) {
+// Every row the page needs, whatever the range: the range only picks buckets from these in
+// shapeStats, so one saved copy serves all four ranges.
+export async function loadStatsRows(db: D1Database, now = new Date()) {
   const status = scrapeLogStatusSql("l");
-  const [storeDays, brandDays, linkDays, earliestRow] = await Promise.all([
+  const [storeDays, brandDays, linkDays, earliestRow, crawlRows, coverageRow, brandCoverageRow, histogramRows, topBrands,
+    topStores, topCountries, topCities, pairs, recentStores, recentBrands, points, duplicatesRow] = await Promise.all([
     db.prepare(`SELECT date(created_at) AS d, COUNT(*) AS n FROM stores WHERE active = 1 GROUP BY d ORDER BY d`)
       .all<DayCount>(),
     db.prepare(`
@@ -196,21 +200,13 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
         UNION ALL SELECT MIN(ran_at) FROM scrape_logs
       )
     `).first<{ d: string | null }>(),
-  ]);
-
-  const timeline = buildTimeline(range, now, earliestRow?.d ?? null);
-  const { dates } = timeline;
-  const from = `${dates[0]} 00:00:00`;
-
-  const [crawlRows, coverageRow, brandCoverageRow, histogramRows, topBrands, topStores, topCountries, topCities,
-    pairs, recentStores, recentBrands, points, duplicatesRow] = await Promise.all([
     db.prepare(`
       SELECT date(l.ran_at) AS d, CASE ${status} WHEN 'success' THEN 'success' WHEN 'skipped' THEN 'skipped' ELSE 'error' END AS outcome,
         COUNT(*) AS n
       FROM scrape_logs l
-      WHERE l.ran_at >= ? AND ${status} NOT IN ('running', 'queued')
+      WHERE ${status} NOT IN ('running', 'queued')
       GROUP BY d, outcome
-    `).bind(from).all<DayCount & { outcome: "success" | "error" | "skipped" }>(),
+    `).all<DayCount & { outcome: "success" | "error" | "skipped" }>(),
     db.prepare(`
       SELECT COUNT(*) AS total,
         COALESCE(SUM(is_online_only = 1), 0) AS online,
@@ -232,11 +228,16 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
         COALESCE(SUM(review_status = 'rejected'), 0) AS rejected
       FROM brands
     `).first<{ active: number; website: number; locator: number; orphans: number; pending: number; rejected: number }>(),
+    // D1 row reads: a correlated subquery here let SQLite walk every active brand per store
+    // (1.6M rows a load). The join, `+b.active` (no index on it) and the CROSS JOINs and
+    // MATERIALIZED CTEs below pin the plan: picking the 15 recent rows first, then looking
+    // their links up by index. Check rows_read before changing any of them.
     db.prepare(`
       SELECT n, COUNT(*) AS stores FROM (
-        SELECT (SELECT COUNT(*) FROM brand_stores bs JOIN brands b ON b.id = bs.brand_id AND b.active = 1
-                WHERE bs.store_id = s.id) AS n
-        FROM stores s WHERE s.active = 1
+        SELECT COUNT(b.id) AS n FROM stores s
+        LEFT JOIN brand_stores bs ON bs.store_id = s.id
+        LEFT JOIN brands b ON b.id = bs.brand_id AND +b.active = 1
+        WHERE s.active = 1 GROUP BY s.id
       ) GROUP BY n
     `).all<{ n: number; stores: number }>(),
     db.prepare(`
@@ -258,9 +259,9 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
     // than its rarer brand is carried at all, so the top pairs live there, and it keeps the
     // self-join small however many brands a store site lists.
     db.prepare(`
-      WITH live AS (${LIVE_LINKS_SQL}),
-        top AS (SELECT brand_id FROM live GROUP BY brand_id ORDER BY COUNT(*) DESC LIMIT 40),
-        tl AS (SELECT brand_id, store_id FROM live WHERE brand_id IN (SELECT brand_id FROM top)),
+      WITH live AS MATERIALIZED (${LIVE_LINKS_SQL}),
+        top AS MATERIALIZED (SELECT brand_id FROM live GROUP BY brand_id ORDER BY COUNT(*) DESC LIMIT 40),
+        tl AS MATERIALIZED (SELECT brand_id, store_id FROM live WHERE brand_id IN (SELECT brand_id FROM top)),
         p AS (
           SELECT a.brand_id AS a_id, b.brand_id AS b_id, COUNT(*) AS n FROM tl a
           JOIN tl b ON b.store_id = a.store_id AND a.brand_id < b.brand_id
@@ -271,20 +272,27 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
       ORDER BY p.n DESC, ba.name
     `).all<{ a_id: number; a_name: string; b_id: number; b_name: string; n: number }>(),
     db.prepare(`
+      WITH recent AS MATERIALIZED (
+        SELECT id, name, city, country, created_at FROM stores WHERE active = 1
+        ORDER BY created_at DESC, id DESC LIMIT 15
+      )
       SELECT s.id, s.name, s.city, s.country, s.created_at,
         (SELECT COUNT(*) FROM brand_stores bs WHERE bs.store_id = s.id) AS brands,
-        (SELECT b.name FROM brand_stores bs JOIN brands b ON b.id = bs.brand_id
+        (SELECT b.name FROM brand_stores bs CROSS JOIN brands b ON b.id = bs.brand_id
          WHERE bs.store_id = s.id ORDER BY bs.created_at, bs.id LIMIT 1) AS via
-      FROM stores s WHERE s.active = 1
-      ORDER BY s.created_at DESC, s.id DESC LIMIT 15
+      FROM recent s ORDER BY s.created_at DESC, s.id DESC
     `).all<{ id: number; name: string; city: string | null; country: string; created_at: string; brands: number; via: string | null }>(),
     db.prepare(`
-      SELECT b.id, b.name, b.created_at, ${BRAND_KIND_SQL} AS kind,
+      WITH recent AS MATERIALIZED (
+        SELECT id, name, created_at, ${BRAND_KIND_SQL} AS kind FROM brands
+        WHERE review_status = 'pending' OR (review_status IS NULL AND active = 1)
+        ORDER BY created_at DESC, id DESC LIMIT 15
+      )
+      SELECT b.id, b.name, b.created_at, b.kind,
         (SELECT COUNT(*) FROM brand_stores bs WHERE bs.brand_id = b.id) AS stores,
-        (SELECT s.name FROM brand_stores bs JOIN stores s ON s.id = bs.store_id
+        (SELECT s.name FROM brand_stores bs CROSS JOIN stores s ON s.id = bs.store_id
          WHERE bs.brand_id = b.id ORDER BY bs.created_at, bs.id LIMIT 1) AS via
-      FROM brands b WHERE b.review_status = 'pending' OR (b.review_status IS NULL AND b.active = 1)
-      ORDER BY b.created_at DESC, b.id DESC LIMIT 15
+      FROM recent b ORDER BY b.created_at DESC, b.id DESC
     `).all<{ id: number; name: string; created_at: string; kind: BrandKind; stores: number; via: string | null }>(),
     db.prepare(`
       SELECT id, name, city, country, lat, lng FROM stores
@@ -309,61 +317,93 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
     `).first<Duplicates>(),
   ]);
 
-  const brandRows = (kind: BrandKind) => brandDays.results.filter((r) => r.kind === kind);
-  const crawlRowsFor = (outcome: string) => crawlRows.results.filter((r) => r.outcome === outcome);
-  const storeAdds = bucketCounts(dates, storeDays.results);
+  return {
+    builtAt: now.toISOString(),
+    storeDays: storeDays.results,
+    brandDays: brandDays.results,
+    linkDays: linkDays.results,
+    earliest: earliestRow?.d ?? null,
+    crawlRows: crawlRows.results,
+    coverageRow,
+    brandCoverageRow,
+    histogramRows: histogramRows.results,
+    topBrands: topBrands.results,
+    topStores: topStores.results,
+    topCountries: topCountries.results,
+    topCities: topCities.results,
+    pairs: pairs.results,
+    recentStores: recentStores.results,
+    recentBrands: recentBrands.results,
+    points: points.results,
+    duplicatesRow,
+  };
+}
 
-  const geo = points.results;
+export type StatsRows = Awaited<ReturnType<typeof loadStatsRows>>;
+
+// The page from saved rows: buckets for the range, totals, top lists and trivia
+export function shapeStats(rows: StatsRows, range: Range, now = new Date()) {
+  const { storeDays, brandDays, linkDays, crawlRows, coverageRow, brandCoverageRow, histogramRows, topBrands, topStores,
+    topCountries, topCities, pairs, recentStores, recentBrands, points, duplicatesRow } = rows;
+  const timeline = buildTimeline(range, now, rows.earliest);
+  const { dates } = timeline;
+
+  const brandRows = (kind: BrandKind) => brandDays.filter((r) => r.kind === kind);
+  const crawlRowsFor = (outcome: string) => crawlRows.filter((r) => r.outcome === outcome);
+  const storeAdds = bucketCounts(dates, storeDays);
+
+  const geo = points;
   const byLat = [...geo].sort((a, b) => b.lat - a.lat);
   const isolated = mostIsolated(geo);
   const place = (p: GeoPoint) => ({ id: p.id, name: p.name, where: [p.city, countryName(p.country)].filter(Boolean).join(", ") });
-  const biggestDay = storeDays.results.reduce<DayCount | null>((best, r) => (!best || r.n > best.n ? r : best), null);
+  const biggestDay = storeDays.reduce<DayCount | null>((best, r) => (!best || r.n > best.n ? r : best), null);
   const coverage = coverageRow ?? { total: 0, online: 0, geocoded: 0, website: 0, scraped: 0, countries: 0, cities: 0 };
   const brandCoverage = brandCoverageRow ?? { active: 0, website: 0, locator: 0, orphans: 0, pending: 0, rejected: 0 };
-  const linkTotal = linkDays.results.reduce((s, r) => s + r.n, 0);
+  const linkTotal = linkDays.reduce((s, r) => s + r.n, 0);
   const weekAgo = isoDay(utcDay.offset(utcDay.floor(now), -6));
-  const sinceWeekAgo = (rows: DayCount[]) => rows.reduce((s, r) => (r.d >= weekAgo ? s + r.n : s), 0);
+  const sinceWeekAgo = (list: DayCount[]) => list.reduce((s, r) => (r.d >= weekAgo ? s + r.n : s), 0);
 
   return {
     range,
+    builtAt: rows.builtAt,
     timeline,
     totals: {
       stores: coverage.total,
       brands: brandCoverage.active,
       links: linkTotal,
       pending: brandCoverage.pending,
-      storesThisWeek: sinceWeekAgo(storeDays.results),
-      brandsThisWeek: sinceWeekAgo(brandDays.results),
-      linksThisWeek: sinceWeekAgo(linkDays.results),
+      storesThisWeek: sinceWeekAgo(storeDays),
+      brandsThisWeek: sinceWeekAgo(brandDays),
+      linksThisWeek: sinceWeekAgo(linkDays),
     },
     growth: {
-      stores: cumulativeCounts(dates, storeDays.results),
+      stores: cumulativeCounts(dates, storeDays),
       storesAdded: storeAdds,
       brands: {
         curated: cumulativeCounts(dates, brandRows("curated")),
         discovered: cumulativeCounts(dates, brandRows("discovered")),
         pending: cumulativeCounts(dates, brandRows("pending")),
       },
-      links: cumulativeCounts(dates, linkDays.results),
+      links: cumulativeCounts(dates, linkDays),
     },
     crawl: {
       success: bucketCounts(dates, crawlRowsFor("success")),
       error: bucketCounts(dates, crawlRowsFor("error")),
       skipped: bucketCounts(dates, crawlRowsFor("skipped")),
     },
-    recentStores: recentStores.results.map((s) => ({ ...s, country: countryName(s.country) })),
-    recentBrands: recentBrands.results,
-    coverage: { ...coverage, unlinked: (histogramRows.results.find((r) => r.n === 0)?.stores ?? 0) },
+    recentStores: recentStores.map((s) => ({ ...s, country: countryName(s.country) })),
+    recentBrands: recentBrands,
+    coverage: { ...coverage, unlinked: (histogramRows.find((r) => r.n === 0)?.stores ?? 0) },
     brandCoverage,
     duplicates: duplicatesRow ?? { store_groups: 0, store_extra: 0, brand_groups: 0, brand_extra: 0, ambiguous: 0, unkeyed: 0 },
     top: {
-      brands: topBrands.results,
-      stores: topStores.results,
-      countries: topCountries.results.map((c) => ({ id: c.code, name: countryName(c.code), n: c.n })),
-      cities: topCities.results.map((c) => ({ id: `${c.city}|${c.country}`, name: `${c.city}, ${countryName(c.country)}`, n: c.n })),
+      brands: topBrands,
+      stores: topStores,
+      countries: topCountries.map((c) => ({ id: c.code, name: countryName(c.code), n: c.n })),
+      cities: topCities.map((c) => ({ id: `${c.city}|${c.country}`, name: `${c.city}, ${countryName(c.country)}`, n: c.n })),
     },
-    pairs: pairs.results,
-    brandsPerStore: brandsPerStore(histogramRows.results),
+    pairs: pairs,
+    brandsPerStore: brandsPerStore(histogramRows),
     trivia: {
       northernmost: byLat.length ? place(byLat[0]) : null,
       southernmost: byLat.length ? place(byLat[byLat.length - 1]) : null,
@@ -374,4 +414,17 @@ export async function getStats(db: D1Database, range: Range, now = new Date()) {
   };
 }
 
-export type Stats = Awaited<ReturnType<typeof getStats>>;
+export async function getStats(db: D1Database, range: Range, now = new Date()) {
+  return shapeStats(await loadStatsRows(db, now), range, now);
+}
+
+// One build reads a few hundred thousand rows (D1's free tier allows 5M a day), so the rows are
+// saved for a day and rebuilt only when that runs out or an admin asks with Refresh.
+export const STATS_MAX_AGE = 24 * 60 * 60;
+
+export async function getCachedStats(db: D1Database, range: Range, now = new Date(), refresh = false) {
+  const rows = await cachedSnapshot(db, "admin_stats", null, STATS_MAX_AGE, () => loadStatsRows(db, now), refresh);
+  return shapeStats(rows, range, now);
+}
+
+export type Stats = ReturnType<typeof shapeStats>;

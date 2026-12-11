@@ -158,4 +158,37 @@ describe('admin stats loader', () => {
     expect(data.pairs).toEqual([]);
     expect(data.duplicates).toEqual({ store_groups: 0, store_extra: 0, brand_groups: 0, brand_extra: 0, ambiguous: 0, unkeyed: 0 });
   });
+
+  it('saves the figures for a day and serves every range from that copy', async () => {
+    const { db, ctx } = await setup();
+    const first = await load(ctx, '?range=30d');
+    expect(first.builtAgo).toBe('just now');
+    await db.prepare(`INSERT INTO stores (name, slug, country) VALUES ('Later Shop', 'later', 'US')`).run();
+    const second = await load(ctx, '?range=1y');
+    expect(second.totals.stores).toBe(5); // still the saved copy
+    expect(second.builtAt).toBe(first.builtAt);
+
+    // A copy older than a day is rebuilt
+    await db.prepare(`UPDATE snapshots SET built_at = datetime('now', '-25 hours') WHERE name = 'admin_stats'`).run();
+    expect((await load(ctx)).totals.stores).toBe(6);
+  });
+
+  it('rebuilds the figures on Refresh', async () => {
+    const { db, ctx } = await setup();
+    await load(ctx);
+    await db.prepare(`INSERT INTO stores (name, slug, country) VALUES ('Later Shop', 'later', 'US')`).run();
+    const { action } = await import('~/routes/_admin.admin.stats');
+    const request = new Request('http://localhost/admin/stats', {
+      method: 'POST', headers: { 'CF-Access-Jwt-Assertion': await signAccessJwt() }, body: new FormData(),
+    });
+    expect(await action(routeArgs({ request, context: ctx, params: {} }) as any)).toEqual({ ok: true });
+    expect((await load(ctx)).totals.stores).toBe(6);
+  });
+
+  it('refuses Refresh to anyone but an admin', async () => {
+    const { ctx } = await setup();
+    const { action } = await import('~/routes/_admin.admin.stats');
+    const request = new Request('http://localhost/admin/stats', { method: 'POST', body: new FormData() });
+    await expect(action(routeArgs({ request, context: ctx, params: {} }) as any)).rejects.toBeDefined();
+  });
 });
