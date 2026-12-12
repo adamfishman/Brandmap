@@ -51,7 +51,8 @@ export async function loader({ context, request }: LoaderFunctionArgs) {
   return {
     closeCalls, closeCallCount,
     waiting: waiting.slice(0, LEADS_SHOWN).map((l) => ({
-      id: l.id, name: l.name, store_count: l.store_count, ranked: l.ranked, lead: l.lead, tried: l.enriched_at !== null,
+      id: l.id, name: l.name, store_count: l.store_count, us_store_count: l.us_store_count, ranked: l.ranked, lead: l.lead,
+      tried: l.enriched_at !== null,
     })),
     waitingCount: waiting.length,
     unranked: waiting.filter((l) => !l.ranked).length,
@@ -173,7 +174,8 @@ export default function AdminReviewPage() {
       <h2 style={{ marginBottom: "0.5rem" }}>Your call ({closeCallCount})</h2>
       <p style={muted}>
         Researched brands that scored {bands.rejectBelow} to {bands.publishAt - 1} for fit, or that research couldn't score. Brands
-        scoring {bands.publishAt} or more were published on their own, and under {bands.rejectBelow} were rejected. Highest scores first.
+        scoring {bands.publishAt} or more were published on their own, and under {bands.rejectBelow} were rejected. Brands at
+        US shops first, then highest scores first.
       </p>
       {closeCalls.length === 0 ? (
         <p style={{ ...muted, marginBottom: "3rem" }}>Nothing waiting for you.</p>
@@ -199,7 +201,9 @@ export default function AdminReviewPage() {
                       {tags.length > 0 && <div className="mono" style={{ fontSize: "0.65rem", color: "var(--text-muted)", marginTop: "0.25rem" }}>{tags.join(" · ")}</div>}
                     </td>
                     <td style={{ fontSize: "0.75rem", maxWidth: 200 }}>
-                      <span className="mono">{b.store_count}</span> {b.store_names && <>· {b.store_names}</>}
+                      <span className="mono">{b.store_count}</span>
+                      {b.us_store_count > 0 && <> <span className="mono">({b.us_store_count} US)</span></>}
+                      {b.store_names && <> · {b.store_names}</>}
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>
                       <Form method="post" style={{ display: "inline-flex", gap: "0.5rem" }}>
@@ -220,7 +224,7 @@ export default function AdminReviewPage() {
       <h2 style={{ marginBottom: "0.5rem" }}>Waiting for research ({waitingCount})</h2>
       <p style={muted}>
         Found on store websites, hidden until researched. Best leads first: brands stocked at shops that already carry
-        Brandmap brands. {researchDaily > 0
+        Brandmap brands, with strong and some leads at US shops ahead of the rest. {researchDaily > 0
           ? <>The {researchDaily} best are researched each night.</>
           : <>Nightly research is off.</>} Research looks each brand up, fills in its details and scores its fit.
         {strongLeads > 0 && <> {strongLeads} strong lead{strongLeads === 1 ? "" : "s"}.</>}
@@ -256,7 +260,9 @@ export default function AdminReviewPage() {
                     {b.lead.reason}
                     {b.tried && <div style={{ color: "var(--text-muted)" }}>Researched once with no usable answer.</div>}
                   </td>
-                  <td className="mono" title={b.ranked ? undefined : "Counted at the next ranking"}>{b.ranked ? b.store_count : "–"}</td>
+                  <td className="mono" title={b.ranked ? undefined : "Counted at the next ranking"}>
+                    {b.ranked ? b.store_count : "–"}{b.ranked && b.us_store_count > 0 && <> ({b.us_store_count} US)</>}
+                  </td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     <Form method="post">
                       <input type="hidden" name="id" value={b.id} />

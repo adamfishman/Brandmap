@@ -111,6 +111,14 @@ describe('runMaintenanceBatch — geocode', () => {
     expect(s).toEqual({ lat: 45.5, lng: -122.6, geocode_status: 'approx' });
   });
 
+  it('pins US shops before shops abroad', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (1, 'A', 'a', 'Tokyo', 'JP'), (2, 'B', 'b', 'Portland', 'US')`).run();
+    stubFetch([['nominatim', () => json([{ lat: '45.5', lon: '-122.6', category: 'boundary' }])]]);
+    const res = await runMaintenanceBatch(env, 'geocode', { maxItems: 1, maxMs: 60_000 });
+    expect(res.items.map((i) => i.id)).toEqual([2]);
+  });
+
   it('leaves the store queued when Nominatim errors', async () => {
     const { db, env } = freshEnv();
     await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (1, 'A', 'a', 'Portland', 'US')`).run();
