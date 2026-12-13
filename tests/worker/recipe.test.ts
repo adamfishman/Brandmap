@@ -215,6 +215,9 @@ describe('judgeRecipe and recipeDrift', () => {
     // A shop the brand lists that the recipe misses still counts against it, and so does junk
     expect(judgeRecipe(page.slice(1), [...misread, { name: 'NAGOYA', city: 'Nagoya' }], known).pass).toBe(false);
     expect(judgeRecipe([...page, { name: 'Newsletter' }, { name: 'Privacy Policy' }], misread, known).pass).toBe(false);
+    // A recipe that reads only the part of the page the brand already lists misses the new shops
+    const newShops = Array.from({ length: 20 }, (_, i) => ({ name: `New Shop ${i + 1}`, city: 'Nagoya' }));
+    expect(judgeRecipe(page.slice(0, 6), [...known, ...newShops], known).pass).toBe(false);
     // Too few known shops to settle anything: the model's reading alone decides
     expect(judgeRecipe(page, misread, known.slice(0, 2)).pass).toBe(false);
   });

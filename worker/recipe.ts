@@ -394,8 +394,14 @@ export function judgeRecipe(
 
   const matchedModel = modelKeys.filter(inRecipe).length;
   const matchedRecipe = recipeKeys.filter((r) => inModel(r) || isKnown(r)).length;
-  // The model's shops that are really there: those the recipe found too, or the brand already lists
-  const real = knownKeys.length ? modelKeys.filter((m) => inRecipe(m) || isKnown(m)).length : model.length;
+  // The model's shops that are really there: those the recipe found too, or the brand already lists.
+  // A model shop set aside as a misreading should pair with a recipe shop the model named some
+  // other way ("WEB HOUSE" for SHIROKANEDAI KOB WEB HOUSE), give or take a little junk ("SHOP
+  // LIST"). More set aside than that means real shops the recipe missed, so none is.
+  let real = knownKeys.length ? modelKeys.filter((m) => inRecipe(m) || isKnown(m)).length : model.length;
+  const setAside = model.length - real;
+  const recipeOnly = found.length - recipeKeys.filter(inModel).length;
+  if (setAside > recipeOnly + Math.max(2, Math.round(model.length * 0.1))) real = model.length;
   const recall = real >= MIN_STORES ? matchedModel / real : matchedModel / model.length;
   const precision = matchedRecipe / found.length;
   const pct = (n: number) => `${Math.round(n * 100)}%`;
