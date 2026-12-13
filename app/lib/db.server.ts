@@ -880,8 +880,9 @@ export async function getWebsiteSuggestions(context: AppContext, limit = 300): P
       s.suggested_website_source AS source, s.suggested_website_confidence AS confidence,
       (SELECT COUNT(*) FROM brand_stores x WHERE x.store_id = s.id) AS brand_count,
       (SELECT GROUP_CONCAT(name, ', ') FROM (
-         SELECT b.name FROM brand_stores x JOIN brands b ON b.id = x.brand_id
-         WHERE x.store_id = s.id AND b.review_status IS NULL AND b.active = 1 ORDER BY b.name COLLATE NOCASE LIMIT 3)) AS brand_names
+         SELECT b.name FROM brand_stores x INDEXED BY idx_brand_stores_curated JOIN brands b ON b.id = x.brand_id
+         WHERE x.store_id = s.id AND x.curated = 1 AND b.review_status IS NULL AND b.active = 1
+         ORDER BY b.name COLLATE NOCASE LIMIT 3)) AS brand_names
     FROM stores s
     WHERE s.active = 1 AND s.suggested_website_url IS NOT NULL
     ORDER BY s.name COLLATE NOCASE
