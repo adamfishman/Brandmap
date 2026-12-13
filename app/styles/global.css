@@ -1629,6 +1629,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
 .stats-range a:hover { color: var(--text); }
 .stats-range a.active { background: var(--surface-hover); color: var(--accent); }
 
+.stats-built {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+.stats-built .btn { padding: 0.25rem 0.75rem; }
+
 .stats-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));

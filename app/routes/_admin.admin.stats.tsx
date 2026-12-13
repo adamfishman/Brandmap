@@ -1,8 +1,8 @@
-import { Link, useLoaderData } from "react-router";
-import type { LoaderFunctionArgs, MetaFunction } from "react-router";
+import { Form, Link, useLoaderData, useNavigation } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { requireAdmin } from "~/lib/auth.server";
 import { getEnv } from "~/load-context";
-import { getStats, parseRange, timeAgo } from "~/lib/stats.server";
+import { getCachedStats, parseRange, timeAgo } from "~/lib/stats.server";
 import { RANGES, type BrandKind } from "~/lib/stats";
 import { AreaChart, BarList, bucketLabel, ColumnChart, formatCount, Legend, Meter, type Series } from "~/components/charts";
 
@@ -12,12 +12,21 @@ export async function loader({ request, context }: LoaderFunctionArgs) {
   await requireAdmin(request, context);
   const range = parseRange(new URL(request.url).searchParams.get("range"));
   const now = new Date();
-  const stats = await getStats(getEnv(context).DB, range, now);
+  // Saved for a day (STATS_MAX_AGE): one build reads a few hundred thousand D1 rows
+  const stats = await getCachedStats(getEnv(context).DB, range, now);
   return {
     ...stats,
+    builtAgo: timeAgo(stats.builtAt.replace("T", " ").slice(0, 19), now),
     recentStores: stats.recentStores.map((s) => ({ ...s, ago: timeAgo(s.created_at, now) })),
     recentBrands: stats.recentBrands.map((b) => ({ ...b, ago: timeAgo(b.created_at, now) })),
   };
+}
+
+// Refresh: rebuild the saved figures now instead of waiting for them to turn a day old
+export async function action({ request, context }: ActionFunctionArgs) {
+  await requireAdmin(request, context);
+  await getCachedStats(getEnv(context).DB, "90d", new Date(), true);
+  return { ok: true };
 }
 
 const BRAND_KINDS: { key: BrandKind; label: string; color: string }[] = [
@@ -32,6 +41,7 @@ const PER: Record<string, string> = { day: "day", week: "week", month: "month" }
 
 export default function AdminStats() {
   const data = useLoaderData<typeof loader>();
+  const refreshing = useNavigation().state === "submitting";
   const { timeline, growth, totals, crawl, coverage, brandCoverage, duplicates, top, trivia, pairs, brandsPerStore } = data;
   const { dates, granularity } = timeline;
 
@@ -60,6 +70,10 @@ export default function AdminStats() {
             </Link>
           ))}
         </nav>
+        <Form method="post" className="stats-built">
+          <span>Figures from {data.builtAgo}</span>
+          <button type="submit" className="btn btn--outline" disabled={refreshing}>{refreshing ? "Refreshing…" : "Refresh"}</button>
+        </Form>
       </div>
 
       <div className="stats-tiles">
