@@ -313,7 +313,7 @@ async function scrapeWithRecipe(brand: Brand, env: Env, html: string): Promise<P
       await saveRecipe(env, brand.id, { status: "failed" }, `Unusable recipe: ${written}`, null);
     } else {
       const found = runRecipe(written, blocks, brand.store_locator_url);
-      const verdict = judgeRecipe(found, read.stores);
+      const verdict = judgeRecipe(found, read.stores, await loadBrandShops(env, brand.id));
       await saveRecipe(env, brand.id, { status: verdict.pass ? "ok" : "failed", recipe: written },
         `${verdict.pass ? "Passed" : "Failed"} its check on ${today()}: ${verdict.summary}`, found.length);
       if (verdict.pass) {
@@ -335,6 +335,15 @@ const joinNotes = (...notes: (string | undefined)[]) => notes.filter(Boolean).jo
 
 // status: the recipe's new status, with the recipe when a new one was written; null when only
 // a working recipe broke (it's kept, marked failed, and rewritten this run or later)
+// The brand's live shops, as a check on a new recipe. One indexed read per link, and only when a
+// recipe is written (once, or after 20 days when it failed).
+async function loadBrandShops(env: Env, brandId: number): Promise<{ name: string; city: string | null }[]> {
+  const { results } = await env.DB.prepare(
+    `SELECT s.name, s.city FROM brand_stores bs JOIN stores s ON s.id = bs.store_id WHERE bs.brand_id = ? AND s.active = 1`,
+  ).bind(brandId).all<{ name: string; city: string | null }>();
+  return results;
+}
+
 async function saveRecipe(
   env: Env, brandId: number, change: { status: "ok" | "failed"; recipe?: Recipe } | null, note: string, stores: number | null,
 ): Promise<void> {
@@ -726,7 +735,7 @@ export async function upsertStores(
   });
   if (!stores.length) return 0;
 
-  const candidates = await loadStoreCandidates(env, stores);
+  const candidates = await loadStoreCandidates(env, stores, opts.placesGuessed);
   // Name keys this scrape lists once in a country, and this brand's rows among the candidates
   const listedOnce = new Set<string>();
   let linked = new Set<number>();
@@ -836,7 +845,7 @@ function chunks<T>(items: T[], size: number): T[][] {
 const CANDIDATE_COLUMNS = "s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id, s.state_region";
 
 async function loadStoreCandidates(
-  env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[],
+  env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[], placesGuessed = false,
 ): Promise<StoreCandidate[]> {
   if (!stores.length) return [];
   const byId = new Map<number, StoreCandidate>();
@@ -846,7 +855,11 @@ async function loadStoreCandidates(
     const slugs = [...new Set(chunk.flatMap(({ store, slug }) => [slugify(store.name), slug]).filter(Boolean))];
     // A store listed with no city may already be on the map under its name and city, the city
     // also in its name ("ROOP TOKYO" in Tokyo: slug roop-tokyo-tokyo, match key "roop")
-    const cityless = [...new Set(chunk.filter(({ store }) => !cityKey(store.city)).map(({ store }) => slugify(store.name)).filter(Boolean))];
+    // With guessed places, any row whose slug starts with the name: a city the model put in the
+    // name last time ("SOHO Roppongi" in Roppongi, slug soho-roppongi-roppongi) and a new one this
+    // time ("Soho Roppongi" in Minato) give two keys, so only the name finds the old row
+    const cityless = [...new Set(chunk.filter(({ store }) => placesGuessed || !cityKey(store.city))
+      .map(({ store }) => slugify(store.name)).filter(Boolean))];
     const { results } = await env.DB.prepare(
       `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?)), p AS (SELECT value FROM json_each(?))
        SELECT ${CANDIDATE_COLUMNS} FROM k CROSS JOIN stores s ON s.match_key = k.value
@@ -980,6 +993,9 @@ export function matchGuessedPlace(
   candidates: StoreCandidate[], store: ScrapedStore, linkedIds: Set<number>,
 ): StoreCandidate | null {
   const key = storeMatchKey(store.name, store.city);
+  // The whole name too: a city at the end of a name is dropped from the key only when it is the
+  // row's own city, so "SOHO Roppongi" in Roppongi keys as soho and in Minato as sohoroppongi
+  const nameKey = storeMatchKey(store.name);
   const country = (normalizeCountry(store.country) ?? store.country ?? "").trim().toUpperCase();
   if (!key || !country) return null;
   const region = regionCode(country, store.state_region);
@@ -987,7 +1003,7 @@ export function matchGuessedPlace(
 
   const rows = candidates.filter((s) => {
     if (s.id <= 0 || !s.active || !linkedIds.has(s.id)) return false;
-    if ((s.match_key ?? storeMatchKey(s.name, s.city)) !== key) return false;
+    if ((s.match_key ?? storeMatchKey(s.name, s.city)) !== key && storeMatchKey(s.name) !== nameKey) return false;
     if ((normalizeCountry(s.country) ?? s.country ?? "").trim().toUpperCase() !== country) return false;
     const otherPhone = phoneKey(s.phone);
     if (phone && otherPhone && phone !== otherPhone) return false;

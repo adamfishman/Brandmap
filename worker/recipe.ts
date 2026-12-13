@@ -373,18 +373,37 @@ function sameName(a: string, b: string): boolean {
   return short.length >= 4 && long.startsWith(short);
 }
 
-export function judgeRecipe(found: RecipeStore[], model: ScrapedStore[]): RecipeVerdict {
+// The brand's shops already on the map settle where the two disagree, since the model misreads
+// some of a page each time (Kapital's "SHOP LIST" heading, "WEB HOUSE" for SHIROKANEDAI KOB WEB
+// HOUSE): a recipe shop the brand already lists counts as right, and a model shop that neither the
+// recipe nor the brand's list has counts as the model's misreading. With fewer than MIN_STORES
+// known shops, only the model's reading counts.
+export function judgeRecipe(
+  found: RecipeStore[], model: ScrapedStore[], known: { name: string; city?: string | null }[] = [],
+): RecipeVerdict {
   if (found.length < MIN_STORES) return { pass: false, summary: `the recipe found ${found.length} shops, the model ${model.length}` };
   if (model.length < MIN_STORES) return { pass: false, summary: `the model found only ${model.length} shops to check against` };
   const recipeKeys = found.map((s) => storeMatchKey(s.name) ?? "");
   const modelKeys = model.map((s) => storeMatchKey(s.name, s.city) ?? "");
-  const matchedModel = modelKeys.filter((m) => m && recipeKeys.some((r) => r && sameName(r, m))).length;
-  const matchedRecipe = recipeKeys.filter((r) => r && modelKeys.some((m) => m && sameName(r, m))).length;
-  const recall = matchedModel / model.length;
+  const knownKeys = known.length >= MIN_STORES
+    ? [...new Set(known.flatMap((s) => [storeMatchKey(s.name, s.city), storeMatchKey(s.name)]).filter((k): k is string => !!k))]
+    : [];
+  const inRecipe = (k: string) => !!k && recipeKeys.some((r) => r && sameName(r, k));
+  const inModel = (k: string) => !!k && modelKeys.some((m) => m && sameName(k, m));
+  const isKnown = (k: string) => !!k && knownKeys.some((n) => sameName(k, n));
+
+  const matchedModel = modelKeys.filter(inRecipe).length;
+  const matchedRecipe = recipeKeys.filter((r) => inModel(r) || isKnown(r)).length;
+  // The model's shops that are really there: those the recipe found too, or the brand already lists
+  const real = knownKeys.length ? modelKeys.filter((m) => inRecipe(m) || isKnown(m)).length : model.length;
+  const recall = real >= MIN_STORES ? matchedModel / real : matchedModel / model.length;
   const precision = matchedRecipe / found.length;
   const pct = (n: number) => `${Math.round(n * 100)}%`;
-  const summary = `the recipe found ${found.length} shops and the model ${model.length}; ` +
-    `${pct(recall)} of the model's are in the recipe's, ${pct(precision)} of the recipe's are in the model's`;
+  const summary = knownKeys.length
+    ? `the recipe found ${found.length} shops and the model ${model.length}; counting the brand's ${known.length} listed shops, ` +
+      `the recipe has ${pct(recall)} of the model's real ones and ${pct(precision)} of the recipe's are confirmed`
+    : `the recipe found ${found.length} shops and the model ${model.length}; ` +
+      `${pct(recall)} of the model's are in the recipe's, ${pct(precision)} of the recipe's are in the model's`;
   return { pass: recall >= AGREEMENT && precision >= AGREEMENT, summary };
 }
 
