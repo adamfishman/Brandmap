@@ -102,6 +102,63 @@ describe('pending leads and research queue', () => {
     expect(leads[1].lead.reason).toBe('Only at General Store, which carries few Brandmap brands');
   });
 
+  it('names the curated brands sharing the most shops first, up to three', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    // Fourth and fifth shops: orSlow and a fourth curated brand only, so orSlow shares three
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (4, 'Fourth', 'fourth'), (5, 'Fifth', 'fifth')`).run();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (4, 'anatomica', 'anatomica-c', '[]')`).run();
+    for (const store of [4, 5]) await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (1, ?)`).bind(store).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (4, 4), (4, 5)`).run();
+    await pending(db, 10, 'Lead', [1, 2, 4, 5]);
+    // A pending brand at the same shops is not named
+    await pending(db, 11, 'Also Pending', [1, 2, 4, 5]);
+
+    const leads = await loadPendingLeads(env, 5);
+    // orSlow at 4 shops, anatomica at 2 (ahead of Kapital's 2 by name, case aside), then the cut
+    expect(leads.find((l) => l.id === 10)!.alongside).toEqual(['orSlow', 'anatomica', 'Kapital']);
+  });
+
+  it('marks the links of curated brands as their brand changes', async () => {
+    const { db } = freshEnv();
+    await seed(db);
+    await pending(db, 10, 'Lead', [1, 2]);
+    await pending(db, 11, 'Other', [3]);
+    const marks = async () => (await db.prepare(`SELECT brand_id, store_id, curated FROM brand_stores ORDER BY brand_id, store_id`)
+      .all<{ brand_id: number; store_id: number; curated: number }>()).results.map((r) => `${r.brand_id}@${r.store_id}:${r.curated}`);
+    expect(await marks()).toEqual(['1@1:1', '1@2:1', '2@1:1', '2@2:1', '3@1:1', '3@2:1', '10@1:0', '10@2:0', '11@3:0']);
+
+    // Published: its links are marked; rejected or switched off again: unmarked
+    await db.prepare(`UPDATE brands SET review_status = NULL, active = 1 WHERE id = 10`).run();
+    expect(await marks()).toContain('10@2:1');
+    await db.prepare(`UPDATE brands SET review_status = 'rejected' WHERE id = 10`).run();
+    expect(await marks()).toContain('10@2:0');
+    await db.prepare(`UPDATE brands SET active = 0 WHERE id = 3`).run();
+    expect(await marks()).toContain('3@1:0');
+
+    // Merged: the loser's links lose the mark; a link moved to a curated brand gains it
+    await db.prepare(`UPDATE brands SET merged_into_id = 1 WHERE id = 2`).run();
+    expect(await marks()).toContain('2@1:0');
+    await db.prepare(`UPDATE brand_stores SET brand_id = 1 WHERE brand_id = 11`).run();
+    expect(await marks()).toContain('1@3:1');
+    // A new link to a curated brand is marked; one to a pending brand isn't
+    await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (4, 'New Shop', 'new')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (1, 4), (10, 3)`).run();
+    expect(await marks()).toEqual(expect.arrayContaining(['1@4:1', '10@3:0']));
+  });
+
+  it('never names a brand that a stale mark calls curated', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    await pending(db, 10, 'Lead', [1, 2]);
+    await pending(db, 11, 'Stale', [1, 2]);
+    // Set by hand, as a missed trigger would leave it
+    await db.prepare(`UPDATE brand_stores SET curated = 1 WHERE brand_id = 11`).run();
+
+    const leads = await loadPendingLeads(env, 5);
+    expect(leads.find((l) => l.id === 10)!.alongside).toEqual(['Kapital', 'orSlow', 'Yuketen']);
+  });
+
   it("counts a chain's branches as one retailer", async () => {
     const { db, env } = freshEnv();
     await seed(db);
@@ -373,8 +430,13 @@ describe('store website suggestions', () => {
 
     const ctx = makeContext(db);
     expect(await getWebsiteSuggestions(ctx)).toMatchObject([
-      { id: 1, suggested_website_url: 'https://sonofastag.com', source: 'ai', confidence: 'high', brand_count: 0 },
+      { id: 1, suggested_website_url: 'https://sonofastag.com', source: 'ai', confidence: 'high', brand_count: 0, brand_names: null },
     ]);
+    // Names only the curated brands the shop carries, and counts every brand
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'orSlow', 'orslow', '[]')`).run();
+    await pending(db, 10, 'Pending Label', [1]);
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (1, 1)`).run();
+    expect(await getWebsiteSuggestions(ctx)).toMatchObject([{ id: 1, brand_count: 2, brand_names: 'orSlow' }]);
     await dismissSuggestedWebsite(ctx, 1);
     expect(await db.prepare(`SELECT suggested_website_url, suggested_website_source, suggested_website_confidence FROM stores`).first())
       .toEqual({ suggested_website_url: null, suggested_website_source: null, suggested_website_confidence: null });

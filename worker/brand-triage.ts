@@ -214,29 +214,66 @@ function byLead(a: { lead: Lead; store_count: number; name: string }, b: { lead:
 
 // The curated brands most often stocked at the same stores as each brand, up to three each
 async function curatedAlongside(env: Pick<Env, "DB">, ids: number[]): Promise<Map<number, string[]>> {
-  // Starts from the curated brands' links (a few thousand rows), not from every brand at the
-  // leads' stores: a store-site scrape leaves hundreds of pending brands at one store, so
-  // going through those read about 1.1M rows for the review page's 100 leads.
-  const { results } = await env.DB.prepare(`
+  // Reads the leads' links and the curated links at those same stores (brand_stores.curated and
+  // its partial index, migration 0017), about 4k rows for 100 leads, and counts the pairs here.
+  // Going through every brand at the leads' stores read ~1.1M rows (store-site scrapes leave
+  // hundreds of pending brands at one store); counting the pairs in SQL read ~70k, since D1
+  // counts every joined row and every row of the temporary GROUP BY and ORDER BY tables.
+  const { results: links } = await env.DB.prepare(`
     WITH leads AS MATERIALIZED (
       SELECT store_id, brand_id FROM brand_stores WHERE brand_id IN (SELECT value FROM json_each(?))
-    ),
-    curated AS MATERIALIZED (
-      SELECT bs.store_id, c.id, c.name FROM brands c JOIN brand_stores bs ON bs.brand_id = c.id
-      WHERE c.review_status IS NULL AND c.active = 1 AND c.merged_into_id IS NULL
     )
-    SELECT l.brand_id AS id, cu.name, COUNT(*) AS shared
-    FROM leads l JOIN curated cu ON cu.store_id = l.store_id AND cu.id != l.brand_id
-    GROUP BY l.brand_id, cu.id
-    ORDER BY l.brand_id, shared DESC, cu.name COLLATE NOCASE
-  `).bind(JSON.stringify(ids)).all<{ id: number; name: string; shared: number }>();
+    SELECT 1 AS lead, store_id, brand_id FROM leads
+    UNION ALL
+    SELECT 0 AS lead, bs.store_id, bs.brand_id FROM brand_stores bs INDEXED BY idx_brand_stores_curated
+    WHERE bs.curated = 1 AND bs.store_id IN (SELECT store_id FROM leads)
+  `).bind(JSON.stringify(ids)).all<{ lead: number; store_id: number; brand_id: number }>();
+
+  const curatedAt = new Map<number, number[]>();
+  for (const l of links) {
+    if (l.lead) continue;
+    const at = curatedAt.get(l.store_id) ?? [];
+    at.push(l.brand_id);
+    curatedAt.set(l.store_id, at);
+  }
+  const shared = new Map<number, Map<number, number>>();
+  for (const l of links) {
+    if (!l.lead) continue;
+    for (const c of curatedAt.get(l.store_id) ?? []) {
+      if (c === l.brand_id) continue;
+      const counts = shared.get(l.brand_id) ?? new Map<number, number>();
+      counts.set(c, (counts.get(c) ?? 0) + 1);
+      shared.set(l.brand_id, counts);
+    }
+  }
+
   const out = new Map<number, string[]>();
-  for (const r of results) {
-    const list = out.get(r.id) ?? [];
-    if (list.length < 3) list.push(r.name);
-    out.set(r.id, list);
+  const curatedIds = [...new Set([...curatedAt.values()].flat())];
+  if (!curatedIds.length) return out;
+  // The brand row has the last word: a stale mark can't name a brand that isn't curated
+  const { results: brands } = await env.DB.prepare(`
+    SELECT id, name FROM brands
+    WHERE id IN (SELECT value FROM json_each(?)) AND review_status IS NULL AND active = 1 AND merged_into_id IS NULL
+  `).bind(JSON.stringify(curatedIds)).all<{ id: number; name: string }>();
+  const names = new Map(brands.map((b) => [b.id, b.name]));
+
+  for (const [id, counts] of shared) {
+    const top = [...counts]
+      .filter(([c]) => names.has(c))
+      .map(([c, n]) => ({ name: names.get(c)!, n }))
+      .sort((a, b) => b.n - a.n || compareNoCase(a.name, b.name))
+      .slice(0, 3)
+      .map((r) => r.name);
+    if (top.length) out.set(id, top);
   }
   return out;
+}
+
+// SQLite's COLLATE NOCASE order: ASCII letters folded, everything else compared as is
+function compareNoCase(a: string, b: string): number {
+  const fold = (s: string) => s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  const x = fold(a), y = fold(b);
+  return x < y ? -1 : x > y ? 1 : 0;
 }
 
 export function dailyResearchLimit(env: { BRAND_RESEARCH_DAILY?: string }): number {
