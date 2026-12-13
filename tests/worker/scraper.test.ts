@@ -566,6 +566,19 @@ describe('upsertStores with places a model guessed', () => {
     expect(await linked(db, 2)).not.toContain(40);
   });
 
+  it('takes the brand\'s row whose name had its old city on the end, when the model names a new city', async () => {
+    // Kapital, Dec 13: "SOHO Roppongi" in Roppongi keys as soho; the model's "Soho Roppongi" in
+    // Minato keys as sohoroppongi, and its slug soho-roppongi-minato missed soho-roppongi-roppongi
+    const { db, env } = await setup();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key)
+      VALUES (60, 'SOHO Roppongi', 'soho-roppongi-roppongi', 'Roppongi', '13', 'JP', 'soho', 'roppongi'),
+             (61, 'SOHO', 'soho-kurashiki', 'Kurashiki', '33', 'JP', 'soho', 'kurashiki')`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (1, 60, 0, 'scraped'), (1, 61, 0, 'scraped')`).run();
+    expect(await upsertStores(env, 1, [{ name: 'Soho Roppongi', city: 'Minato', state_region: 'Tokyo', country: 'JP' }], { placesGuessed: true })).toBe(0);
+    expect(await count(db)).toBe(4);
+    expect(await linked(db)).toEqual([40, 50, 60, 61]);
+  });
+
   it('takes the row in the same region, then the oldest, when the brand already has copies', async () => {
     const { db, env } = await setup();
     await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key)

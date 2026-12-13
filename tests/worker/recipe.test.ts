@@ -192,6 +192,36 @@ describe('judgeRecipe and recipeDrift', () => {
     expect(verdict.summary).toContain('100% of the model');
   });
 
+  it('lets the brand\'s listed shops settle where the model misread the page', () => {
+    // Kapital, Dec 13: the recipe read the page right, the model took a heading and the web shop
+    // for shops and cut two names short, so the two agreed on only two thirds
+    const page = ['TOKYO NAKED STORE', 'Duffle with KAPITAL', 'SOHO Roppongi', 'SHIROKANEDAI KOB WEB HOUSE',
+      'BAZAAR KAPITAL GOLD GATE STORE', 'OSAKA ABCD STORE', 'NAGOYA'].map((name) => ({ name }));
+    const misread = [
+      { name: 'SHOP LIST', city: 'Sapporo' }, { name: 'TOKYO NAKED STORE', city: 'Shibuya' },
+      { name: 'Duffle with KAPITAL', city: 'Shibuya' }, { name: 'Soho Roppongi', city: 'Minato' },
+      { name: 'WEB HOUSE', city: 'Minato' }, { name: 'GOLD GATE STORE', city: 'Kita' },
+      { name: 'OSAKA ABCD STORE', city: 'Osaka' }, { name: 'WEB SHOP KAPITAL' },
+    ];
+    const known = [
+      { name: 'TOKYO NAKED STORE', city: 'Shibuya' }, { name: 'Duffle with KAPITAL', city: 'Shibuya' },
+      { name: 'SOHO Roppongi', city: 'Roppongi' }, { name: 'SHIROKANEDAI KOB WEB HOUSE', city: 'Shirokanedai' },
+      { name: 'BAZAAR KAPITAL GOLD GATE STORE', city: 'Osaka' }, { name: 'OSAKA ABCD STORE', city: 'Osaka' },
+    ];
+    expect(judgeRecipe(page, misread).pass).toBe(false);
+    const verdict = judgeRecipe(page, misread, known);
+    expect(verdict.pass).toBe(true);
+    expect(verdict.summary).toContain("counting the brand's 6 listed shops");
+    // A shop the brand lists that the recipe misses still counts against it, and so does junk
+    expect(judgeRecipe(page.slice(1), [...misread, { name: 'NAGOYA', city: 'Nagoya' }], known).pass).toBe(false);
+    expect(judgeRecipe([...page, { name: 'Newsletter' }, { name: 'Privacy Policy' }], misread, known).pass).toBe(false);
+    // A recipe that reads only the part of the page the brand already lists misses the new shops
+    const newShops = Array.from({ length: 20 }, (_, i) => ({ name: `New Shop ${i + 1}`, city: 'Nagoya' }));
+    expect(judgeRecipe(page.slice(0, 6), [...known, ...newShops], known).pass).toBe(false);
+    // Too few known shops to settle anything: the model's reading alone decides
+    expect(judgeRecipe(page, misread, known.slice(0, 2)).pass).toBe(false);
+  });
+
   it('fails a recipe that misses shops, catches other text, or finds too few', () => {
     expect(judgeRecipe([{ name: 'Clutch Cafe' }, { name: 'Berkeley Supply' }, { name: 'Blue in Green' }], model).pass).toBe(false);
     expect(judgeRecipe([...model, { name: 'Newsletter' }, { name: 'About us' }], model).pass).toBe(false);
