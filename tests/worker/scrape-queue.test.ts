@@ -218,6 +218,20 @@ describe('store-site scrapes', () => {
     expect(await countPending(env, 'store_brands')).toBe(0);
   });
 
+  it('queue US shops never scraped first, then the rest, then monthly re-scrapes', async () => {
+    const { db, env, queue } = freshEnv();
+    await insertStore(db, 1, '2026-01-01 00:00:00');   // US, due a re-scrape
+    await insertStore(db, 2);                           // abroad, never scraped
+    await insertStore(db, 3);                           // US, never scraped
+    await db.prepare(`UPDATE stores SET country = 'JP' WHERE id = 2`).run();
+    vi.stubGlobal('fetch', vi.fn());
+
+    await runMaintenanceBatch(env, 'store_brands', { maxItems: 3, maxMs: 1000 });
+    expect(queue.sendBatch.mock.calls[0][0].map((m) => m.body)).toMatchObject([
+      { kind: 'store', storeId: 3 }, { kind: 'store', storeId: 2 }, { kind: 'store', storeId: 1 },
+    ]);
+  });
+
   it('queue from the store page instead of running in the request', async () => {
     const { db, env, queue } = freshEnv();
     await insertStore(db, 1);

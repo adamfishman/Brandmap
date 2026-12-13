@@ -282,7 +282,7 @@ describe('pending leads and research queue', () => {
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM brand_leads`).first('n')).toBe(0);
   });
 
-  it('drops brands no longer waiting and rewrites only changed rows', async () => {
+  it('drops brands no longer pending, keeps close calls, and rewrites only changed rows', async () => {
     const { db, env } = freshEnv();
     await seed(db);
     await pending(db, 10, 'Lonely Label', [3]);
@@ -295,12 +295,35 @@ describe('pending leads and research queue', () => {
     await db.prepare(`UPDATE brands SET fit_score = 55, enriched_at = datetime('now') WHERE id = 12`).run();
     await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (10, 1)`).run();
     const results = await rankPendingBrands(env).then(() => db.prepare(`SELECT * FROM brand_leads`).all().then((r) => r.results));
-    expect(results).toEqual([{ brand_id: 10, store_count: 2, good_store_count: 1, store_names: 'Good Shop\u001fGeneral Store' }]);
+    expect(results).toEqual([
+      { brand_id: 10, store_count: 2, good_store_count: 1, us_store_count: 2, store_names: 'Good Shop\u001fGeneral Store' },
+      // A close call keeps its counts, so the review page can list close calls at US shops first
+      { brand_id: 12, store_count: 1, good_store_count: 1, us_store_count: 1, store_names: 'Good Shop' },
+    ]);
 
     // Nothing changed: the only write is the ranking time
     const n0 = await db.prepare(`SELECT total_changes() AS n`).first<number>('n');
     await rankPendingBrands(env);
     expect(await db.prepare(`SELECT total_changes() AS n`).first('n')).toBe(n0! + 1);
+  });
+
+  it('puts strong and some leads at US shops first, in the list and the research queue', async () => {
+    const { db, env } = freshEnv();
+    await seed(db);
+    // A Japanese shop that carries the curated brands too
+    await db.prepare(`INSERT INTO stores (id, name, slug, country) VALUES (4, 'Tokyo Shop', 'tokyo', 'JP'), (5, 'Osaka Shop', 'osaka', 'JP')`).run();
+    for (const store of [4, 5]) for (const brand of [1, 2, 3]) {
+      await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (?, ?)`).bind(brand, store).run();
+    }
+    await pending(db, 10, 'Japan Only', [4, 5]);   // strong, no US shop
+    await pending(db, 11, 'US Some', [1]);          // some, one US shop
+    await pending(db, 12, 'US Weak', [3]);          // weak, at a US shop
+    await rankPendingBrands(env);
+    const leads = await loadPendingLeads(env);
+    expect(leads.map((l) => [l.name, l.lead.level, l.us_store_count])).toEqual([
+      ['US Some', 'some', 1], ['Japan Only', 'strong', 0], ['US Weak', 'weak', 1],
+    ]);
+    expect((await queueBrandResearch(env, 1)).names).toEqual(['US Some']);
   });
 
   it('rejects only names that are still set aside', async () => {
@@ -375,6 +398,14 @@ describe('close calls in the db', () => {
 
     expect((await getCloseCallBrands(ctx)).map((b) => [b.name, b.fit_score, b.store_count])).toEqual([['Seventy', 70, 2], ['Fifty', 50, 1]]);
     expect(await countCloseCallBrands(ctx)).toBe(2);
+
+    // Once ranked, close calls at US shops come first: Fifty's shop is in the US, Seventy's are not
+    await db.prepare(`UPDATE stores SET country = 'JP' WHERE id = 2`).run();
+    await db.prepare(`DELETE FROM brand_stores WHERE brand_id = 21 AND store_id = 1`).run();
+    await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (21, 3)`).run();
+    await db.prepare(`UPDATE stores SET country = 'JP' WHERE id = 3`).run();
+    await rankPendingBrands({ DB: db });
+    expect((await getCloseCallBrands(ctx)).map((b) => [b.name, b.us_store_count])).toEqual([['Fifty', 1], ['Seventy', 0]]);
 
     await publishPendingBrand(ctx, 21);
     await rejectBrandInReview(ctx, 20);

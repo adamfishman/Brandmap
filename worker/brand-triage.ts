@@ -97,6 +97,7 @@ export interface PendingLead {
   name: string;
   store_count: number;
   good_store_count: number;
+  us_store_count: number;  // retailers in the US carrying it
   enriched_at: string | null;
   // False for a brand found since the last ranking: its counts come with the next one
   ranked: boolean;
@@ -110,10 +111,10 @@ export interface PendingLead {
 // Without this, one chain with dozens of branches put its whole range at the top.
 const HOST_SQL = `CASE WHEN instr(h, '/') > 0 THEN substr(h, 1, instr(h, '/') - 1) ELSE h END`;
 const RETAILER_CTES = `WITH hosts AS (
-      SELECT id, CASE WHEN h LIKE 'www.%' THEN substr(h, 5) ELSE h END AS h FROM (
-        SELECT id, replace(replace(lower(trim(website_url)), 'https://', ''), 'http://', '') AS h FROM stores)),
+      SELECT id, country, CASE WHEN h LIKE 'www.%' THEN substr(h, 5) ELSE h END AS h FROM (
+        SELECT id, country, replace(replace(lower(trim(website_url)), 'https://', ''), 'http://', '') AS h FROM stores)),
     retailer AS (
-      SELECT id, CASE WHEN h = '' OR h IS NULL OR h LIKE '%google.%' OR h LIKE '%instagram.%' OR h LIKE '%facebook.%' OR h LIKE '%linktr.ee%'
+      SELECT id, country, CASE WHEN h = '' OR h IS NULL OR h LIKE '%google.%' OR h LIKE '%instagram.%' OR h LIKE '%facebook.%' OR h LIKE '%linktr.ee%'
         THEN 'store:' || id ELSE ${HOST_SQL} END AS k FROM hosts),
     store_quality AS (
       SELECT bs.store_id, COUNT(*) AS curated FROM brand_stores bs JOIN brands c ON c.id = bs.brand_id
@@ -123,21 +124,25 @@ const RETAILER_CTES = `WITH hosts AS (
       SELECT r.k, MAX(sq.curated) AS curated FROM retailer r JOIN store_quality sq ON sq.store_id = r.id GROUP BY r.k)`;
 
 const PENDING_SQL = `b.review_status = 'pending' AND b.merged_into_id IS NULL AND NOT ${CLOSE_CALL_SQL}`;
+// Ranked: every pending brand, close calls included, so the review page can put close calls
+// stocked at US shops first from the saved counts
+const RANKED_SQL = `b.review_status = 'pending' AND b.merged_into_id IS NULL`;
 
-// Ranks every unresearched pending brand and saves its counts to brand_leads. This reads every
+// Ranks every pending brand (unresearched leads and close calls) and saves its counts to brand_leads. This reads every
 // store and link (about 190k rows on production, where D1's free tier allows 5M a day), so it
 // runs from the daily cron and the review page's "Rank again" button, never on a page load.
 // Rows that didn't change aren't rewritten, and brands no longer waiting lose theirs.
 export async function rankPendingBrands(env: Pick<Env, "DB">): Promise<void> {
   await env.DB.batch([
     env.DB.prepare(`
-      DELETE FROM brand_leads WHERE brand_id NOT IN (SELECT b.id FROM brands b WHERE ${PENDING_SQL})
+      DELETE FROM brand_leads WHERE brand_id NOT IN (SELECT b.id FROM brands b WHERE ${RANKED_SQL})
     `),
     env.DB.prepare(`
       ${RETAILER_CTES},
       ranked AS (
         SELECT b.id, COUNT(DISTINCT r.k) AS store_count,
           COUNT(DISTINCT CASE WHEN rq.curated >= ${GOOD_STORE_MIN} THEN r.k END) AS good_store_count,
+          COUNT(DISTINCT CASE WHEN r.country = 'US' THEN r.k END) AS us_store_count,
           (SELECT GROUP_CONCAT(name, char(31)) FROM (
              SELECT MIN(s.name) AS name, MAX(COALESCE(q.curated, 0)) AS curated FROM brand_stores x
              JOIN stores s ON s.id = x.store_id JOIN retailer y ON y.id = x.store_id
@@ -147,14 +152,16 @@ export async function rankPendingBrands(env: Pick<Env, "DB">): Promise<void> {
         LEFT JOIN brand_stores bs ON bs.brand_id = b.id
         LEFT JOIN retailer r ON r.id = bs.store_id
         LEFT JOIN retailer_quality rq ON rq.k = r.k
-        WHERE ${PENDING_SQL}
+        WHERE ${RANKED_SQL}
         GROUP BY b.id)
-      INSERT INTO brand_leads (brand_id, store_count, good_store_count, store_names)
-      SELECT id, store_count, good_store_count, store_names FROM ranked WHERE true
+      INSERT INTO brand_leads (brand_id, store_count, good_store_count, us_store_count, store_names)
+      SELECT id, store_count, good_store_count, us_store_count, store_names FROM ranked WHERE true
       ON CONFLICT (brand_id) DO UPDATE SET
-        store_count = excluded.store_count, good_store_count = excluded.good_store_count, store_names = excluded.store_names
+        store_count = excluded.store_count, good_store_count = excluded.good_store_count,
+        us_store_count = excluded.us_store_count, store_names = excluded.store_names
       WHERE brand_leads.store_count IS NOT excluded.store_count
         OR brand_leads.good_store_count IS NOT excluded.good_store_count
+        OR brand_leads.us_store_count IS NOT excluded.us_store_count
         OR brand_leads.store_names IS NOT excluded.store_names
     `),
     env.DB.prepare(`
@@ -173,15 +180,20 @@ export async function loadPendingLeads(env: Pick<Env, "DB">, withDetails = 0): P
   if (!ran) await rankPendingBrands(env);
   const { results } = await env.DB.prepare(`
     SELECT b.id, b.name, b.enriched_at, l.brand_id IS NOT NULL AS ranked,
-      COALESCE(l.store_count, 0) AS store_count, COALESCE(l.good_store_count, 0) AS good_store_count, l.store_names
+      COALESCE(l.store_count, 0) AS store_count, COALESCE(l.good_store_count, 0) AS good_store_count,
+      COALESCE(l.us_store_count, 0) AS us_store_count, l.store_names
     FROM brands b
     LEFT JOIN brand_leads l ON l.brand_id = b.id
     WHERE ${PENDING_SQL}
-  `).all<{ id: number; name: string; enriched_at: string | null; ranked: number; store_count: number; good_store_count: number; store_names: string | null }>();
+  `).all<{
+    id: number; name: string; enriched_at: string | null; ranked: number; store_count: number; good_store_count: number;
+    us_store_count: number; store_names: string | null;
+  }>();
 
   const rows = results.map((r) => ({
     id: r.id, name: r.name, enriched_at: r.enriched_at, ranked: r.ranked === 1, store_count: r.store_count,
-    good_store_count: r.good_store_count, store_names: r.store_names ? r.store_names.split("\u001f") : [], alongside: [] as string[],
+    good_store_count: r.good_store_count, us_store_count: r.us_store_count,
+    store_names: r.store_names ? r.store_names.split("\u001f") : [], alongside: [] as string[],
   }));
   // Order by the counts first; the names alongside only change the wording
   const ranked = rows
@@ -208,8 +220,16 @@ function leadFor(r: { name: string; ranked: boolean; store_count: number; good_s
   return { level: "weak", rank: -0.5, reason: "Found since the last ranking; ranked tonight" };
 }
 
-function byLead(a: { lead: Lead; store_count: number; name: string }, b: { lead: Lead; store_count: number; name: string }): number {
-  return b.lead.rank - a.lead.rank || b.store_count - a.store_count || a.name.localeCompare(b.name);
+type Sortable = { lead: Lead; store_count: number; us_store_count: number; name: string };
+
+// Strong and some leads stocked at a US shop come first, since US brands are filled in first;
+// weak leads stay last wherever they're stocked
+export function usFirst(l: { lead: Lead; us_store_count: number }): number {
+  return l.us_store_count > 0 && (l.lead.level === "strong" || l.lead.level === "some") ? 0 : 1;
+}
+
+function byLead(a: Sortable, b: Sortable): number {
+  return usFirst(a) - usFirst(b) || b.lead.rank - a.lead.rank || b.store_count - a.store_count || a.name.localeCompare(b.name);
 }
 
 // The curated brands most often stocked at the same stores as each brand, up to three each

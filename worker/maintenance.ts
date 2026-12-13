@@ -56,10 +56,14 @@ const PENDING_WHERE: Record<MaintenanceTask, string> = {
   enrich_brands: ENRICH_PENDING_WHERE,
 };
 
+// US shops come first in the store queues, since filling in US shops is the priority; the
+// sort adds no reads, because each queue already reads every pending row to pick its batch
+const US_FIRST = "country IS NOT 'US'";
 const ORDER_BY: Record<MaintenanceTask, string> = {
-  geocode: "id",
-  websites: "id",
-  store_brands: "brands_scraped_at IS NOT NULL, brands_scraped_at, id",
+  geocode: `${US_FIRST}, id`,
+  websites: `${US_FIRST}, id`,
+  // Never-scraped stores first, US ones before the rest; monthly re-scrapes stay oldest first
+  store_brands: `brands_scraped_at IS NOT NULL, brands_scraped_at IS NULL AND ${US_FIRST}, brands_scraped_at, id`,
   enrich_brands: "id",
 };
 

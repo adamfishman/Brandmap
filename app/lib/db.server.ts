@@ -914,10 +914,11 @@ export interface CloseCallBrand {
   id: number; name: string; fit_score: number | null; review_note: string | null;
   website_url: string | null; instagram_url: string | null; sustainability_notes: string | null; tags: string;
   store_count: number; store_names: string | null;
+  us_store_count: number;  // US retailers carrying it, from the nightly ranking
 }
 
 // Researched discovered brands that scored between the publish and reject bands (or got no
-// score), waiting for an admin: best scores first
+// score), waiting for an admin: brands at US shops first, then best scores first
 export async function getCloseCallBrands(context: AppContext, limit = 200): Promise<CloseCallBrand[]> {
   const db = getDB(context);
   const result = await db.prepare(`
@@ -925,10 +926,13 @@ export async function getCloseCallBrands(context: AppContext, limit = 200): Prom
       (SELECT COUNT(*) FROM brand_stores x WHERE x.brand_id = b.id) AS store_count,
       (SELECT GROUP_CONCAT(name, ', ') FROM (
          SELECT s.name FROM brand_stores x JOIN stores s ON s.id = x.store_id
-         WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names
+         WHERE x.brand_id = b.id ORDER BY s.name LIMIT 3)) AS store_names,
+      COALESCE(l.us_store_count, 0) AS us_store_count
     FROM brands b
+    LEFT JOIN brand_leads l ON l.brand_id = b.id
     WHERE b.review_status = 'pending' AND b.merged_into_id IS NULL AND ${CLOSE_CALL_SQL}
-    ORDER BY b.fit_score IS NULL, b.fit_score DESC, b.name COLLATE NOCASE
+    -- Brands at US shops first (counted by the nightly ranking), then by fit
+    ORDER BY COALESCE(l.us_store_count, 0) = 0, b.fit_score IS NULL, b.fit_score DESC, b.name COLLATE NOCASE
     LIMIT ?
   `).bind(limit).all<CloseCallBrand>();
   return result.results;
