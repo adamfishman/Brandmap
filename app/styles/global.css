@@ -853,26 +853,27 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
 .spacer { margin-bottom: 2rem; }
 
 /* ── Homepage ──────────────────────────────────────────── */
-.home-hero {
-  padding: 5rem 0 1rem;
-  max-width: 820px;
+/* Intro and search on the left, a map of the cities on the right; stacked on phones */
+.home-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 2rem;
+  align-items: stretch;
+  padding: 2.5rem 0 2.5rem;
 }
 
-.home-hero h1 {
-  font-size: clamp(3rem, 8.5vw, 6.2rem);
-  margin-bottom: 1.5rem;
-  max-width: 13ch;
-}
+.home-top--no-map { grid-template-columns: minmax(0, 1fr); max-width: 720px; }
 
-.home-hero__lede {
-  font-size: 1.1rem;
+.home-intro { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
+
+.home-intro h1 { font-size: clamp(2.4rem, 4.6vw, 3.4rem); line-height: 0.95; max-width: 14ch; }
+
+.home-intro__lede {
+  font-size: 1.05rem;
   color: #C9D3E2;
-  line-height: 1.7;
-  max-width: 48ch;
-  margin-bottom: 2.5rem;
+  line-height: 1.6;
+  max-width: 44ch;
 }
-
-.home-search { max-width: 620px; }
 
 .home-search__label {
   display: block;
@@ -884,23 +885,38 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   margin-bottom: 0.6rem;
 }
 
-.home-hero__alt {
-  margin-top: 1rem;
+.home-cities__label {
   font-size: 0.9rem;
   color: var(--text-muted);
+  margin-bottom: 0.5rem;
 }
 
-.home-hero__alt a {
+.home-cities__chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.home-city {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  padding: 0 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   color: var(--text);
-  text-decoration: underline;
-  text-decoration-color: var(--thread);
-  text-underline-offset: 3px;
+  font: inherit;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: background var(--transition), border-color var(--transition);
 }
 
-.home-hero__alt a:hover { color: var(--accent); }
+.home-city:hover { background: var(--surface-hover); border-color: var(--thread); }
+
+.home-city--on,
+.home-city--on:hover { background: var(--selvedge); border-color: var(--selvedge); }
+
+.home-city__count { font-size: 0.8rem; opacity: 0.8; font-variant-numeric: tabular-nums; }
 
 .home-counts {
-  margin-top: 2.5rem;
   font-family: var(--font-mono);
   font-size: 0.75rem;
   letter-spacing: 0.14em;
@@ -909,7 +925,73 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   font-variant-numeric: tabular-nums;
 }
 
-.home-section { padding: 0 0 5rem; }
+.home-map {
+  position: relative;
+  min-height: 460px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--raw);
+}
+
+.home-map__canvas { position: absolute; inset: 0; }
+
+/* The picked city, on loomstate paper over the map's lower left corner */
+.home-map__card {
+  position: absolute;
+  left: 1rem;
+  bottom: 1.5rem;
+  z-index: 500; /* above Leaflet's panes */
+  max-width: min(340px, calc(100% - 2rem));
+  padding: 0.9rem 1rem 1rem;
+  background: var(--loom);
+  color: var(--raw);
+  border-top: 3px solid var(--selvedge);
+  box-shadow: 0 6px 18px rgba(0,0,0,.45);
+}
+
+.home-map__city {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.7rem;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.home-map__meta { font-size: 0.9rem; margin: 0.25rem 0 0.75rem; }
+
+.home-map__go { font-size: 0.85rem; }
+
+.home-ways {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1rem;
+  padding: 0 0 5rem;
+}
+
+.home-way {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 1.1rem 1.2rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: #C9D3E2;
+  font-size: 0.95rem;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.home-way:hover { background: var(--surface-hover); border-color: var(--thread); }
+
+.home-way__title { color: var(--text); font-weight: 600; font-size: 1rem; }
+
+@media (max-width: 860px) {
+  .home-top { grid-template-columns: minmax(0, 1fr); padding-top: 1.75rem; }
+  .home-map { min-height: 360px; }
+}
+
+.home-section { padding: 0 0 2.5rem; }
 
 .home-section__header {
   display: flex;
