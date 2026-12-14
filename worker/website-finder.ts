@@ -32,9 +32,9 @@ export async function findStoreWebsite(
   env: AiEnv,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 ): Promise<{ url: string | null; source: WebsiteSource }> {
-  const osm = await osmWebsite(store);
+  const { url: osm, osmId } = await osmWebsite(store);
   if (osm) {
-    await saveSuggestion(env, store.id, osm, "osm", null);
+    await saveSuggestion(env, store.id, osm, "osm", null, osmId);
     // Nominatim allows one request a second, and batches run the next store straight away
     await sleep(NOMINATIM_GAP_MS);
     return { url: osm, source: "osm" };
@@ -58,28 +58,31 @@ Use the store's own website — not Instagram, Facebook, Google Maps, Yelp, a br
   }, { storeId: store.id });
 
   const { url, confidence } = parseWebsiteAnswerDetail(answer);
-  await saveSuggestion(env, store.id, url, "ai", confidence);
+  await saveSuggestion(env, store.id, url, "ai", confidence, osmId);
   return { url, source: "ai" };
 }
 
-// OSM's site for the store, checked like an AI answer; null on a miss or if Nominatim fails
-async function osmWebsite(store: StoreForWebsiteSearch): Promise<string | null> {
+// OSM's site for the store, checked like an AI answer, and the shop's OSM id when OSM has
+// the shop (with a site or not); nulls on a miss or if Nominatim fails
+async function osmWebsite(store: StoreForWebsiteSearch): Promise<{ url: string | null; osmId: string | null }> {
   try {
-    const site = await osmStoreWebsite(store);
-    return site ? checkedStoreUrl(site) : null;
+    const { url: site, osmId } = await osmStoreWebsite(store);
+    return { url: site ? checkedStoreUrl(site) : null, osmId };
   } catch (err) {
     console.log(`[website-finder] store ${store.id}: OpenStreetMap lookup failed, searching instead: ${err instanceof Error ? err.message : err}`);
-    return null;
+    return { url: null, osmId: null };
   }
 }
 
+// The shop's OSM id rides on the same write; one already on the store is kept
 async function saveSuggestion(
   env: Pick<AiEnv, "DB">, storeId: number, url: string | null, source: WebsiteSource, confidence: WebsiteConfidence | null,
+  osmId: string | null = null,
 ): Promise<void> {
   await env.DB.prepare(`
     UPDATE stores SET suggested_website_url = ?, suggested_website_source = ?, suggested_website_confidence = ?,
-      website_searched_at = datetime('now') WHERE id = ?
-  `).bind(url, url ? source : null, url ? confidence : null, storeId).run();
+      osm_id = COALESCE(osm_id, ?), website_searched_at = datetime('now') WHERE id = ?
+  `).bind(url, url ? source : null, url ? confidence : null, osmId, storeId).run();
 }
 
 export type WebsiteConfidence = "high" | "medium";

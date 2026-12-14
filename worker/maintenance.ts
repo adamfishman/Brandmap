@@ -159,8 +159,9 @@ export async function runOne(env: Env, task: MaintenanceTask, store: any): Promi
     if (task === "geocode") {
       const r = await geocodeStore(store);
       await env.DB.prepare(`
-        UPDATE stores SET lat = ?, lng = ?, geocode_status = ?, geocoded_at = datetime('now') WHERE id = ?
-      `).bind(r.lat, r.lng, r.status, store.id).run();
+        UPDATE stores SET lat = ?, lng = ?, geocode_status = ?, osm_id = COALESCE(?, osm_id), geocoded_at = datetime('now')
+        WHERE id = ?
+      `).bind(r.lat, r.lng, r.status, r.osmId, store.id).run();
       return { ...base, ok: r.status !== "failed", detail: r.status };
     }
     if (task === "websites") {

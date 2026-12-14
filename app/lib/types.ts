@@ -44,6 +44,7 @@ export interface Store {
   active: number;
   geocode_status?: GeocodeStatus | null; // NULL = not geocoded yet
   geocoded_at?: string | null;
+  osm_id?: string | null; // the shop's OpenStreetMap object ("node/123"), from the geocoder or website search
   brands_scraped_at?: string | null;
   suggested_website_url?: string | null;
   website_searched_at?: string | null;

@@ -135,7 +135,7 @@ export function storeMergeStatements(db: DB, loserId: number, survivorId: number
         'store', json_object('name', s.name, 'slug', s.slug, 'address', s.address, 'city', s.city,
           'state_region', s.state_region, 'country', s.country, 'postal_code', s.postal_code, 'lat', s.lat, 'lng', s.lng,
           'geocode_status', s.geocode_status, 'website_url', s.website_url, 'instagram_url', s.instagram_url,
-          'phone', s.phone, 'hours', s.hours, 'google_place_id', s.google_place_id, 'active', s.active),
+          'phone', s.phone, 'hours', s.hours, 'google_place_id', s.google_place_id, 'osm_id', s.osm_id, 'active', s.active),
         'links', json((SELECT json_group_array(json_object('brand_id', brand_id, 'confirmed', confirmed, 'source', source,
           'relationship', relationship, 'mainline', mainline, 'created_at', created_at)) FROM brand_stores WHERE store_id = s.id)),
         'collabs', json((SELECT json_group_array(json_object('brand_id', bs.brand_id, 'partner_name', c.partner_name,
@@ -145,7 +145,7 @@ export function storeMergeStatements(db: DB, loserId: number, survivorId: number
         'survivor', json_object('address', v.address, 'city', v.city, 'state_region', v.state_region,
           'postal_code', v.postal_code, 'lat', v.lat, 'lng', v.lng, 'geocode_status', v.geocode_status,
           'website_url', v.website_url, 'instagram_url', v.instagram_url, 'phone', v.phone, 'hours', v.hours,
-          'google_place_id', v.google_place_id, 'match_key', v.match_key, 'city_key', v.city_key),
+          'google_place_id', v.google_place_id, 'osm_id', v.osm_id, 'match_key', v.match_key, 'city_key', v.city_key),
         'survivor_links', json((SELECT json_group_array(json_object('brand_id', t.brand_id, 'confirmed', t.confirmed,
           'mainline', t.mainline, 'relationship', t.relationship)) FROM brand_stores t
           WHERE t.store_id = v.id AND t.brand_id IN (SELECT brand_id FROM brand_stores WHERE store_id = s.id))))
@@ -189,6 +189,7 @@ export function storeMergeStatements(db: DB, loserId: number, survivorId: number
         phone = COALESCE(NULLIF(stores.phone, ''), NULLIF(l.phone, '')),
         hours = COALESCE(stores.hours, l.hours),
         google_place_id = COALESCE(stores.google_place_id, l.google_place_id),
+        osm_id = COALESCE(stores.osm_id, l.osm_id),
         lat = CASE WHEN l.take_coords THEN l.lat ELSE stores.lat END,
         lng = CASE WHEN l.take_coords THEN l.lng ELSE stores.lng END,
         geocode_status = CASE WHEN l.take_coords THEN l.geocode_status ELSE stores.geocode_status END,

@@ -57,7 +57,7 @@ describe('geocodeStore', () => {
   it('uses the street address when there is one', async () => {
     const fetchMock = stubFetch([['nominatim', () => json([{ lat: '51.5', lon: '-0.07', category: 'place', type: 'house' }])]]);
     const r = await geocodeStore({ ...base, address: '91 Brick Ln' }, noSleep);
-    expect(r).toEqual({ status: 'exact', lat: 51.5, lng: -0.07 });
+    expect(r).toEqual({ status: 'exact', lat: 51.5, lng: -0.07, osmId: null });
     const url = new URL(fetchMock.mock.calls[0][0]);
     expect(url.searchParams.get('street')).toBe('91 Brick Ln');
     expect(url.searchParams.get('countrycodes')).toBe('gb');
@@ -70,13 +70,24 @@ describe('geocodeStore', () => {
     expect(r.status).toBe('exact');
   });
 
+  it("keeps the shop's OpenStreetMap id only when the hit is the shop by name", async () => {
+    stubFetch([['nominatim', () => json([{ lat: '51.52', lon: '-0.07', category: 'shop', type: 'clothes', name: 'Son Of A Stag', osm_type: 'node', osm_id: 4521 }])]]);
+    expect(await geocodeStore(base, noSleep)).toEqual({ status: 'exact', lat: 51.52, lng: -0.07, osmId: 'node/4521' });
+
+    // Another shop at the address, or a house with no name: coordinates, but no id
+    stubFetch([['nominatim', () => json([{ lat: '51.5', lon: '-0.07', category: 'shop', name: 'Stag Hardware', osm_type: 'way', osm_id: 9 }])]]);
+    expect((await geocodeStore({ ...base, address: '91 Brick Ln' }, noSleep)).osmId).toBeNull();
+    stubFetch([['nominatim', () => json([{ lat: '51.5', lon: '-0.07', category: 'place', type: 'house', osm_type: 'node', osm_id: 7 }])]]);
+    expect((await geocodeStore({ ...base, address: '91 Brick Ln' }, noSleep)).osmId).toBeNull();
+  });
+
   it('falls back to the city centre as approximate', async () => {
     let call = 0;
     stubFetch([['nominatim', () => (++call === 1
       ? json([{ lat: '1', lon: '1', category: 'highway', type: 'residential' }])
       : json([{ lat: '51.50', lon: '-0.12', category: 'boundary', type: 'administrative' }]))]]);
     const r = await geocodeStore(base, noSleep);
-    expect(r).toEqual({ status: 'approx', lat: 51.5, lng: -0.12 });
+    expect(r).toEqual({ status: 'approx', lat: 51.5, lng: -0.12, osmId: null });
   });
 
   it('sends region names, not ISO subdivision codes', async () => {
@@ -109,6 +120,15 @@ describe('runMaintenanceBatch — geocode', () => {
     expect(res).toMatchObject({ processed: 1, remaining: 0 });
     const s = await db.prepare(`SELECT lat, lng, geocode_status FROM stores WHERE id = 1`).first<any>();
     expect(s).toEqual({ lat: 45.5, lng: -122.6, geocode_status: 'approx' });
+  });
+
+  it("saves the shop's OpenStreetMap id with its coordinates", async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, country) VALUES (1, 'Blue Owl', 'blue-owl', 'Seattle', 'US')`).run();
+    stubFetch([['nominatim', () => json([{ lat: '47.6', lon: '-122.3', category: 'shop', name: 'Blue Owl Workshop', osm_type: 'way', osm_id: 88 }])]]);
+    await runMaintenanceBatch(env, 'geocode', { maxItems: 10, maxMs: 60_000 });
+    expect(await db.prepare(`SELECT osm_id, geocode_status FROM stores WHERE id = 1`).first<any>())
+      .toEqual({ osm_id: 'way/88', geocode_status: 'exact' });
   });
 
   it('pins US shops before shops abroad', async () => {
@@ -466,6 +486,23 @@ describe('findStoreWebsite', () => {
 
     stubFetch([['nominatim', () => Response.json([osmHit({ name: 'The Son of a Stag', extratags: { 'contact:website': 'sonofastag.com' } })])]]);
     expect((await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, noSleep)).url).toBe('https://sonofastag.com');
+  });
+
+  it("saves the shop's OpenStreetMap id, with a site or without one", async () => {
+    const { db, env } = freshEnv();
+    await insert(db);
+    stubFetch([['nominatim', () => Response.json([osmHit({ osm_type: 'node', osm_id: 31 })])]]);
+    await findStoreWebsite(await getStoreById(makeContext(db), 1) as any, env, noSleep);
+    expect(await db.prepare(`SELECT osm_id FROM stores WHERE id = 1`).first('osm_id')).toBe('node/31');
+
+    const second = freshEnv();
+    await insert(second.db);
+    stubFetch([
+      ['nominatim', () => Response.json([osmHit({ name: 'Stag Hardware', osm_type: 'node', osm_id: 5 }), osmHit({ extratags: {}, osm_type: 'way', osm_id: 32 })])],
+      ['api.anthropic.com', () => claudeText('{"url": null, "confidence": "low"}')],
+    ]);
+    await findStoreWebsite(await getStoreById(makeContext(second.db), 1) as any, second.env, noSleep);
+    expect(await second.db.prepare(`SELECT osm_id FROM stores WHERE id = 1`).first('osm_id')).toBe('way/32');
   });
 
   it('searches with AI when OpenStreetMap has no site or fails', async () => {

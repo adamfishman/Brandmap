@@ -17,6 +17,8 @@
  *     R-site    same website and city, one name key containing the other
  *     R-brand   brands with the same match key but different websites
  *     R-scrape  pairs a scrape couldn't settle (store_match_candidates)
+ *     R-osm     stores that OpenStreetMap places at the same shop (same stores.osm_id). Review
+ *               only: a name search in a city can land two branches of a chain on one shop.
  *
  * Different city keys with nothing else in common are a chain's branches and left alone.
  * Plans are stars: a survivor is never also a loser, so a whole plan's merges can run in
@@ -35,6 +37,7 @@ export interface StoreRow {
   id: number; name: string; city: string | null; state_region: string | null; address: string | null;
   country: string | null; match_key: string | null; city_key: string | null;
   lat: number | null; lng: number | null; geocode_status: string | null; website_url: string | null; links: number;
+  osm_id?: string | null;
 }
 
 export interface BrandRow {
@@ -254,6 +257,19 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
     }
   }
 
+  // Same OpenStreetMap shop under two names or city spellings ("Blue Owl" / "The Blue Owl
+  // Workshop", "NYC" / "New York"). Pairs the name checks above already made are skipped.
+  const byOsm = new Map<string, StoreRow[]>();
+  for (const s of rows) if (s.osm_id && !losers.has(s.id)) addTo(byOsm, s.osm_id, s);
+  for (const [osmId, group] of byOsm) {
+    if (group.length < 2) continue;
+    const head = pickStoreSurvivor(group);
+    for (const s of group) {
+      if (s === head) continue;
+      add(review, "R-osm", `OpenStreetMap places both at the same shop (${osmId})`, head, s);
+    }
+  }
+
   const byId = new Map(rows.map((s) => [s.id, s]));
   for (const [storeId, candidateId] of logged) {
     const a = byId.get(storeId), b = byId.get(candidateId);
@@ -302,7 +318,7 @@ export async function loadDuplicatePlan(env: Pick<Env, "DB">): Promise<Duplicate
   const [stores, brands, dismissed, logged] = await env.DB.batch<any>([
     env.DB.prepare(`
       SELECT s.id, s.name, s.city, s.state_region, s.address, s.country, s.match_key, s.city_key, s.lat, s.lng,
-        s.geocode_status, s.website_url, (SELECT COUNT(*) FROM brand_stores bs WHERE bs.store_id = s.id) AS links
+        s.geocode_status, s.website_url, s.osm_id, (SELECT COUNT(*) FROM brand_stores bs WHERE bs.store_id = s.id) AS links
       FROM stores s WHERE s.active = 1
     `),
     env.DB.prepare(`
