@@ -126,6 +126,19 @@ describe('planStores', () => {
     expect(planStores([c, d], new Set(), [[d.id, c.id]]).review).toEqual([expect.objectContaining({ tier: 'R-scrape' })]);
   });
 
+  it('reviews stores OpenStreetMap places at the same shop, without repeating name matches', () => {
+    const a = store({ name: 'Blue Owl', city: 'Seattle', match_key: 'blueowl', city_key: 'seattle', osm_id: 'way/88' });
+    const b = store({ name: 'The Blue Owl Workshop', city: 'Seatle', match_key: 'theblueowlworkshop', city_key: 'seatle', osm_id: 'way/88' });
+    const c = store({ name: 'Blue Owl', city: 'Seattle', match_key: 'blueowl', city_key: 'seattle', osm_id: 'way/88' });
+    const other = store({ name: 'Glasswing', city: 'Seattle', match_key: 'glasswing', city_key: 'seattle', osm_id: 'node/1' });
+    const { auto, review } = planStores([a, b, c, other], new Set());
+    expect(auto).toEqual([expect.objectContaining({ tier: 'S1' })]);
+    expect(review).toEqual([expect.objectContaining({ tier: 'R-osm', reason: expect.stringContaining('way/88') })]);
+    const loser = auto[0].loser.id;
+    expect([review[0].survivor.id, review[0].loser.id]).not.toContain(loser);
+    expect([review[0].survivor.id, review[0].loser.id]).toContain(b.id);
+  });
+
   it('keeps a store whose merge was dismissed in the other checks', () => {
     // Dismissing the S1 pair must not leave the second Blue Owl treated as merged away
     const a = store({ name: 'Blue Owl', city: 'Seattle', match_key: 'blueowl', city_key: 'seattle', links: 5 });
@@ -209,6 +222,7 @@ describe('mergeStoreInto', () => {
 
   it('moves links and collabs, carries flags, fills blanks and logs a snapshot', async () => {
     const { db, env } = await setup();
+    await db.prepare(`UPDATE stores SET osm_id = 'node/77' WHERE id = 11`).run();
     await mergeStoreInto(env, 11, 10, { tier: 'S1', reason: 'same name and city', method: 'auto' });
 
     const links = await db.prepare(`SELECT brand_id, store_id, mainline, confirmed, relationship FROM brand_stores ORDER BY brand_id`).all();
@@ -220,8 +234,8 @@ describe('mergeStoreInto', () => {
     expect(collabs.results).toEqual([{ brand_id: 1, store_id: 10 }, { brand_id: 2, store_id: 10 }]);
 
     // The survivor takes the loser's website and its exact coordinates over its approximate ones
-    const survivor = await db.prepare(`SELECT website_url, lat, geocode_status FROM stores WHERE id = 10`).first();
-    expect(survivor).toEqual({ website_url: 'https://denimheads.cz', lat: 50.087, geocode_status: 'exact' });
+    const survivor = await db.prepare(`SELECT website_url, lat, geocode_status, osm_id FROM stores WHERE id = 10`).first();
+    expect(survivor).toEqual({ website_url: 'https://denimheads.cz', lat: 50.087, geocode_status: 'exact', osm_id: 'node/77' });
     const loser = await db.prepare(`SELECT active, merged_into_id FROM stores WHERE id = 11`).first();
     expect(loser).toEqual({ active: 0, merged_into_id: 10 });
     // A row merged into the loser earlier now points at the final survivor
@@ -231,7 +245,7 @@ describe('mergeStoreInto', () => {
     const merge = await db.prepare(`SELECT kind, loser_id, survivor_id, tier, method, snapshot FROM merges`).first<any>();
     expect(merge).toMatchObject({ kind: 'store', loser_id: 11, survivor_id: 10, tier: 'S1', method: 'auto' });
     const snap = JSON.parse(merge.snapshot);
-    expect(snap.store).toMatchObject({ name: 'Denimheads', city: 'Praha', website_url: 'https://denimheads.cz' });
+    expect(snap.store).toMatchObject({ name: 'Denimheads', city: 'Praha', website_url: 'https://denimheads.cz', osm_id: 'node/77' });
     expect(snap.links).toHaveLength(2);
     expect(snap.collabs).toHaveLength(2);
     // The survivor as it was, before it took the loser's website and coordinates

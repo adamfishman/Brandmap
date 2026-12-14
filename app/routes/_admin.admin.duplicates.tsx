@@ -232,8 +232,8 @@ export default function AdminDuplicatesPage() {
         Probably the same, but not certain: same name and city in different states or prefectures (R-region),
         same place under two city names (R-city), a store with no city where
         several branches could be it (R-nocity), same website and city with one name inside the other (R-site),
-        brands with the same name but different websites (R-brand), and stores a scrape couldn't tell apart
-        (R-scrape). "Not duplicates" hides a pair for good.
+        brands with the same name but different websites (R-brand), stores a scrape couldn't tell apart
+        (R-scrape), and stores OpenStreetMap places at the same shop (R-osm). "Not duplicates" hides a pair for good.
         {counts.reviewTiers.length > 0 && <> By tier: {tierList(counts.reviewTiers)}.</>}
         {reviewCount > review.length && <> Showing the first {review.length}.</>}
       </p>

@@ -26,11 +26,15 @@ export interface GeocodeResult {
   status: GeocodeStatus;
   lat: number | null;
   lng: number | null;
+  /** The shop's own OpenStreetMap object ("node/123"), when the search matched the shop by name */
+  osmId: string | null;
 }
 
 interface NominatimHit {
   lat: string;
   lon: string;
+  osm_type?: string;
+  osm_id?: number;
   name?: string;
   category?: string;
   type?: string;
@@ -68,18 +72,28 @@ export async function geocodeStore(
       state,
       postalcode: store.postal_code ?? undefined,
     });
-    if (hit) return { status: "exact", ...coords(hit) };
+    if (hit) return { status: "exact", ...coords(hit), osmId: shopOsmId(hit, store.name) };
   }
 
   if (city) {
     const hit = await search({ q: `${store.name}, ${city}` });
-    if (hit && PLACE_CATEGORIES.has(hit.category ?? "")) return { status: "exact", ...coords(hit) };
+    if (hit && PLACE_CATEGORIES.has(hit.category ?? "")) return { status: "exact", ...coords(hit), osmId: shopOsmId(hit, store.name) };
 
     const cityHit = await search({ city, state });
-    if (cityHit) return { status: "approx", ...coords(cityHit) };
+    if (cityHit) return { status: "approx", ...coords(cityHit), osmId: null };
   }
 
-  return { status: "failed", lat: null, lng: null };
+  return { status: "failed", lat: null, lng: null, osmId: null };
+}
+
+// "node/123" for a hit that is the shop itself: a shop-like place whose name matches the
+// store's. A street, house or town that a search landed on gives no id, so two stores only
+// share an id when OpenStreetMap placed both at the same named shop.
+export function shopOsmId(hit: Pick<NominatimHit, "osm_type" | "osm_id" | "category" | "name">, storeName: string): string | null {
+  if (!PLACE_CATEGORIES.has(hit.category ?? "") || !sameName(hit.name, storeName)) return null;
+  const type = hit.osm_type?.toLowerCase();
+  if (!type || !["node", "way", "relation"].includes(type) || !Number.isSafeInteger(hit.osm_id) || hit.osm_id! <= 0) return null;
+  return `${type}/${hit.osm_id}`;
 }
 
 async function nominatimSearch(params: Record<string, string | undefined>): Promise<NominatimHit | null> {
@@ -144,21 +158,25 @@ const WEBSITE_TAGS = ["website", "contact:website", "url"];
 // The website OSM lists for this shop, found by name within its city: one Nominatim request,
 // without retries (a miss just leaves the search to the AI). Only a shop-like place whose name
 // matches the store's counts, so a same-named street or a neighbour's site isn't taken.
+// osmId is the first such shop, with a website or not.
 export async function osmStoreWebsite(
   store: Pick<GeocodeInput, "name" | "city" | "country">,
-): Promise<string | null> {
+): Promise<{ url: string | null; osmId: string | null }> {
   const city = store.city?.trim();
-  if (!city || !store.name.trim()) return null;
+  if (!city || !store.name.trim()) return { url: null, osmId: null };
   const hits = await nominatimHits(
     { q: `${store.name}, ${city}`, countrycodes: normalizeCountry(store.country)?.toLowerCase(), extratags: "1" },
     3, false,
   );
+  let osmId: string | null = null;
   for (const hit of hits) {
     if (!PLACE_CATEGORIES.has(hit.category ?? "") || !sameName(hit.name, store.name)) continue;
+    const id = shopOsmId(hit, store.name);
+    osmId ??= id;
     const site = WEBSITE_TAGS.map((t) => hit.extratags?.[t]?.trim()).find(Boolean);
-    if (site) return /^https?:\/\//i.test(site) ? site : `https://${site}`;
+    if (site) return { url: /^https?:\/\//i.test(site) ? site : `https://${site}`, osmId: id };
   }
-  return null;
+  return { url: null, osmId };
 }
 
 // "Son of a Stag" matches "Son Of A Stag Ltd" and "The Son of a Stag"; one name must hold the other
