@@ -2,7 +2,7 @@ import type {
   Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, MapBrand, MapStore, PartnerCollab, Store, StoreWithBrands,
 } from "./types";
 import { parseTags } from "./types";
-import { withGeoLabels } from "./geo.server";
+import { countryName, withGeoLabels } from "./geo.server";
 import { type AppContext, getEnv } from "../load-context";
 import { scrapeLogStatusSql } from "../../worker/scrape-log";
 import { CLOSE_CALL_SQL } from "../../worker/review-sql";
@@ -44,38 +44,82 @@ export async function getAllBrands(context: AppContext): Promise<BrandListItem[]
   return rows.map(b => ({ ...b, parsedTags: parseTags(b.tags) }));
 }
 
+export interface HomeCity {
+  city: string;
+  country: string;
+  countryName: string;
+  /** Where the city's pin goes: the middle of its stores, to 3 decimal places */
+  lat: number;
+  lng: number;
+  /** Physical, active stores in the city */
+  count: number;
+}
+
 export interface HomeOverview {
   brandCount: number;
   storeCount: number;
   countryCount: number;
   // Most common tags across active brands, most-used first
   topTags: { tag: string; count: number }[];
+  // Cities with the most stores, most first: chips and map pins on the home page
+  cities: HomeCity[];
 }
 
-export async function getHomeOverview(context: AppContext, tagLimit = 12): Promise<HomeOverview> {
+// The home page reads every live brand's tags and scans the stores twice (~20k rows), so it is
+// saved as a snapshot like the public brands list: rebuilt when a live brand changes and at
+// least every HOME_MAX_AGE, which is how long new stores can take to show. A visit then reads
+// two rows.
+const HOME_MAX_AGE = 6 * 60 * 60;
+const HOME_TAGS = 12;
+// One pin per city on the home map; past this many the smallest cities are left off
+const HOME_CITY_PINS = 400;
+
+export async function getHomeOverview(context: AppContext): Promise<HomeOverview> {
   const db = getDB(context);
-  const [brands, stores] = await Promise.all([
-    db.prepare(`SELECT tags FROM brands WHERE active = 1`).all<{ tags: string }>(),
+  return cachedSnapshot(db, "home_overview", "brands_public", HOME_MAX_AGE, () => buildHomeOverview(db));
+}
+
+async function buildHomeOverview(db: D1Database): Promise<HomeOverview> {
+  const [brands, stores, cities] = await db.batch<any>([
+    db.prepare(`SELECT tags FROM brands WHERE active = 1`),
     db.prepare(
       `SELECT COUNT(*) AS stores, COUNT(DISTINCT country) AS countries
        FROM stores WHERE active = 1 AND is_online_only = 0`
-    ).first<{ stores: number; countries: number }>(),
+    ),
+    // A city is its name, ignoring case and spaces at the ends, within a country. Stores
+    // without coordinates still count; a city none of whose stores is pinned has no pin.
+    db.prepare(`
+      SELECT MIN(TRIM(city)) AS city, country, COUNT(*) AS count, AVG(lat) AS lat, AVG(lng) AS lng
+      FROM stores
+      WHERE active = 1 AND is_online_only = 0 AND TRIM(COALESCE(city, '')) <> ''
+      GROUP BY country, LOWER(TRIM(city))
+      HAVING AVG(lat) IS NOT NULL AND AVG(lng) IS NOT NULL
+      ORDER BY count DESC, city
+      LIMIT ${HOME_CITY_PINS}
+    `),
   ]);
 
   const tagCounts = new Map<string, number>();
-  for (const b of brands.results) {
+  for (const b of brands.results as { tags: string }[]) {
     for (const tag of parseTags(b.tags)) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
   }
   const topTags = [...tagCounts]
     .map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
-    .slice(0, tagLimit);
+    .slice(0, HOME_TAGS);
 
+  const round = (n: number) => Math.round(n * 1000) / 1000;
+  const counts = stores.results[0] as { stores: number; countries: number } | undefined;
   return {
     brandCount: brands.results.length,
-    storeCount: stores?.stores ?? 0,
-    countryCount: stores?.countries ?? 0,
+    storeCount: counts?.stores ?? 0,
+    countryCount: counts?.countries ?? 0,
     topTags,
+    cities: (cities.results as { city: string; country: string; count: number; lat: number; lng: number }[])
+      .map((c) => ({
+        city: c.city, country: c.country, countryName: countryName(c.country),
+        lat: round(c.lat), lng: round(c.lng), count: c.count,
+      })),
   };
 }
 
