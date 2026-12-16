@@ -5,7 +5,7 @@ const PERMISSION_DENIED = 1;
 
 // A browser whose geolocation answers with a position or an error code
 function stubGeolocation(answer: { lat: number; lng: number } | { code: number }) {
-  const getCurrentPosition = vi.fn((ok: PositionCallback, fail: PositionErrorCallback) => {
+  const getCurrentPosition = vi.fn((ok: PositionCallback, fail: PositionErrorCallback, _options?: PositionOptions) => {
     if ('code' in answer) fail({ code: answer.code, PERMISSION_DENIED } as GeolocationPositionError);
     else ok({ coords: { latitude: answer.lat, longitude: answer.lng } } as GeolocationPosition);
   });
