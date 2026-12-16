@@ -1,5 +1,5 @@
 -- Brandmap Seed Data
--- Run after migrations: wrangler d1 execute brandmap --local --file=seed.sql
+-- Run after migrations: npm run db:seed:local
 
 -- ─────────────────────────────────────────
 -- BRANDS

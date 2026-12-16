@@ -1,5 +1,12 @@
 {
-  "include": ["**/*.ts", "**/*.tsx", ".server/**/*.ts", ".server/**/*.tsx", ".react-router/types/+server-build.d.ts"],
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    ".server/**/*.ts",
+    ".server/**/*.tsx",
+    ".react-router/types/+server-build.d.ts",
+    ".cloudflare/types"
+  ],
   "exclude": ["node_modules", "build"],
   "compilerOptions": {
     "lib": ["DOM", "DOM.Iterable", "ES2022"],

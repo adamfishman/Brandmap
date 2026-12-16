@@ -43,14 +43,14 @@ jobs:
 
       # Schema first, so the new code never runs against an old database.
       # A failed migration stops the deploy.
+      # cf takes the database ID (the DB binding's id in cloudflare.config.ts)
       - name: Apply D1 migrations
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: d1 migrations apply brandmap --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run db:migrate:remote
 
-      # Brand scrapes run from this queue (wrangler.toml); a deploy that binds to a
+      # Brand scrapes run from this queue (cloudflare.config.ts); a deploy that binds to a
       # missing queue fails, so create it the first time. Needs Queues Edit on the token.
       - name: Create the scrape queue if missing
         env:
@@ -58,8 +58,9 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler queues info brandmap-scrapes > /dev/null 2>&1 || npx wrangler queues create brandmap-scrapes
 
+      # Deploys what `npm run build` wrote to .cloudflare/output, without rebuilding
       - name: Deploy to Cloudflare Workers
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx cf deploy --prebuilt

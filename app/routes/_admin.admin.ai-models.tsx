@@ -377,7 +377,7 @@ function ModelForm({ model, available, busy, onCancel }: {
           <p style={{ color: error ? "var(--danger)" : undefined, marginBottom: "1rem" }}>
             {error
               ? isWorkersAi
-                ? `Couldn't load the Workers AI model catalog (${error}). Try again in a minute; check the [ai] binding in wrangler.toml if it keeps failing.`
+                ? `Couldn't load the Workers AI model catalog (${error}). Try again in a minute; check the AI binding in cloudflare.config.ts if it keeps failing.`
                 : `Couldn't load models from Anthropic's API (${error}). Try again in a minute; if it keeps failing, check the ANTHROPIC_API_KEY secret.`
               : isWorkersAi
                 ? "Every Workers AI text model is already in the list."

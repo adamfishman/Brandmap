@@ -16,7 +16,7 @@ export default defineConfig({
     // The Cloudflare plugin defaults to worker sourcemaps; wrangler never built them
     ssr: { build: { sourcemap: false } },
   },
-  // Runs the worker (worker/index.ts, per wrangler.toml) as the SSR environment
+  // Runs the worker (worker/index.ts, per cloudflare.config.ts) as the SSR environment
   // Workers AI only runs remotely, which needs a Cloudflare login; REMOTE_BINDINGS=1 npm run dev
   // turns it on, and AI calls on Workers AI models fail in dev without it
   plugins: [

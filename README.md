@@ -33,7 +33,7 @@ worker/
   scraper.ts      # Scraping logic for all brands
 migrations/       # D1 schema migrations, applied in filename order
 seed.sql          # Initial brands, stores, and links
-wrangler.toml     # Cloudflare config (D1 binding, cron, env vars)
+cloudflare.config.ts  # Cloudflare config (D1 binding, cron, env vars)
 ```
 
 ## Local development
@@ -45,7 +45,7 @@ npm run dev       # Vite dev server at http://localhost:5173
 
 The dev server runs the worker in Cloudflare's local runtime (`@cloudflare/vite-plugin`), with a local SQLite-backed D1.
 
-Workers AI only runs remotely, so dev leaves it off and needs no Cloudflare login. Tasks set to a Workers AI model fail in dev unless you start it with `REMOTE_BINDINGS=1 npm run dev` while logged in to Wrangler; those calls run on, and bill, your Cloudflare account.
+Workers AI only runs remotely, so dev leaves it off and needs no Cloudflare login. Tasks set to a Workers AI model fail in dev unless you start it with `REMOTE_BINDINGS=1 npm run dev` while logged in to Cloudflare (`npx cf auth login`); those calls run on, and bill, your Cloudflare account.
 
 ## Tests and coverage
 
@@ -68,15 +68,15 @@ For local dev:
 
 ```bash
 npm run db:migrate:local
-wrangler d1 execute brandmap --local --file=seed.sql
+npm run db:seed:local   # applies seed.sql once (tracked in its own d1_seed table)
 ```
 
-Production migrations run automatically on deploy (`.github/workflows/deploy.yml` applies them before `wrangler deploy`). To run them by hand: `npm run db:migrate:remote`.
+Production migrations run automatically on deploy (`.github/workflows/deploy.yml` applies them before `cf deploy`). To run them by hand: `npm run db:migrate:remote`.
 
 To change the schema, add a migration rather than editing an existing one:
 
 ```bash
-npx wrangler d1 migrations create brandmap add_something   # creates migrations/000N_add_something.sql
+npx cf d1 migrations create add_something   # creates migrations/000N_add_something.sql
 npm run db:migrate:local
 ```
 
@@ -84,24 +84,24 @@ Migrations run before the new code goes live, so keep them compatible with the c
 
 ## Environment variables
 
-Set these as Wrangler secrets (not in `wrangler.toml`):
+Set these as Worker secrets (not in `cloudflare.config.ts`):
 
 ```bash
-wrangler secret put ANTHROPIC_API_KEY      # Required for every Claude task (scraping, website search, enrichment)
-wrangler secret put BRAVE_SEARCH_API_KEY   # Only for Workers AI models set to search with Brave
+wrangler secret put ANTHROPIC_API_KEY --name brandmap      # Required for every Claude task (scraping, website search, enrichment)
+wrangler secret put BRAVE_SEARCH_API_KEY --name brandmap   # Only for Workers AI models set to search with Brave
 ```
 
-`ENVIRONMENT`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AI_GATEWAY_ID`, `WORKERS_AI_DAILY_NEURONS`, `BRAVE_MONTHLY_SEARCHES` and `BRAND_RESEARCH_DAILY` are set in `wrangler.toml` under `[vars]`.
+`ENVIRONMENT`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `AI_GATEWAY_ID`, `WORKERS_AI_DAILY_NEURONS`, `BRAVE_MONTHLY_SEARCHES` and `BRAND_RESEARCH_DAILY` are set in `cloudflare.config.ts` under `worker.env`.
 
 ## Deploying
 
 ```bash
-npm run deploy    # runs: npm run build && wrangler deploy
+npm run deploy    # runs: npm run build && cf deploy --prebuilt
 ```
 
 ## Admin
 
-The `/admin` routes are protected by Cloudflare Access. Create an Access application for `/admin/*`, then set `CF_ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the application's Audience tag) in `wrangler.toml`. The worker verifies the Access JWT on every `/admin` request and returns 503 until both are set. `workers_dev` is disabled because that hostname bypasses Access. From there you can:
+The `/admin` routes are protected by Cloudflare Access. Create an Access application for `/admin/*`, then set `CF_ACCESS_TEAM_DOMAIN` (e.g. `yourteam.cloudflareaccess.com`) and `CF_ACCESS_AUD` (the application's Audience tag) in `cloudflare.config.ts`. The worker verifies the Access JWT on every `/admin` request and returns 503 until both are set. `workersDev` is disabled because that hostname bypasses Access. From there you can:
 
 - **Create a brand** — `/admin/brands/new`
   - Set `scrape_strategy` to control how stores are fetched (see below)
@@ -132,7 +132,7 @@ Scraped stores are inserted into `brand_stores` with `source='scraped'` and `con
 Brand stockist scrapes and store-site brand scrapes run from a Cloudflare Queue, `brandmap-scrapes` (`worker/scrape-queue.ts`). Starting one sends a message and returns at once; nothing depends on a page staying open. The worker's queue handler then runs each brand or store as its own invocation, one at a time, with up to 15 minutes and its own 50-subrequest budget on the Workers Free plan. A delivery whose invocation dies is retried. A site that rate-limits the scrape (429, which Shopify does to Workers in bursts) doesn't fail it: the message goes back to the queue after 5 minutes, then 15, then an hour (honoring a longer `Retry-After`), and the log row stays `queued` with the reason meanwhile. It fails only if the last try is rate-limited too. Each scrape costs about three queue operations, against the Free plan's 10,000 a day.
 
 Three things send scrapes, and a brand that already has one queued or running isn't sent again:
-- **Weekly:** the cron every Monday at 2am UTC (`wrangler.toml`) queues every scrapable brand.
+- **Weekly:** the cron every Monday at 2am UTC (`cloudflare.config.ts`) queues every scrapable brand.
 - **Dashboard:** "Run Scrape Now" queues every scrapable brand.
 - **Brand page:** "Scrape Now" queues that brand.
 
@@ -150,7 +150,7 @@ A batch stops at the first error that every later item would hit too: no Anthrop
 
 | Task | What it does |
 |---|---|
-| Research discovered brands | Queues research for the best unresearched leads, `BRAND_RESEARCH_DAILY` a day (10 in `wrangler.toml`; `0` turns it off). See below. |
+| Research discovered brands | Queues research for the best unresearched leads, `BRAND_RESEARCH_DAILY` a day (10 in `cloudflare.config.ts`; `0` turns it off). See below. |
 | Geocode | Fills `lat`/`lng` from OpenStreetMap Nominatim (1 request/sec): street address first, then the shop by name in its city, then the city centre. `stores.geocode_status` records `exact`, `approx` (city centre — drawn as a dashed circle on the map), `manual` (edited in admin) or `failed`. Clear a store's coordinates in admin to re-queue it. When the hit is the shop itself (a shop-like place whose name matches), its OpenStreetMap id goes in `stores.osm_id` (`node/123`; migration `0018`); the website search saves it the same way. Two live stores with the same id show up on `/admin/duplicates` for review (R-osm), never merged automatically, since a name search can land two branches of a chain on one shop. |
 | Find websites | For stores with no website, OpenStreetMap is asked first: one Nominatim lookup of the shop by name in its city (`osmStoreWebsite` in `worker/geocode.ts`), taking its `website` (or `contact:website`) tag if the place is a shop whose name matches. That costs no AI call or search. Otherwise the AI with web search looks for the store's own site. Results land in `stores.suggested_website_url`, with where they came from (`osm` or `ai`) and the AI's confidence (`high` or `medium`) in `suggested_website_source` and `suggested_website_confidence` (migration `0011`), and wait in `/admin/review`; nothing is applied automatically. Each store is searched once. |
 | Scrape store sites | Reads a store's website for the brands it carries: Shopify's public `/products.json` vendor list when available, otherwise Claude reads the store's brands/designers page. Known brands are linked with `source='store_site'`, `confirmed=0`; unknown brands are created hidden with `review_status='pending'`. Stores are re-scraped every 30 days. |
@@ -177,10 +177,10 @@ Every AI call goes through `callAi` in `worker/ai.ts`, which takes an AI task ra
 - **New models**: when Anthropic releases a model, add it on the same page. The model list comes from Anthropic's Models API (`GET /v1/models`, with the worker's `ANTHROPIC_API_KEY`), so the ID can't be mistyped, and the server checks the ID against the API again before saving. The API also supplies the label and the effort levels the model takes; saving an edit refreshes those effort levels. Prices aren't in the API, so enter them from anthropic.com/pricing, and pick the web search tool version (`web_search_20260209` for current Sonnet and Opus models, `web_search_20250305` for Haiku). No migration or deploy is needed. Models live in the `ai_models` table, which migration `0002` seeds with Haiku, Sonnet and Opus 5.5. If the Models API can't be reached, the page still works but adding a model waits until it can.
 - **Workers AI**: a second provider, added by migration `0003` with two Free-plan models (Gemma 4 26B and GLM 4.7 Flash). No task moves to it until someone switches it on the page. Other Workers AI models can be added from Cloudflare's model catalog, read through the `AI` binding; enter prices from the Workers AI pricing page. These models take no effort setting.
   - *Searching tasks*: Claude searches on its own; Workers AI models get a `web_search` function instead. The worker runs each search and hands back the top 5 results with trimmed descriptions, up to the task's search limit. The model's "web search" setting picks the search provider. Pick a model that supports function calling for these tasks.
-    - `brave` (`worker/brave.ts`) calls the Brave Search API directly with the `BRAVE_SEARCH_API_KEY` secret. Brave gives about $5 of free credit a month (roughly 1,000 searches at $5 per 1,000) and bills the card on file past that, with no cap of its own. So Brave searches stop for the month once `BRAVE_MONTHLY_SEARCHES` (950 in `wrangler.toml`) have been recorded since the 1st (UTC); the items stay pending until next month. Each call records its search provider in `ai_usage_events.search_provider` (migration `0006`), which the count reads. To set it up: create a key at api-dashboard.search.brave.com (the free credit needs a card), run `wrangler secret put BRAVE_SEARCH_API_KEY`, then on `/admin/ai-models` set a Workers AI model's web search provider to `brave` and switch the `websites` and `enrich_brands` tasks to it.
+    - `brave` (`worker/brave.ts`) calls the Brave Search API directly with the `BRAVE_SEARCH_API_KEY` secret. Brave gives about $5 of free credit a month (roughly 1,000 searches at $5 per 1,000) and bills the card on file past that, with no cap of its own. So Brave searches stop for the month once `BRAVE_MONTHLY_SEARCHES` (950 in `cloudflare.config.ts`) have been recorded since the 1st (UTC); the items stay pending until next month. Each call records its search provider in `ai_usage_events.search_provider` (migration `0006`), which the count reads. To set it up: create a key at api-dashboard.search.brave.com (the free credit needs a card), run `wrangler secret put BRAVE_SEARCH_API_KEY --name brandmap`, then on `/admin/ai-models` set a Workers AI model's web search provider to `brave` and switch the `websites` and `enrich_brands` tasks to it.
     - `ceramic` ($0.25), `linkup` ($5) and `exa` ($7 per 1,000) go through Cloudflare's Web Search API (`env.AI.websearch`) on the AI Gateway named by `AI_GATEWAY_ID` (default `default`) and are billed to AI Gateway credits, so load credits on it first.
   - *Thinking*: GLM 4.7 Flash and Gemma 4 reason before answering. The two extraction tasks (`store_brands`, `brand_stockists`) turn that off (`chat_template_kwargs.enable_thinking: false`, set by `thinking` in `AI_TASKS`): they only copy names out of a page, and with thinking on, long stockist pages (orSlow, Dehen 1920, Sugar Cane) produced 5–14k output tokens and regularly hit Workers AI's request timeout (`3046`). The searching tasks keep thinking.
-  - *Daily allowance*: the Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC). Each Workers AI call records its neurons, and calls stop for the day once today's total reaches `WORKERS_AI_DAILY_NEURONS` (9,500 in `wrangler.toml`). A stopped item fails and is retried on a later batch.
+  - *Daily allowance*: the Workers Free plan includes 10,000 neurons a day (reset 00:00 UTC). Each Workers AI call records its neurons, and calls stop for the day once today's total reaches `WORKERS_AI_DAILY_NEURONS` (9,500 in `cloudflare.config.ts`). A stopped item fails and is retried on a later batch.
 - **Cut-off answers**: a response that stops at `max_tokens` throws instead of returning a partial answer, so the daily batch logs it and retries the item later rather than saving it as "nothing found". If one task keeps hitting this, lower its effort or pick a lighter model.
 - **Audit**: task and model changes are logged with the admin's Access email in `ai_setting_changes` and listed on the page.
 - **Usage**: every call saves its usage block (input, output, cache write and cache read tokens, web searches) to `ai_usage_events`, with the brand or store it was for. A Workers AI call's tokens are summed over its search rounds, and it also records neurons. The cost is estimated when the call is recorded, from the model's prices at that time plus each search's price ($10 per 1,000 for Claude), so editing a price later doesn't change past costs. Failed calls are recorded too, with the provider's error in `error` (for example Anthropic's "credit balance is too low" 400) and whatever tokens they used before failing, so `/admin/ai-usage` shows failures alongside usage. A failed insert is logged and never fails the call. `/admin/ai-usage` shows the totals by task and model, by day (by month for ranges over 92 days), and the latest calls, plus today's Workers AI neurons against the daily limit.
