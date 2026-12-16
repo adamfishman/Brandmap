@@ -50,7 +50,7 @@ export function resetUncountedBraveSearches(): void {
 // One search. Throws when the key is missing, the month's searches are used up, or Brave refuses.
 export async function braveSearch(env: BraveEnv, query: string, count: number): Promise<SearchItem[]> {
   if (!env.BRAVE_SEARCH_API_KEY) {
-    throw new Error("No Brave Search API key; set it with: wrangler secret put BRAVE_SEARCH_API_KEY");
+    throw new Error("No Brave Search API key; set it with: wrangler secret put BRAVE_SEARCH_API_KEY --name brandmap");
   }
   const limit = braveMonthlyLimit(env);
   const used = await braveSearchesThisMonth(env) + uncountedSearches(currentMonth());

@@ -11,7 +11,7 @@ import { type AppContext, getEnv } from "../load-context";
  * Setup:
  * 1. In Cloudflare Zero Trust, create an Access Application for /admin/*
  * 2. Set CF_ACCESS_TEAM_DOMAIN (e.g. "yourteam.cloudflareaccess.com") and
- *    CF_ACCESS_AUD (the application's Audience tag) in wrangler.toml [vars]
+ *    CF_ACCESS_AUD (the application's Audience tag) in cloudflare.config.ts (worker.env)
  *
  * Public pages aren't behind Access, so the header is absent there. To recognize a
  * signed-in admin anyway, isAdmin() also reads the CF_Authorization cookie Access

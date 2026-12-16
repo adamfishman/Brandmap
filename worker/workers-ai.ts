@@ -63,7 +63,7 @@ export async function callWorkersAi(
   request: AiRequest,
   subject: UsageSubject = {},
 ): Promise<string> {
-  if (!env.AI) throw new Error("No Workers AI binding (add [ai] to wrangler.toml)");
+  if (!env.AI) throw new Error("No Workers AI binding (add AI: bindings.ai({}) to cloudflare.config.ts)");
   const limit = dailyNeuronLimit(env);
   const used = await neuronsUsedToday(env);
   if (used >= limit) {

@@ -11,7 +11,7 @@
  *     its own subrequest budget. They log to ai_usage_events, not scrape_logs.
  *   - The worker's queue handler (handleScrapeBatch) runs each scrape as its own invocation:
  *     up to 15 minutes, and its own 50-subrequest budget on the Workers Free plan.
- *   - wrangler.toml takes messages one at a time, one invocation at a time, so scrapes don't
+ *   - cloudflare.config.ts takes messages one at a time, one invocation at a time, so scrapes don't
  *     burst Shopify's shared edge. A message whose invocation dies is retried.
  *   - A site that rate-limits us (429) usually clears within minutes to hours, so the message
  *     goes back to the queue with a growing delay (RATE_LIMIT_DELAYS) and the scrape stays
@@ -52,7 +52,7 @@ export type ScrapeMessage = ScrapeJob | MaintenanceMessage;
 const SEND_BATCH = 100;
 
 // Seconds to wait before each retry of a rate-limited scrape: 5 minutes, 15 minutes, an hour.
-// wrangler.toml's max_retries must allow at least this many retries.
+// cloudflare.config.ts's maxRetries must allow at least this many retries.
 export const RATE_LIMIT_DELAYS = [5 * 60, 15 * 60, 60 * 60];
 const MAX_RETRY_DELAY = 12 * 60 * 60;
 

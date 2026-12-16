@@ -330,7 +330,7 @@ export interface WorkersAiModel {
 }
 
 function aiBinding(env: Partial<Pick<Env, "AI">>): Ai {
-  if (!env.AI) throw new Error("No Workers AI binding (add [ai] to wrangler.toml)");
+  if (!env.AI) throw new Error("No Workers AI binding (add AI: bindings.ai({}) to cloudflare.config.ts)");
   return env.AI;
 }
 

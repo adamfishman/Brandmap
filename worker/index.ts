@@ -50,7 +50,7 @@ export default {
   },
 } satisfies ExportedHandler<Env, ScrapeMessage>;
 
-// Must match the daily entry in wrangler.toml [triggers]
+// Must match the daily scheduled trigger in cloudflare.config.ts
 const DAILY_MAINTENANCE_CRON = "0 4 * * *";
 
 // No app URL has a dot-file segment or a file extension, except React Router's
