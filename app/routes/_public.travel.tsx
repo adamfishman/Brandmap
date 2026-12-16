@@ -25,7 +25,9 @@ function NearMeButton() {
   const navigation = useNavigation();
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const busy = locating || navigation.state === "loading";
+  // Still busy while the near-me results load, but not while a typed search does
+  const loadingNear = navigation.state !== "idle" && new URLSearchParams(navigation.location?.search).has("near");
+  const busy = locating || loadingNear;
 
   const locate = () => {
     setLocating(true);

@@ -2,20 +2,21 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 
-const data = vi.hoisted(() => ({ current: {} as any }));
+const data = vi.hoisted(() => ({ current: {} as any, navigation: { state: 'idle' } as any }));
 
 // The page reads its data with useLoaderData and navigates after locating the visitor, which
 // need a data router; a memory router and a plain form are enough to render it
 vi.mock('react-router', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-router')>()),
   useLoaderData: () => data.current,
-  useNavigation: () => ({ state: 'idle' }),
+  useNavigation: () => data.navigation,
   Form: ({ children, method }: any) => <form method={method}>{children}</form>,
 }));
 vi.mock('~/components/StoreMap', () => ({ default: () => null }));
 
-async function render(loaderData: any) {
+async function render(loaderData: any, navigation: any = { state: 'idle' }) {
   data.current = loaderData;
+  data.navigation = navigation;
   const { default: Travel } = await import('~/routes/_public.travel');
   return renderToString(<MemoryRouter><Travel /></MemoryRouter>);
 }
@@ -41,6 +42,17 @@ describe('travel page', () => {
     expect(html).toContain('href="/stores/pdx-shop"');
     expect(html).toMatch(/3 km/);
     expect(html).not.toContain('Browse all stores');
+  });
+
+  it('shows "Locating…" while near-me results load, not while a typed search does', async () => {
+    const empty = { stores: [], city: '', place: null, corrected: false, radiusKm: null, near: false };
+
+    const near = await render(empty, { state: 'loading', location: { search: '?near=41.481,-81.798' } });
+    expect(near).toContain('Locating…');
+
+    const typed = await render(empty, { state: 'loading', location: { search: '?city=44107' } });
+    expect(typed).toContain('Use my location');
+    expect(typed).not.toContain('Locating…');
   });
 
   it('names the place a city search found', async () => {
