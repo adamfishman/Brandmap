@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { MapContainer, TileLayer, Marker, CircleMarker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import type { MapBrand, MapStore } from "~/lib/types";
+import { locateVisitor } from "~/lib/locate";
 import { TILE_ATTRIBUTION, TILE_URL, approxPathOptions, rivetIcon } from "./mapStyle";
 
 // Refits only when the stores shown change, so it doesn't undo a zoom to "near me"
@@ -29,27 +30,15 @@ function LocateControl() {
   }, []);
 
   const locate = () => {
-    if (!("geolocation" in navigator)) {
-      setError("Your browser can't share its location.");
-      return;
-    }
     setLocating(true);
     setError(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false);
-        const at: [number, number] = [pos.coords.latitude, pos.coords.longitude];
-        setHere(at);
-        map.flyTo(at, 10);
-      },
-      (err) => {
-        setLocating(false);
-        setError(err.code === err.PERMISSION_DENIED
-          ? "Location access was blocked. Allow it in your browser to see stores near you."
-          : "Couldn't find your location. Try again.");
-      },
-      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
-    );
+    locateVisitor()
+      .then(({ lat, lng }) => {
+        setHere([lat, lng]);
+        map.flyTo([lat, lng], 10);
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLocating(false));
   };
 
   return (

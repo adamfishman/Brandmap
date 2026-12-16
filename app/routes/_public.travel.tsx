@@ -3,6 +3,7 @@ import { Form, useLoaderData, useNavigate, useNavigation, Link } from "react-rou
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
 import { searchTravel, searchNear, parseNear, type TravelStore } from "~/lib/travel.server";
 import StoreMap from "~/components/StoreMap";
+import { locateVisitor, nearUrl } from "~/lib/locate";
 
 export const meta: MetaFunction = () => [
   { title: "Travel — Brandmap" },
@@ -18,8 +19,7 @@ export async function loader({ url, context }: LoaderFunctionArgs) {
   return { ...await searchTravel(context, city), city, near: false };
 }
 
-// Asks the browser where the visitor is, then searches around it. The position goes in the
-// URL rounded to about 100 m, enough for a 100 km search without pinpointing anyone.
+// Asks the browser where the visitor is, then searches around it
 function NearMeButton() {
   const navigate = useNavigate();
   const navigation = useNavigation();
@@ -28,25 +28,12 @@ function NearMeButton() {
   const busy = locating || navigation.state === "loading";
 
   const locate = () => {
-    if (!("geolocation" in navigator)) {
-      setError("Your browser can't share its location.");
-      return;
-    }
     setLocating(true);
     setError(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLocating(false);
-        navigate(`/travel?near=${pos.coords.latitude.toFixed(3)},${pos.coords.longitude.toFixed(3)}`);
-      },
-      (err) => {
-        setLocating(false);
-        setError(err.code === err.PERMISSION_DENIED
-          ? "Location access was blocked. Allow it in your browser to search near you."
-          : "Couldn't find your location. Try again, or type a city or ZIP.");
-      },
-      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
-    );
+    locateVisitor()
+      .then((at) => navigate(nearUrl(at)))
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLocating(false));
   };
 
   return (

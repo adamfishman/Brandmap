@@ -68,6 +68,29 @@ describe('travel loader', () => {
     expect(data).toMatchObject({ city: 'Portlnad, OR', place: 'Portland, OR', corrected: true });
   });
 
+  it('searches around ?near=lat,lng, nearest first', async () => {
+    const { db, ctx } = await setup();
+    await db.prepare(`UPDATE stores SET lat = 45.5152, lng = -122.6784 WHERE id = 1`).run();
+    await db.prepare(`UPDATE stores SET lat = 47.6062, lng = -122.3321 WHERE id = 2`).run();
+    const { loader } = await import('~/routes/_public.travel');
+
+    const req = new Request('http://localhost/travel?near=45.52,-122.68');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    expect(data).toMatchObject({ near: true, city: '', radiusKm: 100 });
+    expect(data.stores.map((s: any) => s.slug)).toEqual(['pdx-shop']);
+  });
+
+  it('ignores a ?near that is not a position', async () => {
+    const { ctx } = await setup();
+    const { loader } = await import('~/routes/_public.travel');
+
+    const req = new Request('http://localhost/travel?near=somewhere');
+    const data = await loader(routeArgs({ request: req, context: ctx, params: {} })) as any;
+
+    expect(data).toMatchObject({ near: false, city: '', stores: [] });
+  });
+
   it('returns empty array when city does not match', async () => {
     const { ctx } = await setup();
     const { loader } = await import('~/routes/_public.travel');
