@@ -4,13 +4,14 @@
 // against the cities we have stores in, allowing for a partial name ("San Fran") or a small
 // misspelling ("Ithica"), and the results are every store within TRAVEL_RADIUS_KM of it. A
 // destination we have no stores in ("Cortland, NY") is looked up on OpenStreetMap instead.
-// A state, region or country on its own ("NY", "Tokyo", "Japan") lists the stores in it.
+// A state, region or country on its own ("NY", "Tokyo", "Japan") lists the stores in it, and a
+// US ZIP code ("44107") is looked up like a destination we have no stores in.
 
 import type { Store, StoreWithBrands } from "./types";
 import { findRegionsByName, normalizeCountry, regionLabel, countryName, withGeoLabels } from "./geo.server";
 import { cityKey, distanceKm } from "./match";
 import { type AppContext, getEnv } from "../load-context";
-import { geocodePlace } from "../../worker/geocode";
+import { geocodePlace, US_ZIP } from "../../worker/geocode";
 
 export const TRAVEL_RADIUS_KM = 100;
 
@@ -170,6 +171,43 @@ export async function searchTravel(
   return { stores: await collect([], [spot]), place: spot.label, corrected: false, radiusKm };
 }
 
+// ── Stores near a point ("Use my location") ──────────────────
+
+export async function searchNear(
+  context: AppContext,
+  center: Center,
+  radiusKm = TRAVEL_RADIUS_KM,
+): Promise<TravelResult> {
+  const db = getEnv(context).DB;
+  const dLat = radiusKm / 111;
+  const dLng = dLat / Math.cos(center.lat * Math.PI / 180);
+  const boxed = dLng > 0 && center.lng - dLng > -180 && center.lng + dLng < 180;
+  const rows = (boxed
+    ? await db.prepare(`SELECT * FROM stores WHERE active = 1 AND lat BETWEEN ? AND ? AND lng BETWEEN ? AND ?`)
+      .bind(center.lat - dLat, center.lat + dLat, center.lng - dLng, center.lng + dLng).all<Store>()
+    : await db.prepare(`SELECT * FROM stores WHERE active = 1 AND lat BETWEEN ? AND ?`)
+      .bind(center.lat - dLat, center.lat + dLat).all<Store>()
+  ).results;
+
+  const stores: TravelStore[] = [];
+  for (const s of rows) {
+    if (s.lat == null || s.lng == null) continue;
+    const distance = distanceKm(center, { lat: s.lat, lng: s.lng });
+    if (distance <= radiusKm) stores.push({ ...withGeoLabels(s), brands: [], distance_km: distance });
+  }
+  stores.sort((a, b) => a.distance_km! - b.distance_km! || a.name.localeCompare(b.name));
+  return { stores, place: null, corrected: false, radiusKm };
+}
+
+// "41.481,-81.798" from the URL; null unless it's a real latitude and longitude
+export function parseNear(value: string | null): Center | null {
+  const m = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$/.exec(value ?? "");
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
 // ── Matching the typed city to the cities we have ────────────
 
 // Exact name first, then names starting with what was typed, then the closest spelling
@@ -230,8 +268,8 @@ export function editDistance(a: string, b: string): number {
 // as it does once LOOKUPS_PER_HOUR new destinations have been looked up within the hour.
 async function lookUpPlace(db: D1Database, query: string): Promise<(Center & { label: string }) | null> {
   const key = query.toLowerCase().replace(/\s+/g, " ");
-  // A place name has letters, and at least a few characters
-  if (key.length < 3 || !/\p{L}/u.test(key)) return null;
+  // A place name has letters, and at least a few characters; or it's a US ZIP code
+  if (!US_ZIP.test(key) && (key.length < 3 || !/\p{L}/u.test(key))) return null;
   try {
     const known = await db.prepare(`
       SELECT lat, lng, label FROM place_lookups

@@ -20,7 +20,7 @@ export default defineConfig({
       thresholds: {
         autoUpdate: process.env.CI ? false : (value) => Math.floor(value),
         statements: 80,
-        branches: 62,
+        branches: 63,
         functions: 70,
         lines: 81,
       },

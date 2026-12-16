@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
-import { searchTravel, editDistance } from '~/lib/travel.server';
+import { searchTravel, searchNear, parseNear, editDistance } from '~/lib/travel.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -176,11 +176,30 @@ describe('searchTravel', () => {
     expect((await searchTravel(ctx, 'San')).stores).toHaveLength(120);
   });
 
+  it('looks up a US ZIP code as a postcode in the US', async () => {
+    const { ctx } = await setup();
+    const fetchMock = stubNominatim({
+      lat: '42.4440', lon: '-76.5021', name: '14850', address: { postcode: '14850', city: 'Ithaca', state: 'New York' },
+    });
+
+    const res = await searchTravel(ctx, '14850');
+
+    expect(slugs(res)).toEqual(['ithaca-shop', 'cortland-shop']);
+    expect(res).toMatchObject({ place: 'Ithaca, New York 14850', radiusKm: 100 });
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.searchParams.get('postalcode')).toBe('14850');
+    expect(url.searchParams.get('countrycodes')).toBe('us');
+    expect(url.searchParams.get('q')).toBeNull();
+
+    await searchTravel(ctx, '14850-1234');
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('postalcode')).toBe('14850');
+  });
+
   it('does not look up searches that could not be a place name', async () => {
     const { ctx, db } = await setup();
     const fetchMock = stubNominatim();
 
-    for (const q of ['12345', 'ab', '!!!', '90210, 55']) await searchTravel(ctx, q);
+    for (const q of ['1234', '123456', 'ab', '!!!', '90210, 55']) await searchTravel(ctx, q);
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM place_lookups`).first('n')).toBe(0);
@@ -231,5 +250,24 @@ describe('editDistance', () => {
     expect(editDistance('seatle', 'seattle')).toBe(1);
     expect(editDistance('portland', 'portland')).toBe(0);
     expect(editDistance('austin', 'boston')).toBe(3);
+  });
+});
+
+describe('searchNear', () => {
+  it('lists stores within the radius, nearest first', async () => {
+    const { ctx } = await setup();
+
+    // Just outside Ithaca, closer to it than to Cortland
+    const res = await searchNear(ctx, { lat: 42.45, lng: -76.48 });
+
+    expect(slugs(res)).toEqual(['ithaca-shop', 'cortland-shop']);
+    expect(res.radiusKm).toBe(100);
+    expect(res.stores[0].distance_km).toBeLessThan(res.stores[1].distance_km!);
+  });
+
+  it('reads a latitude and longitude from the URL', () => {
+    expect(parseNear('41.481,-81.798')).toEqual({ lat: 41.481, lng: -81.798 });
+    expect(parseNear(' -33.9 , 151.2 ')).toEqual({ lat: -33.9, lng: 151.2 });
+    for (const bad of [null, '', '41.4', '91,0', '0,181', 'abc,def', '1e3,2']) expect(parseNear(bad)).toBeNull();
   });
 });
