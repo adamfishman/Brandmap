@@ -4,13 +4,14 @@
 // against the cities we have stores in, allowing for a partial name ("San Fran") or a small
 // misspelling ("Ithica"), and the results are every store within TRAVEL_RADIUS_KM of it. A
 // destination we have no stores in ("Cortland, NY") is looked up on OpenStreetMap instead.
-// A state, region or country on its own ("NY", "Tokyo", "Japan") lists the stores in it.
+// A state, region or country on its own ("NY", "Tokyo", "Japan") lists the stores in it, and a
+// US ZIP code ("44107") is looked up like a destination we have no stores in.
 
 import type { Store, StoreWithBrands } from "./types";
 import { findRegionsByName, normalizeCountry, regionLabel, countryName, withGeoLabels } from "./geo.server";
 import { cityKey, distanceKm } from "./match";
 import { type AppContext, getEnv } from "../load-context";
-import { geocodePlace } from "../../worker/geocode";
+import { geocodePlace, US_ZIP } from "../../worker/geocode";
 
 export const TRAVEL_RADIUS_KM = 100;
 
@@ -230,8 +231,8 @@ export function editDistance(a: string, b: string): number {
 // as it does once LOOKUPS_PER_HOUR new destinations have been looked up within the hour.
 async function lookUpPlace(db: D1Database, query: string): Promise<(Center & { label: string }) | null> {
   const key = query.toLowerCase().replace(/\s+/g, " ");
-  // A place name has letters, and at least a few characters
-  if (key.length < 3 || !/\p{L}/u.test(key)) return null;
+  // A place name has letters, and at least a few characters; or it's a US ZIP code
+  if (!US_ZIP.test(key) && (key.length < 3 || !/\p{L}/u.test(key))) return null;
   try {
     const known = await db.prepare(`
       SELECT lat, lng, label FROM place_lookups

@@ -129,13 +129,21 @@ export interface GeocodedPlace {
 // addresses count (layer=address), so a shop that happens to share the name isn't taken.
 // Null when nothing matches; throws when Nominatim can't be reached, so callers can tell a
 // miss (worth remembering) from an outage (worth trying again).
+// A US ZIP code ("44107", "44107-1234") is looked up as a postcode in the US: as free text
+// Nominatim errors on a bare number, or finds the same digits in another country.
 export async function geocodePlace(query: string): Promise<GeocodedPlace | null> {
+  const zip = US_ZIP.exec(query.trim())?.[1];
   const url = new URL(NOMINATIM_URL);
   url.searchParams.set("format", "jsonv2");
   url.searchParams.set("limit", "1");
-  url.searchParams.set("layer", "address");
   url.searchParams.set("addressdetails", "1");
-  url.searchParams.set("q", query);
+  if (zip) {
+    url.searchParams.set("postalcode", zip);
+    url.searchParams.set("countrycodes", "us");
+  } else {
+    url.searchParams.set("layer", "address");
+    url.searchParams.set("q", query);
+  }
   const res = await fetch(url.toString(), {
     headers: { "User-Agent": USER_AGENT, "Accept-Language": "en" },
     signal: AbortSignal.timeout(5000),
@@ -145,10 +153,18 @@ export async function geocodePlace(query: string): Promise<GeocodedPlace | null>
   if (!hit) return null;
   const { lat, lng } = coords(hit);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (zip) {
+    // "Lakewood, Ohio 44107"
+    const a = hit.address ?? {};
+    const town = a.city ?? a.town ?? a.village ?? a.hamlet ?? a.suburb;
+    return { lat, lng, label: [town, [a.state, zip].filter(Boolean).join(" ")].filter(Boolean).join(", ") };
+  }
   const parts = [hit.name, hit.address?.state, hit.address?.country].filter(Boolean) as string[];
   const label = parts.filter((p, i) => parts.indexOf(p) === i).join(", ") || query;
   return { lat, lng, label };
 }
+
+export const US_ZIP = /^(\d{5})(?:-\d{4})?$/;
 
 // ── Store websites from OpenStreetMap ───────────────────────
 

@@ -176,11 +176,30 @@ describe('searchTravel', () => {
     expect((await searchTravel(ctx, 'San')).stores).toHaveLength(120);
   });
 
+  it('looks up a US ZIP code as a postcode in the US', async () => {
+    const { ctx } = await setup();
+    const fetchMock = stubNominatim({
+      lat: '42.4440', lon: '-76.5021', name: '14850', address: { postcode: '14850', city: 'Ithaca', state: 'New York' },
+    });
+
+    const res = await searchTravel(ctx, '14850');
+
+    expect(slugs(res)).toEqual(['ithaca-shop', 'cortland-shop']);
+    expect(res).toMatchObject({ place: 'Ithaca, New York 14850', radiusKm: 100 });
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.searchParams.get('postalcode')).toBe('14850');
+    expect(url.searchParams.get('countrycodes')).toBe('us');
+    expect(url.searchParams.get('q')).toBeNull();
+
+    await searchTravel(ctx, '14850-1234');
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get('postalcode')).toBe('14850');
+  });
+
   it('does not look up searches that could not be a place name', async () => {
     const { ctx, db } = await setup();
     const fetchMock = stubNominatim();
 
-    for (const q of ['12345', 'ab', '!!!', '90210, 55']) await searchTravel(ctx, q);
+    for (const q of ['1234', '123456', 'ab', '!!!', '90210, 55']) await searchTravel(ctx, q);
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM place_lookups`).first('n')).toBe(0);
