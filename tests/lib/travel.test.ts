@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { makeContext } from '../mocks/context';
-import { searchTravel, editDistance } from '~/lib/travel.server';
+import { searchTravel, searchNear, parseNear, editDistance } from '~/lib/travel.server';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(__dirname, '../../migrations');
@@ -250,5 +250,24 @@ describe('editDistance', () => {
     expect(editDistance('seatle', 'seattle')).toBe(1);
     expect(editDistance('portland', 'portland')).toBe(0);
     expect(editDistance('austin', 'boston')).toBe(3);
+  });
+});
+
+describe('searchNear', () => {
+  it('lists stores within the radius, nearest first', async () => {
+    const { ctx } = await setup();
+
+    // Just outside Ithaca, closer to it than to Cortland
+    const res = await searchNear(ctx, { lat: 42.45, lng: -76.48 });
+
+    expect(slugs(res)).toEqual(['ithaca-shop', 'cortland-shop']);
+    expect(res.radiusKm).toBe(100);
+    expect(res.stores[0].distance_km).toBeLessThan(res.stores[1].distance_km!);
+  });
+
+  it('reads a latitude and longitude from the URL', () => {
+    expect(parseNear('41.481,-81.798')).toEqual({ lat: 41.481, lng: -81.798 });
+    expect(parseNear(' -33.9 , 151.2 ')).toEqual({ lat: -33.9, lng: 151.2 });
+    for (const bad of [null, '', '41.4', '91,0', '0,181', 'abc,def', '1e3,2']) expect(parseNear(bad)).toBeNull();
   });
 });

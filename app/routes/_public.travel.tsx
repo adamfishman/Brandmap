@@ -1,6 +1,7 @@
-import { Form, useLoaderData, Link } from "react-router";
+import { useState } from "react";
+import { Form, useLoaderData, useNavigate, useNavigation, Link } from "react-router";
 import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { searchTravel, type TravelStore } from "~/lib/travel.server";
+import { searchTravel, searchNear, parseNear, type TravelStore } from "~/lib/travel.server";
 import StoreMap from "~/components/StoreMap";
 
 export const meta: MetaFunction = () => [
@@ -9,10 +10,53 @@ export const meta: MetaFunction = () => [
 
 export async function loader({ url, context }: LoaderFunctionArgs) {
   const city = url.searchParams.get("city")?.trim() ?? "";
+  const near = city ? null : parseNear(url.searchParams.get("near"));
 
-  if (!city) return { stores: [], city: "", place: null, corrected: false, radiusKm: null };
+  if (near) return { ...await searchNear(context, near), city: "", near: true };
+  if (!city) return { stores: [], city: "", place: null, corrected: false, radiusKm: null, near: false };
 
-  return { ...await searchTravel(context, city), city };
+  return { ...await searchTravel(context, city), city, near: false };
+}
+
+// Asks the browser where the visitor is, then searches around it. The position goes in the
+// URL rounded to about 100 m, enough for a 100 km search without pinpointing anyone.
+function NearMeButton() {
+  const navigate = useNavigate();
+  const navigation = useNavigation();
+  const [locating, setLocating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const busy = locating || navigation.state === "loading";
+
+  const locate = () => {
+    if (!("geolocation" in navigator)) {
+      setError("Your browser can't share its location.");
+      return;
+    }
+    setLocating(true);
+    setError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        navigate(`/travel?near=${pos.coords.latitude.toFixed(3)},${pos.coords.longitude.toFixed(3)}`);
+      },
+      (err) => {
+        setLocating(false);
+        setError(err.code === err.PERMISSION_DENIED
+          ? "Location access was blocked. Allow it in your browser to search near you."
+          : "Couldn't find your location. Try again, or type a city or ZIP.");
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+    );
+  };
+
+  return (
+    <div className="near-me">
+      <button type="button" className="btn btn--outline" onClick={locate} disabled={busy}>
+        {busy ? "Locating…" : "◎ Use my location"}
+      </button>
+      {error && <p className="near-me__error">{error}</p>}
+    </div>
+  );
 }
 
 const KM_PER_MILE = 1.609;
@@ -22,9 +66,9 @@ function distanceLabel(km: number): string {
 }
 
 export default function TravelPage() {
-  const { stores, city, place, corrected, radiusKm } = useLoaderData<typeof loader>();
+  const { stores, city, place, corrected, radiusKm, near } = useLoaderData<typeof loader>();
   const storesWithCoords = stores.filter((s: TravelStore) => s.lat && s.lng);
-  const where = place ?? `"${city}"`;
+  const where = near ? "your location" : place ?? `"${city}"`;
   const reach = radiusKm ? `within ${radiusKm} km (${Math.round(radiusKm / KM_PER_MILE)} mi) of` : "near";
 
   return (
@@ -44,15 +88,16 @@ export default function TravelPage() {
               className="input"
               name="city"
               defaultValue={city}
-              placeholder="City or state (e.g. Ithaca, NY or Tokyo)"
+              placeholder="City, state or ZIP (e.g. Ithaca, NY or 44107)"
               autoComplete="off"
             />
             <button type="submit" className="btn">Search</button>
           </div>
         </Form>
+        <NearMeButton />
       </div>
 
-      {city && (
+      {(city || near) && (
         <>
           <p style={{ fontFamily: "var(--font-mono)", fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.5rem" }}>
             {corrected && `No city called "${city}" here; showing ${place ?? "the closest matches"}. `}
@@ -95,7 +140,7 @@ export default function TravelPage() {
         </>
       )}
 
-      {!city && (
+      {!city && !near && (
         <div style={{ paddingBottom: "4rem" }}>
           <p style={{ color: "var(--text-muted)", marginBottom: "2rem" }}>
             Try searching for cities like <strong>Chicago</strong>, <strong>Austin</strong>,{" "}

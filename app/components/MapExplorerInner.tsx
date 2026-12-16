@@ -1,16 +1,74 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { MapContainer, TileLayer, Marker, CircleMarker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import type { MapBrand, MapStore } from "~/lib/types";
 import { TILE_ATTRIBUTION, TILE_URL, approxPathOptions, rivetIcon } from "./mapStyle";
 
+// Refits only when the stores shown change, so it doesn't undo a zoom to "near me"
 function FitBounds({ stores }: { stores: MapStore[] }) {
   const map = useMap();
-  if (stores.length > 0) {
-    const bounds = L.latLngBounds(stores.map(s => [s.lat, s.lng]));
-    map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
-  }
+  useEffect(() => {
+    if (stores.length > 0) {
+      const bounds = L.latLngBounds(stores.map(s => [s.lat, s.lng]));
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
+    }
+  }, [map, stores]);
   return null;
+}
+
+// Zooms to the visitor's location, which the browser asks permission for on the first click
+function LocateControl() {
+  const map = useMap();
+  const [here, setHere] = useState<[number, number] | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Clicks on the button shouldn't reach the map (a double click would zoom it)
+  const control = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (control.current) L.DomEvent.disableClickPropagation(control.current);
+  }, []);
+
+  const locate = () => {
+    if (!("geolocation" in navigator)) {
+      setError("Your browser can't share its location.");
+      return;
+    }
+    setLocating(true);
+    setError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const at: [number, number] = [pos.coords.latitude, pos.coords.longitude];
+        setHere(at);
+        map.flyTo(at, 10);
+      },
+      (err) => {
+        setLocating(false);
+        setError(err.code === err.PERMISSION_DENIED
+          ? "Location access was blocked. Allow it in your browser to see stores near you."
+          : "Couldn't find your location. Try again.");
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+    );
+  };
+
+  return (
+    <>
+      <div className="leaflet-top leaflet-right">
+        <div className="leaflet-control" ref={control}>
+          <button type="button" className="map-locate" onClick={locate} disabled={locating}>
+            {locating ? "Locating…" : "◎ Near me"}
+          </button>
+          {error && <div className="map-locate__error">{error}</div>}
+        </div>
+      </div>
+      {here && (
+        <CircleMarker center={here} radius={8} pathOptions={{ color: "#fff", weight: 2, fillColor: "#3b82f6", fillOpacity: 1 }}>
+          <Popup>You are here</Popup>
+        </CircleMarker>
+      )}
+    </>
+  );
 }
 
 // City-level pins all land on the same city centre; fan them out on a small spiral
@@ -131,6 +189,7 @@ export default function MapExplorerInner({ stores, brands }: Props) {
             url={TILE_URL}
           />
           <FitBounds stores={filteredStores} />
+          <LocateControl />
           {filteredStores.map(store => {
             const popup = (
               <Popup>
