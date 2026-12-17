@@ -35,9 +35,12 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install gitleaks
+        # Retries ride out brief GitHub release-download errors (a 504 failed a run once).
+        # Downloads to a file first, so a retried partial transfer never reaches tar.
         run: |
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
-            | tar xz -C "$RUNNER_TEMP" gitleaks
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          tar xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
       # Scans full history on push/schedule, only the PR's commits on pull_request.
       # Allowlisted false positives live in .gitleaks.toml.
       - name: Scan for secrets
