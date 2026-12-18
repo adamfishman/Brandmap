@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  brandMatchKey, brandWordKey, cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, sameBrandSpelling, storeMatchKey,
+  brandLineKey, brandMatchKey, brandWordKey, cityKey, decodeEntities, digitReadings, distanceKm, extraLineWords, phoneKey, repairMojibake, sameBrandSpelling, storeMatchKey,
 } from '~/lib/match';
 
 // Pairs below are real duplicates found in production (Nov 2026 analysis)
@@ -169,5 +169,43 @@ describe('phoneKey', () => {
     expect(phoneKey('n/a')).toBeNull();
     expect(phoneKey(null)).toBeNull();
     expect(phoneKey('12345')).toBeNull();
+  });
+});
+
+describe('brand lines', () => {
+  it("drops a line's words, years, season codes and a store's index letter", () => {
+    expect(brandLineKey('CFCL Womens')).toBe('cfcl');
+    expect(brandLineKey('RED WING SHOES WOMEN')).toBe('redwing');
+    expect(brandLineKey('Sugar Cane & Co.')).toBe('sugarcane');
+    expect(brandLineKey('Finamore 1925')).toBe('finamore');
+    expect(brandLineKey('Alden for The Bureau')).toBe('alden');
+    expect(brandLineKey('Chimala (Noriko Machida)')).toBe('chimala');
+    expect(brandLineKey('Coherence AW26 Sales Event')).toBe('coherence');
+    expect(brandLineKey('C Clarks')).toBe('clarks');
+    expect(brandLineKey('Morris and Sons')).toBe('morris');
+  });
+
+  it('gives nothing when nothing was dropped, too little is left, or the number is not a year', () => {
+    expect(brandLineKey('Kapital')).toBeNull();
+    expect(brandLineKey('Mens')).toBeNull();
+    expect(brandLineKey('NN Mens')).toBeNull();
+    expect(brandLineKey('Pherrows 13')).toBeNull();
+    expect(brandLineKey('CFCL Kintsugi')).toBeNull();
+    expect(brandLineKey('CFCL Kintsugi', new Set(['kintsugi']))).toBe('cfcl');
+  });
+
+  it('reads digits between letters as the letters a store styled', () => {
+    expect(digitReadings('lef1je')).toContain('lefije');
+    expect(digitReadings('neu1ralworks')).toContain('neutralworks');
+    expect(digitReadings('finamore1925')).toEqual([]);
+    expect(digitReadings('nn07')).toEqual([]);
+  });
+
+  it("finds the extra words a merged copy had after its brand's name", () => {
+    expect(extraLineWords('RED WING SHOES WOMEN', 'Red Wing')).toEqual(['shoes', 'women']);
+    expect(extraLineWords('Shwood Eyewear', 'Shwood')).toEqual(['eyewear']);
+    expect(extraLineWords('LVC', "Levi's Vintage Clothing")).toEqual([]);
+    expect(extraLineWords('Nanamica Purple Label Extra', 'Nanamica')).toEqual([]); // three extra words
+    expect(extraLineWords('Finamore 1925', 'Finamore')).toEqual([]);              // not a word
   });
 });

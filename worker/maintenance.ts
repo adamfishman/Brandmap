@@ -22,6 +22,7 @@ import { findStoreWebsite } from "./website-finder";
 import { enrichBrand, ENRICH_PENDING_WHERE } from "./brand-enrich";
 import { dailyResearchLimit, queueBrandResearch, rankPendingBrands, runBrandResearch } from "./brand-triage";
 import { isStopError, recentStopError } from "./ai-models";
+import { learnLineWords } from "./line-words";
 import { brandMatchKey, cityKey, storeMatchKey } from "../app/lib/match";
 
 export const MAINTENANCE_TASKS = ["geocode", "websites", "store_brands", "enrich_brands"] as const;
@@ -197,6 +198,12 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   }
   // Up to three Nominatim requests a store, within what's left of the 50 subrequests
   await runMaintenanceBatch(env, "geocode", { maxItems: 12, maxMs: 4 * 60_000 });
+  // Words learned from the day's brand merges, for matching new names (worker/line-words.ts)
+  try {
+    await learnLineWords(env);
+  } catch (e) {
+    console.error("line word learning failed", e);
+  }
   // Last: a few subrequests, and nothing else waits on it
   try {
     await backfillMatchKeys(env);
