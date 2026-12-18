@@ -16,6 +16,10 @@
  *               or an S3 pair whose coordinates are more than 25 km apart
  *     R-site    same website and city, one name key containing the other
  *     R-brand   brands with the same match key but different websites
+ *     R-line    a pending brand that is another brand without a line's words ("CFCL Womens", "Shwood")
+ *     R-digits  a pending brand whose digits read as letters give another brand ("LEf1JE" / Lefije)
+ *     R-typo    a pending brand one letter from exactly one other brand, same first letter
+ *     R-rejected  a pending brand whose name starts with a rejected brand's ("Nike ACG")
  *     R-scrape  pairs a scrape couldn't settle (store_match_candidates)
  *     R-osm     stores that OpenStreetMap places at the same shop (same stores.osm_id). Review
  *               only: a name search in a city can land two branches of a chain on one shop.
@@ -26,10 +30,11 @@
  */
 
 import type { Env } from "./index";
-import { brandMatchKey, cityKey, decodeEntities, distanceKm, pairKey, repairMojibake, sameBrandSpelling, storeMatchKey } from "../app/lib/match";
+import { brandLineKey, brandMatchKey, brandWordKey, cityKey, digitReadings, withinOneEdit, decodeEntities, distanceKm, pairKey, repairMojibake, sameBrandSpelling, storeMatchKey } from "../app/lib/match";
 import { looksGarbled, ungarble } from "./store-brands";
 import { hostOf } from "../app/lib/url";
 import { brandMergeStatements, storeMergeStatements } from "./merge";
+import { LEARNED_WORDS_SQL } from "./line-words";
 
 type DB = Pick<Env, "DB">["DB"];
 
@@ -42,7 +47,7 @@ export interface StoreRow {
 
 export interface BrandRow {
   id: number; name: string; review_status: string | null; match_key: string | null;
-  website_url: string | null; links: number;
+  website_url: string | null; links: number; review_note?: string | null;
 }
 
 export interface Side { id: number; name: string; where: string; links: number; website: string | null }
@@ -281,7 +286,7 @@ export function planStores(rows: StoreRow[], dismissed: Set<string>, logged: [nu
   return { auto, review };
 }
 
-export function planBrands(rows: BrandRow[], dismissed: Set<string>): {
+export function planBrands(rows: BrandRow[], dismissed: Set<string>, opts: { rejected?: BrandRow[]; lineWords?: ReadonlySet<string> } = {}): {
   auto: Pair[]; review: Pair[]; rejects: DuplicatePlan["rejects"];
 } {
   const auto: Pair[] = [];
@@ -302,6 +307,8 @@ export function planBrands(rows: BrandRow[], dismissed: Set<string>): {
     }
   }
 
+  review.push(...planNearBrands(rows, dismissed, opts));
+
   // Garbled names ("g.gold") that match nothing we have, even with the stray prefix removed
   const keys = new Set(rows.map((b) => b.match_key).filter(Boolean));
   const rejects = rows
@@ -312,10 +319,93 @@ export function planBrands(rows: BrandRow[], dismissed: Set<string>): {
   return { auto, review, rejects };
 }
 
+// Shorter names than this aren't offered as typos: too many real brands are a letter apart
+const TYPO_MIN = 5;
+
+// Pairs the store-page matcher (worker/store-brands.ts, findKnownBrand) would now catch, or
+// would catch if they were a letter longer, for an admin to look at. Every pair has a pending
+// brand on the losing side; two curated brands are never offered.
+export function planNearBrands(rows: BrandRow[], dismissed: Set<string>, opts: { rejected?: BrandRow[]; lineWords?: ReadonlySet<string> } = {}): Pair[] {
+  const out: Pair[] = [];
+  const offered = new Set<string>();
+  const byKey = new Map<string, BrandRow[]>();
+  for (const b of rows) if (b.match_key) addTo(byKey, b.match_key, b);
+  const offer = (loser: BrandRow, survivor: BrandRow, tier: string, reason: string) => {
+    if (loser === survivor || loser.match_key === survivor.match_key) return;
+    if (loser.review_status !== "pending") [loser, survivor] = [survivor, loser];
+    if (loser.review_status !== "pending") return;
+    const k = pairKey("brand", loser.id, survivor.id);
+    if (offered.has(k) || dismissed.has(k)) return;
+    offered.add(k);
+    out.push({ kind: "brand", tier, reason, survivor: brandSide(survivor), loser: brandSide(loser) });
+  };
+  const head = (key: string) => { const g = byKey.get(key); return g ? pickBrandSurvivor(g) : undefined; };
+
+  // A line's words dropped: the key matches another brand's whole name or its line key
+  const byLine = new Map<string, BrandRow[]>();
+  for (const b of rows) {
+    const line = brandLineKey(b.name, opts.lineWords);
+    if (line) addTo(byLine, line, b);
+  }
+  for (const [line, group] of byLine) {
+    const target = head(line) ?? pickBrandSurvivor(group);
+    for (const b of group) {
+      if (b === target) continue;
+      const dropped = brandWordKey(b.name).split("-").filter((w) => !line.includes(w));
+      offer(b, target, "R-line", `the same name without ${dropped.length ? `"${dropped.join(" ")}"` : "a line's words"}`);
+    }
+  }
+
+  // Digits read as letters
+  for (const b of rows) {
+    if (b.review_status !== "pending" || !b.match_key) continue;
+    for (const k of digitReadings(b.match_key)) {
+      const t = head(k);
+      if (t) { offer(b, t, "R-digits", "the same name with digits read as letters"); break; }
+    }
+  }
+
+  // One letter apart from exactly one other brand. Keys are indexed with each letter removed,
+  // so every pair one edit apart shares an entry without comparing every brand with every other.
+  const long = [...byKey.keys()].filter((k) => k.length >= TYPO_MIN && !/\d/.test(k));
+  const variants = new Map<string, string[]>();
+  for (const k of long) {
+    for (const v of new Set([k, ...Array.from(k, (_, i) => k.slice(0, i) + k.slice(i + 1))])) addTo(variants, v, k);
+  }
+  for (const k of long) {
+    const near = new Set<string>();
+    for (const v of new Set([k, ...Array.from(k, (_, i) => k.slice(0, i) + k.slice(i + 1))])) {
+      for (const o of variants.get(v) ?? []) if (o !== k && o[0] === k[0] && withinOneEdit(o, k)) near.add(o);
+    }
+    if (near.size !== 1) continue;
+    const [a, b] = [head(k)!, head([...near][0])!];
+    offer(b.review_status === "pending" ? b : a, b.review_status === "pending" ? a : b, "R-typo", "one letter apart");
+  }
+
+  // Starts with a rejected brand's whole name ("Nike ACG" after Nike was rejected). Review only:
+  // curated brands like Ami Paris and Japan Blue start with rejected names too.
+  const rejected = new Map<string, BrandRow>();
+  for (const r of opts.rejected ?? []) {
+    const words = brandWordKey(r.name);
+    if (r.review_note !== "Not a brand" && words.replace(/-/g, "").length >= 4) rejected.set(words, r);
+  }
+  if (rejected.size) {
+    for (const b of rows) {
+      if (b.review_status !== "pending") continue;
+      const words = brandWordKey(b.name).split("-");
+      for (let n = words.length - 1; n >= 1; n--) {
+        const r = rejected.get(words.slice(0, n).join("-"));
+        if (r) { offer(b, r, "R-rejected", `starts with ${r.name}, which was rejected`); break; }
+      }
+    }
+  }
+  return out;
+}
+
 // ── Reading and applying ────────────────────────────────────
 
 export async function loadDuplicatePlan(env: Pick<Env, "DB">): Promise<DuplicatePlan> {
-  const [stores, brands, dismissed, logged] = await env.DB.batch<any>([
+  const [stores, brands, dismissed, logged, words] = await env.DB.batch<any>([
     env.DB.prepare(`
       SELECT s.id, s.name, s.city, s.state_region, s.address, s.country, s.match_key, s.city_key, s.lat, s.lng,
         s.geocode_status, s.website_url, s.osm_id, (SELECT COUNT(*) FROM brand_stores bs WHERE bs.store_id = s.id) AS links
@@ -323,14 +413,20 @@ export async function loadDuplicatePlan(env: Pick<Env, "DB">): Promise<Duplicate
     `),
     env.DB.prepare(`
       SELECT b.id, b.name, b.review_status, b.match_key, b.website_url,
-        (SELECT COUNT(*) FROM brand_stores bs WHERE bs.brand_id = b.id) AS links
-      FROM brands b WHERE b.merged_into_id IS NULL AND COALESCE(b.review_status, '') != 'rejected'
+        CASE WHEN b.review_status = 'rejected' THEN b.review_note END AS review_note,
+        CASE WHEN b.review_status = 'rejected' THEN 0 ELSE (SELECT COUNT(*) FROM brand_stores bs WHERE bs.brand_id = b.id) END AS links
+      FROM brands b WHERE b.merged_into_id IS NULL
     `),
     env.DB.prepare(`SELECT kind, a_id, b_id FROM not_duplicates`),
     env.DB.prepare(`SELECT store_id, candidate_id FROM store_match_candidates`),
+    env.DB.prepare(LEARNED_WORDS_SQL),
   ]);
   const storeRows = stores.results as StoreRow[];
-  const brandRows = brands.results as BrandRow[];
+  // Rejected brands are read in the same pass, for R-rejected only
+  const allBrands = brands.results as BrandRow[];
+  const brandRows = allBrands.filter((b) => b.review_status !== "rejected");
+  const rejectedRows = allBrands.filter((b) => b.review_status === "rejected");
+  const lineWords = new Set((words.results as { word: string }[]).map((w) => w.word));
   const dismissedSet = new Set((dismissed.results as { kind: string; a_id: number; b_id: number }[])
     .map((d) => pairKey(d.kind, d.a_id, d.b_id)));
 
@@ -342,7 +438,7 @@ export async function loadDuplicatePlan(env: Pick<Env, "DB">): Promise<Duplicate
   const textFixes = [...fixStoreText(storeRows), ...fixBrandText(brandRows)];
   const s = planStores(storeRows, dismissedSet,
     (logged.results as { store_id: number; candidate_id: number }[]).map((l) => [l.store_id, l.candidate_id]));
-  const b = planBrands(brandRows, dismissedSet);
+  const b = planBrands(brandRows, dismissedSet, { rejected: rejectedRows, lineWords });
   return { auto: [...s.auto, ...b.auto], review: [...s.review, ...b.review], rejects: b.rejects, textFixes };
 }
 

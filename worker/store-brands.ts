@@ -12,7 +12,10 @@
 import type { Env } from "./index";
 import { callAi, type AiEnv } from "./ai";
 import { finishScrapeLog, markScrapeRunning, startScrapeLog } from "./scrape-log";
-import { brandMatchKey, brandWordKey } from "../app/lib/match";
+import { LEARNED_WORDS_SQL } from "./line-words";
+import { brandLineKey, brandMatchKey, brandWordKey, digitReadings, withinOneEdit } from "../app/lib/match";
+
+export { withinOneEdit };
 import { fetchWithRetry, RateLimitedError, slugify, stripTags, throwIfRateLimited } from "./scraper";
 
 export interface StoreForBrandScrape {
@@ -307,15 +310,17 @@ export function resolveBrandPart<T>(part: string, byKey: Map<string, T>): T | un
 export interface BrandLookup<T> {
   byKey: Map<string, T>;      // brandKey of name and slug: word by word, for collab prefixes
   byCompact: Map<string, T>;  // brandMatchKey: no word breaks ("Fullcount" = "Full Count")
-  curated: [string, T][];     // curated brands' match keys, for near misses
+  byLine: Map<string, T | null>; // brandLineKey of brands' own names ("Shwood Eyewear" -> shwood); null when two brands share it
+  near: [string, T][];        // curated and pending brands' match keys, for near misses
+  lineWords: ReadonlySet<string>; // words learned from past merges, dropped like "Womens"
 }
 
 export function buildBrandLookup<T extends { name: string; review_status: string | null }>(
-  brands: (T & { slug: string })[],
+  brands: (T & { slug: string })[], lineWords: ReadonlySet<string> = new Set(),
 ): BrandLookup<T> {
   const rank = (b: T) => (b.review_status === null ? 0 : b.review_status === "pending" ? 1 : 2);
   const ordered = [...brands].sort((a, b) => rank(a) - rank(b));
-  const lookup: BrandLookup<T> = { byKey: new Map(), byCompact: new Map(), curated: [] };
+  const lookup: BrandLookup<T> = { byKey: new Map(), byCompact: new Map(), byLine: new Map(), near: [], lineWords };
   for (const b of ordered) addToLookup(lookup, b, b.slug);
   return lookup;
 }
@@ -329,8 +334,15 @@ function addToLookup<T extends { name: string; review_status: string | null }>(
     const compact = brandMatchKey(name);
     if (compact && !lookup.byCompact.has(compact)) lookup.byCompact.set(compact, brand);
   }
+  const line = brandLineKey(brand.name, lookup.lineWords);
+  if (line) {
+    const held = lookup.byLine.get(line);
+    // A second brand with the same line key leaves it to neither, unless the first is curated
+    if (held === undefined) lookup.byLine.set(line, brand);
+    else if (held !== null && held !== brand && held.review_status !== null) lookup.byLine.set(line, null);
+  }
   const compact = brandMatchKey(brand.name);
-  if (brand.review_status === null && compact && compact.length >= NEAR_MISS_MIN) lookup.curated.push([compact, brand]);
+  if (brand.review_status !== "rejected" && compact && compact.length >= NEAR_MISS_MIN && !/\d/.test(compact)) lookup.near.push([compact, brand]);
 }
 
 // Extra names for a brand we have; never replaces a name another brand already holds
@@ -344,12 +356,16 @@ function addAliases<T>(lookup: BrandLookup<T>, names: string[], brand: T): void 
 }
 
 // Near misses are only tried for names this long. Shorter ones hit different brands in prod:
-// "Salmon" / Salomon, "Doubleu" / doublet, "Jacques" / K.Jacques
+// "Salmon" / Salomon, "Doubleu" / doublet, "Jacques" / K.Jacques. /admin/duplicates offers
+// shorter ones for review instead.
 const NEAR_MISS_MIN = 8;
 
 // Finds the brand a scraped name refers to: by word key (or, with `resolve`, a collab's
-// first-named brand by word prefix), then without word breaks, then (with `nearMiss`)
-// one typo away from exactly one curated brand ("Fullcont" -> Full Count).
+// first-named brand by word prefix), then without word breaks. Then, for a name that matches
+// nothing as it stands: without a line's words ("CFCL Womens" -> CFCL, "Shwood" -> Shwood Eyewear),
+// with digits read as the letters a store page styled ("LEf1JE" -> Lefije), and (with `nearMiss`)
+// one typo away from exactly one curated or pending brand ("Fullcont" -> Full Count).
+// A rejected brand found this way is still the brand: its copy is linked to it and stays hidden.
 export function findKnownBrand<T extends { review_status: string | null }>(
   name: string, lookup: BrandLookup<T>, { resolve = false, nearMiss = false } = {},
 ): T | undefined {
@@ -359,20 +375,26 @@ export function findKnownBrand<T extends { review_status: string | null }>(
   // A discovered twin ("Fullcount") gives way to the curated brand ("Full Count")
   if (found && (found.review_status === null || byCompact?.review_status !== null)) return found;
   if (!compact) return found;
-  if (byCompact || found || !nearMiss || compact.length < NEAR_MISS_MIN) return byCompact ?? found;
-  const near = lookup.curated.filter(([k]) => withinOneEdit(k, compact));
-  return near.length === 1 ? near[0][1] : undefined;
-}
+  if (byCompact || found) return byCompact ?? found;
 
-// Levenshtein distance <= 1
-export function withinOneEdit(a: string, b: string): boolean {
-  if (a === b) return true;
-  if (Math.abs(a.length - b.length) > 1) return false;
-  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
-  let i = 0;
-  while (i < s.length && s[i] === l[i]) i++;
-  // Substitution when the lengths match, else the longer string's extra character
-  return s.length === l.length ? s.slice(i + 1) === l.slice(i + 1) : s.slice(i) === l.slice(i + 1);
+  const line = brandLineKey(name, lookup.lineWords);
+  // The name without its line's words is a brand ("CFCL Womens"), or a brand without its line's
+  // words is the name ("Shwood" for Shwood Eyewear), or both are the same brand's line
+  const byLine = (line ? lookup.byCompact.get(line) : undefined) ?? lookup.byLine.get(compact)
+    ?? (line ? lookup.byLine.get(line) : undefined) ?? undefined;
+  if (byLine) return byLine;
+  for (const key of [compact, line].filter((k): k is string => !!k)) {
+    const read = digitReadings(key).map((k) => lookup.byCompact.get(k)).find(Boolean);
+    if (read) return read;
+  }
+  if (!nearMiss) return undefined;
+  // Not names with digits: "Maker 101" and "Maker 100" are a letter apart and two lines
+  for (const key of [compact, line].filter((k): k is string => !!k && k.length >= NEAR_MISS_MIN && !/\d/.test(k))) {
+    const near = new Set(lookup.near.filter(([k]) => withinOneEdit(k, key)).map(([, b]) => b));
+    if (near.size === 1) return [...near][0];
+    if (near.size > 1) return undefined;
+  }
+  return undefined;
 }
 
 // A page that styles a word's first letter apart can read as "o.rslow", "d.antOn",
@@ -395,24 +417,27 @@ interface BrandRow { id: number; name: string; slug: string; review_status: stri
 // D1 cost. data_versions.brands (migrations 0013, 0015) moves on any change to a brand's name, slug,
 // review status, merge or active flag, and on every insert or delete, so a run reads that one row and
 // reloads the list only when it has moved. Without the row, the list is read every time.
-let brandList: { version: number; brands: BrandRow[] } | null = null;
+let brandList: { version: number; brands: BrandRow[]; lineWords: Set<string> } | null = null;
 
 const BRAND_VERSION_SQL = `SELECT version FROM data_versions WHERE name = 'brands'`;
 
-async function loadBrandList(env: Pick<Env, "DB">): Promise<{ brands: BrandRow[]; version: number | null }> {
+// The line words learned from merges (worker/line-words.ts) move the same version, so they are
+// read and kept with the list: a few rows, and none on a run that reuses the kept list
+async function loadBrandList(env: Pick<Env, "DB">): Promise<{ brands: BrandRow[]; lineWords: Set<string>; version: number | null }> {
   const version = await readBrandVersion(env);
   if (version !== null && brandList?.version === version) return brandList;
   const all = env.DB.prepare(`SELECT id, name, slug, review_status, merged_into_id FROM brands`);
   if (version === null) {
     brandList = null;
-    return { brands: (await all.all<BrandRow>()).results, version: null };
+    return { brands: (await all.all<BrandRow>()).results, lineWords: new Set(), version: null };
   }
   // Read together so the version kept is the one these rows are at
-  const [v, rows] = await env.DB.batch([env.DB.prepare(BRAND_VERSION_SQL), all]);
+  const [v, rows, words] = await env.DB.batch([env.DB.prepare(BRAND_VERSION_SQL), all, env.DB.prepare(LEARNED_WORDS_SQL)]);
   const kept = (v.results[0] as { version: number } | undefined)?.version;
   const brands = rows.results as BrandRow[];
-  brandList = kept === undefined ? null : { version: kept, brands };
-  return { brands, version: kept ?? null };
+  const lineWords = new Set((words.results as { word: string }[]).map((w) => w.word));
+  brandList = kept === undefined ? null : { version: kept, brands, lineWords };
+  return { brands, lineWords, version: kept ?? null };
 }
 
 // Null before migration 0013 has run (no table, or no row); other errors are thrown
@@ -434,7 +459,7 @@ async function keepNewBrands(env: Pick<Env, "DB">, startVersion: number | null, 
   // Checked again after the wait, in case another scrape in this isolate reloaded the list
   if (brandList?.version !== startVersion) return;
   brandList = now === startVersion + created.length
-    ? { version: now, brands: [...brandList.brands, ...created] }
+    ? { ...brandList, version: now, brands: [...brandList.brands, ...created] }
     : null;
 }
 
@@ -449,10 +474,10 @@ async function linkBrandsToStore(
   env: Pick<Env, "DB">, store: StoreForBrandScrape, names: string[],
 ): Promise<{ linked: number; newBrands: number; collabs: number }> {
   const storeId = store.id;
-  const { brands, version } = await loadBrandList(env);
+  const { brands, lineWords, version } = await loadBrandList(env);
 
   // A merged-away brand's names lead to the brand it was merged into ("Fullcount" -> Full Count)
-  const lookup = buildBrandLookup<KnownBrand>(brands.filter((b) => b.merged_into_id === null));
+  const lookup = buildBrandLookup<KnownBrand>(brands.filter((b) => b.merged_into_id === null), lineWords);
   const live = new Map(brands.filter((b) => b.merged_into_id === null).map((b) => [b.id, b]));
   for (const b of brands) {
     const survivor = b.merged_into_id !== null ? live.get(b.merged_into_id) : undefined;

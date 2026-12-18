@@ -12,6 +12,7 @@ import { mergeBrandInto, mergeStoreInto } from '../../worker/merge';
 import { upsertStores } from '../../worker/scraper';
 import { scrapeStoreBrands } from '../../worker/store-brands';
 import { backfillMatchKeys } from '../../worker/maintenance';
+import { learnLineWords } from '../../worker/line-words';
 
 vi.mock('~/components/StoreMap', () => ({ default: () => null }));
 
@@ -168,6 +169,41 @@ describe('planBrands', () => {
     const { auto, review } = planBrands([full, twin, red, red2], new Set());
     expect(auto).toEqual([expect.objectContaining({ tier: 'B1', survivor: expect.objectContaining({ id: full.id }), loser: expect.objectContaining({ id: twin.id }) })]);
     expect(review).toEqual([expect.objectContaining({ tier: 'R-brand' })]);
+  });
+
+  it('offers line, digit, typo and rejected-name copies of a pending brand for review', () => {
+    const cfcl = brand({ name: 'CFCL', review_status: null, match_key: 'cfcl' });
+    const womens = brand({ name: 'CFCL Womens', match_key: 'cfclwomens' });
+    const lefije = brand({ name: 'Lefije', match_key: 'lefije' });
+    const garbled = brand({ name: 'LEf1JE', match_key: 'lef1je' });
+    const kapital = brand({ name: 'Kapital', review_status: null, match_key: 'kapital' });
+    const typo = brand({ name: 'Kapitol', match_key: 'kapitol' });
+    const junya = brand({ name: 'Junya Watanabe', review_status: null, match_key: 'junyawatanabe' });
+    const junyaMan = brand({ name: 'Junya Watanabe Man', review_status: null, match_key: 'junyawatanabeman' });
+    const acg = brand({ name: 'Nike ACG', match_key: 'nikeacg' });
+    const nike = brand({ name: 'Nike', review_status: 'rejected', match_key: 'nike' });
+    const vintage = brand({ name: 'Vintage', review_status: 'rejected', match_key: 'vintage', review_note: 'Not a brand' });
+    const vintageLevis = brand({ name: "Vintage Levi's", match_key: 'vintagelevis' });
+    const { auto, review } = planBrands([cfcl, womens, lefije, garbled, kapital, typo, junya, junyaMan, acg, vintageLevis], new Set(),
+      { rejected: [nike, vintage] });
+    expect(auto).toEqual([]);
+    const got = review.map((p) => [p.tier, p.loser.id, p.survivor.id]);
+    expect(got).toEqual(expect.arrayContaining([
+      ['R-line', womens.id, cfcl.id], ['R-digits', garbled.id, lefije.id], ['R-typo', typo.id, kapital.id], ['R-rejected', acg.id, nike.id],
+    ]));
+    expect(review).toHaveLength(4); // two curated Junyas and a "Not a brand" reject are left alone
+    expect(review.find((p) => p.tier === 'R-line')?.reason).toContain('"womens"');
+
+    const dismissed = new Set([pairKey('brand', womens.id, cfcl.id)]);
+    expect(planBrands([cfcl, womens], dismissed).review).toEqual([]);
+  });
+
+  it('uses learned words for line copies', () => {
+    const cfcl = brand({ name: 'CFCL', review_status: null, match_key: 'cfcl' });
+    const k = brand({ name: 'CFCL Kintsugi', match_key: 'cfclkintsugi' });
+    expect(planBrands([cfcl, k], new Set()).review).toEqual([]);
+    expect(planBrands([cfcl, k], new Set(), { lineWords: new Set(['kintsugi']) }).review)
+      .toEqual([expect.objectContaining({ tier: 'R-line' })]);
   });
 
   it('reviews twins matched only by a suffix run into the name', () => {
@@ -544,5 +580,29 @@ describe('admin duplicates page', () => {
     expect(data.counts.auto).toBe(0);
     expect(await act({ _action: 'run_auto' })).toMatchObject({ ok: true, message: expect.stringContaining('merged 0 pairs') });
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM stores WHERE merged_into_id IS NOT NULL`).first()).toEqual({ n: 0 });
+  });
+});
+
+describe('learnLineWords', () => {
+  it("counts each merge's extra words once, reads only newer merges, and moves the brands version at two", async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'CFCL', 'cfcl', '[]'), (2, 'Shwood', 'shwood', '[]')`).run();
+    const merge = (copy: string, survivor: number) => db.prepare(`INSERT INTO merges (kind, loser_id, survivor_id, tier, method, snapshot)
+      VALUES ('brand', 99, ?, 'manual', 'admin', json_object('brand', json_object('name', ?)))`).bind(survivor, copy).run();
+    const version = async () => (await db.prepare(`SELECT version FROM data_versions WHERE name = 'brands'`).first<any>()).version;
+    await merge('CFCL Kintsugi', 1);
+    await merge('CFCL Womens', 1);          // a known line word: not counted
+    await merge('Shwood Kintsugi Kintsugi', 2);
+    const before = await version();
+    expect(await learnLineWords(env)).toEqual({ merges: 3, words: 1 });
+    expect(await db.prepare(`SELECT word, merges FROM brand_line_words`).all<any>().then((r) => r.results))
+      .toEqual([{ word: 'kintsugi', merges: 2 }]);
+    expect(await version()).toBe(before + 1);
+
+    expect(await learnLineWords(env)).toEqual({ merges: 0, words: 0 }); // nothing new
+    await merge('Shwood Kintsugi', 2);
+    await learnLineWords(env);
+    expect(await db.prepare(`SELECT merges FROM brand_line_words WHERE word = 'kintsugi'`).first<any>()).toEqual({ merges: 3 });
+    expect(await version()).toBe(before + 1); // already past two: matching is unchanged
   });
 });

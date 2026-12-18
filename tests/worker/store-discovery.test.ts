@@ -928,15 +928,34 @@ describe('brand lookup', () => {
     expect(findKnownBrand('Merz b. Schwanen', buildBrandLookup([brand(6, 'MerzbSchwanen')]))?.id).toBe(6);
   });
 
-  it('matches one typo only against a single curated brand of eight letters or more', () => {
-    const lookup = buildBrandLookup([brand(1, 'Full Count'), brand(2, 'Kapitalism', 'pending'), brand(3, 'Salomon'), brand(4, "Buzz Rickson's")]);
+  it('matches one typo only against a single curated or pending brand of eight letters or more', () => {
+    const lookup = buildBrandLookup([brand(1, 'Full Count'), brand(2, 'Kapitalism', 'pending'), brand(3, 'Salomon'), brand(4, "Buzz Rickson's"),
+      brand(5, 'Hopeless', 'rejected'), brand(6, 'Maker 100', 'pending')]);
     expect(findKnownBrand('Fullcont', lookup, { nearMiss: true })?.id).toBe(1);
     expect(findKnownBrand('Buzz Rickson', lookup, { nearMiss: true })?.id).toBe(4);
     expect(findKnownBrand('Fullcont', lookup)).toBeUndefined();
-    expect(findKnownBrand('Kapitalisn', lookup, { nearMiss: true })).toBeUndefined(); // only near a pending brand
+    expect(findKnownBrand('Kapitalisn', lookup, { nearMiss: true })?.id).toBe(2);
+    expect(findKnownBrand('Hopelesss', lookup, { nearMiss: true })).toBeUndefined(); // not near a rejected brand
+    expect(findKnownBrand('Maker 101', lookup, { nearMiss: true })).toBeUndefined(); // digits are lines, not typos
     expect(findKnownBrand('Salmon', lookup, { nearMiss: true })).toBeUndefined();     // too short
     const twoNear = buildBrandLookup([brand(1, 'Stevenson'), brand(2, 'Stevensen')]);
     expect(findKnownBrand('Stevensan', twoNear, { nearMiss: true })).toBeUndefined();
+  });
+
+  it("finds a brand without a line's words, by digits read as letters, and by learned words", () => {
+    const lookup = buildBrandLookup([brand(1, 'CFCL'), brand(2, 'Shwood Eyewear', 'pending'), brand(3, 'Sugar Cane'), brand(4, 'Clarks'),
+      brand(5, 'Finamore'), brand(6, 'Lefije', 'pending'), brand(7, 'Junya Watanabe'), brand(8, 'Junya Watanabe Man'), brand(9, 'Alden')]);
+    expect(findKnownBrand('CFCL Womens', lookup)?.id).toBe(1);
+    expect(findKnownBrand('Shwood', lookup)?.id).toBe(2);                 // the pending brand's own line key
+    expect(findKnownBrand('Sugar Cane & Co.', lookup)?.id).toBe(3);
+    expect(findKnownBrand('C Clarks', lookup)?.id).toBe(4);
+    expect(findKnownBrand('Finamore 1925', lookup)?.id).toBe(5);
+    expect(findKnownBrand('Alden for The Bureau', lookup)?.id).toBe(9);
+    expect(findKnownBrand('LEf1JE', lookup)?.id).toBe(6);
+    expect(findKnownBrand('Junya Watanabe Man', lookup)?.id).toBe(8);     // an exact match comes first
+    expect(findKnownBrand('CFCL Kintsugi', lookup)).toBeUndefined();
+    const learned = buildBrandLookup([brand(1, 'CFCL')], new Set(['kintsugi']));
+    expect(findKnownBrand('CFCL Kintsugi', learned)?.id).toBe(1);
   });
 
   it('measures one edit', () => {

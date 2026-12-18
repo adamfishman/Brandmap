@@ -107,7 +107,10 @@ const FUSED_BRAND_SUFFIXES = ["clothing", "apparel", "company", "official", "stu
 // Brand key with the word breaks removed too: "Full Count" = "Fullcount",
 // "Merz b. Schwanen" = "MerzbSchwanen". Stored as brands.match_key.
 export function brandMatchKey(name: string): string | null {
-  const words = brandWordKey(name).split("-");
+  return joinBrandWords(brandWordKey(name).split("-"));
+}
+
+function joinBrandWords(words: string[]): string | null {
   const last = words[words.length - 1];
   const fused = FUSED_BRAND_SUFFIXES.find((s) => last.endsWith(s));
   // At least three letters left, so the brand's own name is still there
@@ -122,6 +125,83 @@ export function brandMatchKey(name: string): string | null {
 // only a suffix run into the name matched them: "MINEDENIM" and "MINE" may be different brands.
 export function sameBrandSpelling(a: string, b: string): boolean {
   return brandWordKey(a).replace(/-/g, "") === brandWordKey(b).replace(/-/g, "");
+}
+
+// ── Brand lines ──────────────────────────────────────────────
+
+// Trailing words that name a line, a range or the company rather than the brand: stores list
+// "CFCL Womens", "Red Wing Shoes", "J.Press Originals", "Sugar Cane & Co." for brands we have.
+// Learned words (brand_line_words, from past merges) are added to these.
+export const LINE_WORDS: ReadonlySet<string> = new Set([
+  "mens", "men", "womens", "women", "woman", "man", "ladies", "kids", "kid", "boys", "girls", "unisex", "homme", "femme",
+  "shoes", "shoe", "boots", "footwear", "socks", "eyewear", "eyeglasses", "sunglasses", "knitwear", "knit", "knits",
+  "leather", "leathers", "hats", "bags", "sportswear", "workwear", "outerwear", "accessories",
+  "originals", "original", "archive", "archives", "limited", "edition", "running", "golf", "collection",
+  "preorder", "preorders", "pre", "order", "orders", "sale", "sales", "event",
+  "bros", "brothers", "sons", "co", "company", "ltd", "inc", "mfg", "clothing", "apparel", "woolen", "mills",
+]);
+const SEASON_CODE = /^(aw|ss|fw|sp|su|fa|pf|ho)\d{2,4}$/;
+const YEAR = /^(18|19|20)\d{2}$/;
+const NO_WORDS: ReadonlySet<string> = new Set();
+
+// The brand a line's name belongs to, as a match key: "CFCL Womens" -> "cfcl", "Finamore 1925" ->
+// "finamore", "Alden for The Bureau" -> "alden", "Chimala (Noriko Machida)" -> "chimala", "Coherence
+// AW26 Sales Event" -> "coherence", and a store's index letter: "C Clarks" -> "clarks". Null when
+// nothing was dropped or too little is left, so it's only ever a second try after brandMatchKey.
+export function brandLineKey(name: string, learned: ReadonlySet<string> = NO_WORDS): string | null {
+  const trimmed = name.replace(/\([^)]*\)/g, " ").replace(/^(.*\S)\s+(?:for|by)\s+\S.*$/i, "$1");
+  const words = brandWordKey(trimmed).split("-").filter(Boolean);
+  // brandWordKey has already dropped a last "co": "Sugar Cane & Co." is "sugar-cane-and" here
+  if (words.length > 1 && words[words.length - 1] === "and") words.pop();
+  if (words.length > 1 && words[0].length === 1 && words[1].startsWith(words[0])) words.shift();
+  const isLine = (w: string) => LINE_WORDS.has(w) || learned.has(w) || SEASON_CODE.test(w) || YEAR.test(w);
+  while (words.length > 1 && isLine(words[words.length - 1])) {
+    words.pop();
+    // "and" is only dropped with the word after it: "Morris and Sons", "Sugar Cane and Co"
+    if (words.length > 1 && words[words.length - 1] === "and") words.pop();
+  }
+  const key = words.length ? joinBrandWords(words) : null;
+  if (!key || key.length < 3) return null;
+  return key === brandMatchKey(name) ? null : key;
+}
+
+// A store's styled letters read as digits: "LEf1JE" -> "lefije", "NEU1RALWORKS" -> "neutralworks".
+// Only a digit between two letters is read, so "Finamore 1925" and "NN07" give nothing. At most
+// a few readings, each a match key to look up.
+const DIGIT_LETTERS: Record<string, string[]> = { "1": ["l", "i", "t", "r"], "0": ["o"], "5": ["s"] };
+export function digitReadings(key: string): string[] {
+  if (!/[a-z][015][a-z]/.test(key)) return [];
+  let out = [""];
+  for (let i = 0; i < key.length; i++) {
+    const c = key[i];
+    const between = /[a-z]/.test(key[i - 1] ?? "") && /[a-z]/.test(key[i + 1] ?? "");
+    const options = between && DIGIT_LETTERS[c] ? DIGIT_LETTERS[c] : [c];
+    out = out.flatMap((p) => options.map((o) => p + o));
+    if (out.length > 16) return [];
+  }
+  return out.filter((k) => k !== key);
+}
+
+// The words a merged-away copy had after its brand's name: "RED WING SHOES WOMEN" merged into
+// "Red Wing" gives ["shoes", "women"]. Empty when the copy doesn't start with the brand's words
+// or adds anything but one or two plain words.
+export function extraLineWords(copy: string, brand: string): string[] {
+  const c = brandWordKey(copy).split("-").filter(Boolean);
+  const b = brandWordKey(brand).split("-").filter(Boolean);
+  if (!b.length || c.length <= b.length || c.length > b.length + 2 || b.some((w, i) => c[i] !== w)) return [];
+  const extra = c.slice(b.length);
+  return extra.every((w) => /^[a-z]{3,15}$/.test(w)) ? extra : [];
+}
+
+// Levenshtein distance <= 1
+export function withinOneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1) return false;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  let i = 0;
+  while (i < s.length && s[i] === l[i]) i++;
+  // Substitution when the lengths match, else the longer string's extra character
+  return s.length === l.length ? s.slice(i + 1) === l.slice(i + 1) : s.slice(i) === l.slice(i + 1);
 }
 
 // ── Cities ───────────────────────────────────────────────────
