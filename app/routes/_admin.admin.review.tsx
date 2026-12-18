@@ -91,8 +91,9 @@ export async function action({ request, context }: ActionFunctionArgs) {
       return { ok: true, message: `Rejected ${n} set-aside name${n === 1 ? "" : "s"}. They're listed under rejected brands if you need one back.` };
     }
     case "rank_leads": {
-      // Reads every store and link (about 190k rows on production), so only on request
-      await rankPendingBrands(env);
+      // Recounts every pending brand, not only the changed ones (well over 100k rows read on
+      // production), so only on request
+      await rankPendingBrands(env, { full: true });
       return { ok: true, message: "Ranked every waiting brand again." };
     }
     case "queue_research": {

@@ -182,8 +182,8 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   await runMaintenanceBatch(env, "store_brands", { maxItems: 40, maxMs: 3 * 60_000 });
   await queueMaintenance(env, "websites", 25);
   await queueMaintenance(env, "enrich_brands", 100);
-  // Discovered brands, best leads first, so the review page shows them scored. Ranking reads
-  // every store and link, so it runs here once a day rather than on each review page load.
+  // Discovered brands, best leads first, so the review page shows them scored. Only brands
+  // whose counts could have changed since last night are recounted (worker/brand-triage.ts).
   try {
     await rankPendingBrands(env);
   } catch (e) {
