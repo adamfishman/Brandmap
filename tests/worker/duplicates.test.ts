@@ -199,6 +199,20 @@ describe('text fixes', () => {
     const b = brand({ name: 'Ebbet&#39;s Field', match_key: 'ebbet39sfield' });
     expect(fixBrandText([b])).toEqual([{ kind: 'brand', id: b.id, name: "Ebbet's Field", set: { name: "Ebbet's Field", match_key: 'ebbetsfield' } }]);
   });
+
+  it('moves a street address run into a name to the address, so the name keys like its twin', () => {
+    const glued = store({ name: 'Blue Owl Workshop 124 NW Canal St, Suite 1', city: 'Seattle', country: 'US', match_key: 'blueowlworkshop124nwcanalstsuite1', city_key: 'seattle' });
+    const hasAddress = store({ name: 'Mildblend Supply Co. 1342 N Milwaukee Ave', city: 'Chicago', country: 'US', address: '1342 N. Milwaukee Avenue' });
+    expect(fixStoreText([glued, hasAddress])).toEqual([
+      { kind: 'store', id: glued.id, name: 'Blue Owl Workshop',
+        set: { name: 'Blue Owl Workshop', address: '124 NW Canal St, Suite 1', match_key: 'blueowlworkshop', city_key: 'seattle' } },
+      // An address already there is kept
+      { kind: 'store', id: hasAddress.id, name: 'Mildblend Supply Co.',
+        set: { name: 'Mildblend Supply Co.', match_key: 'mildblendsupply', city_key: 'chicago' } },
+    ]);
+    // A second run has nothing left to fix
+    expect(fixStoreText([glued, hasAddress])).toEqual([]);
+  });
 });
 
 // ─── merging ──────────────────────────────────────────────────

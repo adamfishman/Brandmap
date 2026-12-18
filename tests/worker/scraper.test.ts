@@ -3,7 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import {
-  scrapeBrand, upsertStore, upsertStores, matchGuessedPlace, slugify, storeSlug, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
+  scrapeBrand, upsertStore, upsertStores, matchGuessedPlace, matchBySite, slugify, storeSlug, parseStoreArray, parseStockistsList, stripTags, splitPageText, dedupeStores, PAGE_PART_CHARS, MAX_PAGE_PARTS,
 } from '../../worker/scraper';
 import type { StoreCandidate } from '../../worker/scraper';
 
@@ -512,6 +512,55 @@ describe('upsertStores', () => {
     // 150 stores and 300 slugs: two candidate lookups, then two insert and two link batches
     expect(batch).toHaveBeenCalledTimes(4);
     expect(prepare.mock.calls.filter(([sql]) => String(sql).includes('json_each'))).toHaveLength(2);
+  });
+});
+
+describe('upsertStores matching by website', () => {
+  async function setup() {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Kardo', 'kardo', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key, website_url)
+      VALUES (35, 'City Workshop Men''s Supply Co', 'city-workshop-men-s-supply-co-maplewood', 'Maplewood', 'NJ', 'US', 'cityworkshopmenssupply', 'maplewood', 'https://cityworkshopmsc.com/'),
+             (60, 'Wittmore Silver Lake', 'wittmore-silver-lake-los-angeles', 'Los Angeles', 'CA', 'US', 'wittmoresilverlake', 'losangeles', 'https://wittmore.com'),
+             (61, 'Wittmore Larchmont', 'wittmore-larchmont-los-angeles', 'Los Angeles', 'CA', 'US', 'wittmorelarchmont', 'losangeles', 'https://wittmore.com'),
+             (70, 'Mildblend', 'mildblend-chicago', 'Chicago', 'IL', 'US', 'mildblend', 'chicago', 'https://mildblend.com')`).run();
+    return { db, env };
+  }
+  const count = async (db: D1Database) => (await db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>())!.n;
+
+  it('links a shorter name with the same website and city to the shop\'s row', async () => {
+    const { db, env } = await setup();
+    expect(await upsertStores(env, 1, [{ name: 'City Workshop', city: 'Maplewood', state_region: 'NJ', country: 'US', website_url: 'https://www.cityworkshopmsc.com' }])).toBe(1);
+    expect(await count(db)).toBe(4);
+    expect(await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1`).first('store_id')).toBe(35);
+  });
+
+  it('links a longer name, with its street address split off, to the shop\'s row', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'Mildblend Supply Co. 1342 N Milwaukee Ave', city: 'Chicago', country: 'US', website_url: 'https://mildblend.com/' }]);
+    expect(await count(db)).toBe(4);
+    expect(await db.prepare(`SELECT store_id FROM brand_stores WHERE brand_id = 1`).first('store_id')).toBe(70);
+  });
+
+  it('keeps a new row, logged for review, when several branches share the site', async () => {
+    const { db, env } = await setup();
+    await upsertStores(env, 1, [{ name: 'Wittmore', city: 'Los Angeles', country: 'US', website_url: 'https://wittmore.com' }]);
+    expect(await count(db)).toBe(5);
+    const logged = await db.prepare(`SELECT candidate_id, reason FROM store_match_candidates ORDER BY candidate_id`).all();
+    expect(logged.results).toEqual([{ candidate_id: 60, reason: 'same website and city' }, { candidate_id: 61, reason: 'same website and city' }]);
+  });
+
+  it('needs the same website and the same city', () => {
+    const row: StoreCandidate = { id: 35, name: 'City Workshop Men\'s Supply Co', slug: 'x', city: 'Maplewood', country: 'US', active: 1,
+      match_key: 'cityworkshopmenssupply', city_key: 'maplewood', lat: null, lng: null, website_url: 'https://cityworkshopmsc.com/' };
+    const store = { name: 'City Workshop', city: 'Maplewood', country: 'US', website_url: 'https://cityworkshopmsc.com' };
+    expect(matchBySite([row], store).match?.id).toBe(35);
+    expect(matchBySite([row], { ...store, website_url: 'https://other.com' }).match).toBeNull();
+    expect(matchBySite([row], { ...store, website_url: undefined }).match).toBeNull();
+    expect(matchBySite([row], { ...store, city: 'Newark' }).match).toBeNull();
+    expect(matchBySite([{ ...row, active: 0 }], store).match).toBeNull();
+    // Not a name inside the other: two different shops on one host
+    expect(matchBySite([row], { ...store, name: 'Workshop City' }).match).toBeNull();
   });
 });
 

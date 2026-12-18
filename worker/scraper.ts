@@ -10,7 +10,8 @@ import type { Env } from "./index";
 import { finishScrapeLog, markScrapeRunning, startScrapeLog, type ScrapeStatus } from "./scrape-log";
 import { callAi } from "./ai";
 import { errorMessage, isStopError } from "./ai-models";
-import { safeHttpUrl } from "../app/lib/url";
+import { hostOf, safeHttpUrl } from "../app/lib/url";
+import { splitStreetAddress } from "../app/lib/street-address";
 import { normalizeCountry, normalizeLocation, normalizeRegion } from "../app/lib/geo.server";
 import { cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey } from "../app/lib/match";
 import { parseAreaTables, type AreaTables, type UnplacedStore } from "./area-tables";
@@ -696,6 +697,14 @@ function cleanScrapedText(store: ScrapedStore): ScrapedStore {
   return out;
 }
 
+// A name with the street address run into it ("Blue Owl Workshop 124 NW Canal St") keys as a
+// shop of its own: split the address off, into the address field if that's empty
+function withAddressSplitOff(store: ScrapedStore): ScrapedStore {
+  const split = store.name ? splitStreetAddress(store.name) : null;
+  if (!split) return store;
+  return { ...store, name: split.name, address: store.address?.trim() ? store.address : split.address };
+}
+
 // ─────────────────────────────────────────────────────────────
 // UPSERT stores + brand_store links
 // ─────────────────────────────────────────────────────────────
@@ -709,6 +718,7 @@ export type StoreCandidate = {
   phone?: string | null;
   merged_into_id?: number | null;
   state_region?: string | null;
+  website_url?: string | null;
 };
 
 // An ambiguous match: the scraped store was saved as a new row, and these may be the same shop
@@ -725,7 +735,7 @@ export async function upsertStores(
   // Sources disagree on "US" vs "United States", "Tokyo" vs "13"; store ISO codes
   const stores = scraped.map((s) => {
     const { country, state_region } = normalizeLocation(s);
-    const store = { ...s, country, state_region: state_region ?? undefined };
+    const store = { ...withAddressSplitOff(s), country, state_region: state_region ?? undefined };
     return {
       store,
       slug: storeSlug(store.name, store.city),
@@ -758,6 +768,11 @@ export async function upsertStores(
     if (!result.match && key && listedOnce.has(`${key}|${store.country ?? ""}`)) {
       result.match = matchGuessedPlace(candidates, store, linked);
     }
+    if (!result.match) {
+      const site = matchBySite(candidates, store);
+      if (site.match) result.match = site.match;
+      else if (site.ambiguous?.length && !result.ambiguous?.length) Object.assign(result, site);
+    }
     if (result.match) {
       const id = result.match.merged_into_id ?? result.match.id;
       if (id > 0 && (store.address || store.postal_code || store.phone) && !details.has(id)) details.set(id, store);
@@ -766,7 +781,7 @@ export async function upsertStores(
     const candidate: StoreCandidate = {
       id: 0, name: store.name, slug, city: store.city ?? null, country: store.country ?? null, active: 1,
       match_key: key, city_key: ck, lat: store.lat ?? null, lng: store.lng ?? null, phone: store.phone ?? null,
-      state_region: store.state_region ?? null,
+      state_region: store.state_region ?? null, website_url: safeHttpUrl(store.website_url),
     };
     candidates.push(candidate);
     pending.push({ candidate, store });
@@ -842,7 +857,7 @@ function chunks<T>(items: T[], size: number): T[][] {
 // The slug-prefix part costs about 4 reads a slug, most of the query, and only finds rows
 // without a key, which the nightly backfill keys within a day (none, or a handful, on
 // production). So it runs only when one row without a key exists, which costs one read.
-const CANDIDATE_COLUMNS = "s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id, s.state_region";
+const CANDIDATE_COLUMNS = "s.id, s.name, s.slug, s.city, s.country, s.active, s.match_key, s.city_key, s.lat, s.lng, s.phone, s.merged_into_id, s.state_region, s.website_url";
 
 async function loadStoreCandidates(
   env: Env, stores: { store: ScrapedStore; slug: string; key: string | null }[], placesGuessed = false,
@@ -860,6 +875,19 @@ async function loadStoreCandidates(
     // time ("Soho Roppongi" in Minato) give two keys, so only the name finds the old row
     const cityless = [...new Set(chunk.filter(({ store }) => placesGuessed || !cityKey(store.city))
       .map(({ store }) => slugify(store.name)).filter(Boolean))];
+    // For matchBySite, a store with a website and a city meets the shop's rows under a longer
+    // name ("City Workshop" / "City Workshop Men's Supply Co": slug prefix) or a shorter one
+    // (the first words of its name with the city: an exact slug)
+    for (const { store } of chunk) {
+      if (!hostOf(store.website_url) || !cityKey(store.city) || NON_LATIN_LETTER.test(store.name)) continue;
+      const words = slugify(store.name).split("-").filter(Boolean);
+      if (words.join("").length >= 4) cityless.push(words.join("-"));
+      for (let n = words.length - 1; n >= 1; n--) {
+        const prefix = words.slice(0, n);
+        if (prefix.join("").length < 4) break;
+        slugs.push(slugify(`${prefix.join("-")}-${store.city}`));
+      }
+    }
     const { results } = await env.DB.prepare(
       `WITH k AS (SELECT value FROM json_each(?)), j AS (SELECT value FROM json_each(?)), p AS (SELECT value FROM json_each(?))
        SELECT ${CANDIDATE_COLUMNS} FROM k CROSS JOIN stores s ON s.match_key = k.value
@@ -963,6 +991,31 @@ export function matchExistingStore(
   if (compatible.length > 1) {
     return { match: null, ambiguous: compatible.slice(0, 5), reason: ck ? "candidates have no city" : "no city to compare" };
   }
+  return { match: null };
+}
+
+// A shop under a longer or shorter form of its name ("City Workshop" / "City Workshop Men's
+// Supply Co"): the one active row with the same website and city whose name key starts with
+// the other. Several such rows are a chain's branches on one site ("Wittmore" / "Wittmore
+// Silver Lake" / "Wittmore Larchmont"), so they're logged for review instead.
+export function matchBySite(candidates: StoreCandidate[], store: ScrapedStore): StoreMatch {
+  const host = hostOf(store.website_url);
+  const ck = cityKey(store.city);
+  const key = storeMatchKey(store.name, store.city);
+  if (!host || !ck || !key) return { match: null };
+  const country = (normalizeCountry(store.country) ?? store.country ?? "").trim().toUpperCase();
+  const rows = candidates.filter((s) => {
+    if (!s.active || hostOf(s.website_url) !== host) return false;
+    if ((s.city_key ?? cityKey(s.city)) !== ck) return false;
+    const sKey = s.match_key ?? storeMatchKey(s.name, s.city);
+    if (!sKey || sKey === key) return false;
+    const [short, long] = sKey.length <= key.length ? [sKey, key] : [key, sKey];
+    if (short.length < 4 || !long.startsWith(short)) return false;
+    const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toUpperCase();
+    return !country || !sCountry || country === sCountry;
+  });
+  if (rows.length === 1) return { match: rows[0] };
+  if (rows.length > 1) return { match: null, ambiguous: rows.slice(0, 5), reason: "same website and city" };
   return { match: null };
 }
 
