@@ -318,6 +318,168 @@ describe('pending leads and research queue', () => {
     expect((code.match(/COUNT\(\s*DISTINCT/gi) ?? []).length).toBeLessThanOrEqual(2);
   });
 
+  describe('nightly ranking of changed leads only', () => {
+    const leadRows = (db: D1Database) => db.prepare(`SELECT * FROM brand_leads ORDER BY brand_id`).all().then((r) => r.results);
+    const dirtyCount = (db: D1Database) => db.prepare(`
+      SELECT (SELECT COUNT(*) FROM lead_dirty_brands) + (SELECT COUNT(*) FROM lead_dirty_stores) + (SELECT COUNT(*) FROM lead_dirty_hosts) AS n
+    `).first<number>('n');
+
+    // A small world: chains sharing a website, single shops, map-only "websites", curated and
+    // pending brands, every pending brand linked to a few stores
+    async function world(db: D1Database) {
+      const site = (i: number) => [null, 'https://www.chain-a.example/', 'http://chain-b.example/shop', 'https://maps.google.com/?q=x', `https://shop${i}.example`][i % 5];
+      for (let i = 1; i <= 16; i++) {
+        await db.prepare(`INSERT INTO stores (id, name, slug, country, website_url) VALUES (?, ?, ?, ?, ?)`)
+          .bind(i, `Shop ${String.fromCharCode(64 + i)}`, `s${i}`, i % 3 ? 'US' : 'JP', site(i)).run();
+      }
+      for (let b = 1; b <= 6; b++) {
+        await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (?, ?, ?, '[]')`).bind(b, `Curated ${b}`, `c${b}`).run();
+        for (let i = b; i <= 16; i += b + 1) await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (?, ?)`).bind(b, i).run();
+      }
+      for (let b = 10; b < 30; b++) {
+        await pending(db, b, `Label ${b}`, [1 + (b % 16), 1 + ((b * 7) % 16), 1 + ((b * 3) % 16)].filter((v, i, a) => a.indexOf(v) === i));
+      }
+    }
+
+    // Every kind of change the triggers watch, picked by a seeded generator
+    async function randomChange(db: D1Database, rand: () => number) {
+      const pick = (n: number) => 1 + Math.floor(rand() * n);
+      const brand = () => (rand() < 0.3 ? pick(6) : 9 + pick(20));
+      switch (Math.floor(rand() * 11)) {
+        case 0: await db.prepare(`INSERT OR IGNORE INTO brand_stores (brand_id, store_id) SELECT ?, id FROM stores WHERE id = ?`).bind(brand(), pick(16)).run(); break;
+        case 1: await db.prepare(`DELETE FROM brand_stores WHERE id = (SELECT id FROM brand_stores ORDER BY random() LIMIT 1)`).run(); break;
+        case 2: await db.prepare(`UPDATE brands SET review_status = NULL, active = 1 WHERE id = ?`).bind(brand()).run(); break;
+        case 3: await db.prepare(`UPDATE brands SET review_status = 'rejected', active = 0 WHERE id = ?`).bind(brand()).run(); break;
+        case 4: await db.prepare(`UPDATE brands SET review_status = 'pending', active = 0 WHERE id = ?`).bind(brand()).run(); break;
+        case 5: {
+          // A merge: links repointed to the kept brand, the copy marked merged
+          const [from, to] = [brand(), brand()];
+          if (from === to) break;
+          await db.prepare(`UPDATE OR IGNORE brand_stores SET brand_id = ? WHERE brand_id = ?`).bind(to, from).run();
+          await db.prepare(`DELETE FROM brand_stores WHERE brand_id = ?`).bind(from).run();
+          await db.prepare(`UPDATE brands SET merged_into_id = ?, active = 0 WHERE id = ?`).bind(to, from).run();
+          break;
+        }
+        case 6: await db.prepare(`UPDATE stores SET website_url = ? WHERE id = ?`)
+          .bind(['https://chain-a.example', 'https://new.example/x', null, 'https://instagram.com/x'][pick(4) - 1], pick(16)).run(); break;
+        case 7: await db.prepare(`UPDATE stores SET country = CASE country WHEN 'US' THEN 'JP' ELSE 'US' END WHERE id = ?`).bind(pick(16)).run(); break;
+        case 8: await db.prepare(`UPDATE stores SET name = 'A ' || name WHERE id = ?`).bind(pick(16)).run(); break;
+        case 9: await db.prepare(`DELETE FROM stores WHERE id = ?`).bind(pick(16)).run(); break;
+        case 10: {
+          const id = 100 + pick(900);
+          if (!(await row(db, id))) await pending(db, id, `New ${id}`, [pick(16)]);
+          break;
+        }
+      }
+    }
+
+    it('after any mix of changes, matches a full ranking', async () => {
+      let seedValue = 7;
+      const rand = () => ((seedValue = (seedValue * 1103515245 + 12345) % 2147483648) / 2147483648);
+      for (let run = 0; run < 12; run++) {
+        const { db, env } = freshEnv();
+        await world(db);
+        expect(await rankPendingBrands(env)).toEqual({ full: true });
+        for (let night = 0; night < 4; night++) {
+          for (let i = 0; i < 1 + Math.floor(rand() * 6); i++) await randomChange(db, rand);
+          expect(await rankPendingBrands(env)).toEqual({ full: false });
+          expect(await dirtyCount(db)).toBe(0);
+          const nightly = await leadRows(db);
+          await rankPendingBrands(env, { full: true });
+          expect(nightly, `run ${run}, night ${night}`).toEqual(await leadRows(db));
+        }
+      }
+    });
+
+    it('recounts only the brands whose counts could have changed', async () => {
+      const { db, env } = freshEnv();
+      await seed(db);
+      await db.prepare(`INSERT INTO stores (id, name, slug) VALUES (4, 'Other Shop', 'other')`).run();
+      await pending(db, 10, 'Lonely Label', [3]);
+      await pending(db, 11, 'Anatomica', [1, 2]);
+      await pending(db, 12, 'Elsewhere', [4]);
+      await rankPendingBrands(env);
+      // Planted wrong counts show which rows a nightly ranking recounts
+      await db.prepare(`UPDATE brand_leads SET store_count = 99`).run();
+
+      // A new link for Lonely Label; Good Shop gets a curated brand, so Anatomica (stocked
+      // there) is recounted too; nothing touched Other Shop, so Elsewhere isn't
+      await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (10, 3)`).run().catch(() => {});
+      await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (10, 1)`).run();
+      await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (4, 'Yuketen 2', 'y2', '[]')`).run();
+      await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (4, 1)`).run();
+      expect(await rankPendingBrands(env)).toEqual({ full: false });
+      expect((await leadRows(db)).map((r: any) => [r.brand_id, r.store_count])).toEqual([[10, 2], [11, 2], [12, 99]]);
+
+      // Nothing changed since: nothing is recounted, and the only write is the ranking time
+      const n0 = await db.prepare(`SELECT total_changes() AS n`).first<number>('n');
+      await rankPendingBrands(env);
+      expect(await db.prepare(`SELECT total_changes() AS n`).first('n')).toBe(n0! + 1);
+    });
+
+    it('recounts a whole chain when one branch changes, and the branches a store left', async () => {
+      const { db, env } = freshEnv();
+      await seed(db);
+      for (const id of [4, 5]) {
+        await db.prepare(`INSERT INTO stores (id, name, slug, website_url) VALUES (?, ?, ?, 'https://chain.example')`).bind(id, `Chain ${id}`, `c${id}`).run();
+      }
+      await pending(db, 20, 'At Branch 5', [5]);
+      await pending(db, 21, 'At Good Shop', [1]);
+      await rankPendingBrands(env);
+      expect((await leadRows(db)).map((r: any) => [r.brand_id, r.good_store_count])).toEqual([[20, 0], [21, 1]]);
+
+      // Branch 4 starts carrying three curated brands: the chain now counts as a good store
+      for (const brand of [1, 2, 3]) await db.prepare(`INSERT INTO brand_stores (brand_id, store_id) VALUES (?, 4)`).bind(brand).run();
+      await rankPendingBrands(env);
+      expect((await leadRows(db)).map((r: any) => [r.brand_id, r.good_store_count])).toEqual([[20, 1], [21, 1]]);
+
+      // Branch 4 gets its own website: branch 5 is left without the curated brands
+      await db.prepare(`UPDATE stores SET website_url = 'https://branch4.example' WHERE id = 4`).run();
+      await rankPendingBrands(env);
+      expect((await leadRows(db)).map((r: any) => [r.brand_id, r.good_store_count])).toEqual([[20, 0], [21, 1]]);
+
+      // Back on the chain's website, then closed: the same for the branch left behind
+      await db.prepare(`UPDATE stores SET website_url = 'https://www.chain.example/' WHERE id = 4`).run();
+      await rankPendingBrands(env);
+      expect((await leadRows(db)).map((r: any) => [r.brand_id, r.good_store_count])).toEqual([[20, 1], [21, 1]]);
+      await db.prepare(`DELETE FROM stores WHERE id = 4`).run();
+      await rankPendingBrands(env);
+      expect((await leadRows(db)).map((r: any) => [r.brand_id, r.good_store_count])).toEqual([[20, 0], [21, 1]]);
+    });
+
+    it('runs a full ranking first after the change notes start, and on request', async () => {
+      const { db, env } = freshEnv();
+      await seed(db);
+      await pending(db, 10, 'Lonely Label', [3]);
+      // As after migration 0020: a ranking ran, but no full one since the notes started
+      await db.prepare(`INSERT INTO lead_rankings (id, ranked_at) VALUES (1, '2026-12-18 04:00:00')`).run();
+      await db.prepare(`DELETE FROM lead_dirty_brands`).run();
+      expect(await rankPendingBrands(env)).toEqual({ full: true });
+      expect(await leadRows(db)).toEqual([
+        { brand_id: 10, store_count: 1, good_store_count: 0, us_store_count: 1, store_names: 'General Store' },
+      ]);
+      expect(await rankPendingBrands(env)).toEqual({ full: false });
+      expect(await rankPendingBrands(env, { full: true })).toEqual({ full: true });
+      expect(await db.prepare(`SELECT full_ranked_at IS NOT NULL AS ok FROM lead_rankings`).first('ok')).toBe(1);
+    });
+
+    it('reads only by index: no pass over every brand, store or link', async () => {
+      // What D1 reads follows the plan: a SCAN of brands, stores or brand_stores reads every
+      // row, a SEARCH only the rows it needs. The notes and the query's own working tables are
+      // the only things the nightly ranking may scan.
+      const { db, env } = freshEnv();
+      await db.prepare(`INSERT INTO lead_rankings (id, ranked_at, full_ranked_at) VALUES (1, 'x', 'x')`).run();
+      const prepare = vi.spyOn(db, 'prepare');
+      await rankPendingBrands(env);
+      const statements = prepare.mock.calls.map(([sql]) => String(sql)).filter((sql) => /lead_dirty|brand_leads/.test(sql));
+      expect(statements.length).toBeGreaterThan(2);
+      for (const sql of statements) {
+        const plan = (await db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all<{ detail: string }>()).results.map((r) => r.detail);
+        expect(plan.filter((d) => /^SCAN (brands|stores|brand_stores|brand_leads)\b|^SCAN (b|s|p|bs|cl|cb)$/.test(d)), sql).toEqual([]);
+      }
+    });
+  });
+
   it('puts strong and some leads at US shops first, in the list and the research queue', async () => {
     const { db, env } = freshEnv();
     await seed(db);

@@ -5,8 +5,9 @@
  * seen once at a general store is not. Names that are plainly not brands (gift cards, sale
  * pages, product categories, garbled store-page text) are set aside, never researched.
  *
- * The daily cron ranks every pending brand once and saves the counts to brand_leads (ranking
- * reads every store and link). The review page lists unresearched brands in that order, and
+ * The daily cron ranks pending brands and saves the counts to brand_leads, recounting only the
+ * brands whose counts could have changed since the last run (rankPendingBrands). The review
+ * page lists unresearched brands in that order, and
  * the cron sends the best few leads to the scrape queue for research (BRAND_RESEARCH_DAILY a
  * day), where enrichBrand scores each one for fit (worker/brand-enrich.ts).
  */
@@ -106,79 +107,123 @@ export interface PendingLead {
   lead: Lead;
 }
 
-// A chain's branches share one website, so stores are counted by retailer: the store's
-// website host, or the store itself when it has none (or only a map or social link).
-// Without this, one chain with dozens of branches put its whole range at the top.
-const HOST_SQL = `CASE WHEN instr(h, '/') > 0 THEN substr(h, 1, instr(h, '/') - 1) ELSE h END`;
-const RETAILER_CTES = `WITH hosts AS (
-      SELECT id, country, CASE WHEN h LIKE 'www.%' THEN substr(h, 5) ELSE h END AS h FROM (
-        SELECT id, country, replace(replace(lower(trim(website_url)), 'https://', ''), 'http://', '') AS h FROM stores)),
-    retailer AS (
-      SELECT id, country, CASE WHEN h = '' OR h IS NULL OR h LIKE '%google.%' OR h LIKE '%instagram.%' OR h LIKE '%facebook.%' OR h LIKE '%linktr.ee%'
-        THEN 'store:' || id ELSE ${HOST_SQL} END AS k FROM hosts),
-    store_quality AS (
-      SELECT bs.store_id, COUNT(*) AS curated FROM brand_stores bs JOIN brands c ON c.id = bs.brand_id
-      WHERE c.review_status IS NULL AND c.active = 1 AND c.merged_into_id IS NULL
-      GROUP BY bs.store_id),
-    retailer_quality AS (
-      SELECT r.k, MAX(sq.curated) AS curated FROM retailer r JOIN store_quality sq ON sq.store_id = r.id GROUP BY r.k)`;
-
 const PENDING_SQL = `b.review_status = 'pending' AND b.merged_into_id IS NULL AND NOT ${CLOSE_CALL_SQL}`;
 // Ranked: every pending brand, close calls included, so the review page can put close calls
 // stocked at US shops first from the saved counts
 const RANKED_SQL = `b.review_status = 'pending' AND b.merged_into_id IS NULL`;
 
-// Ranks every pending brand (unresearched leads and close calls) and saves its counts to brand_leads. This reads every
-// store and link (about 190k rows on production, where D1's free tier allows 5M a day), so it
-// runs from the daily cron and the review page's "Rank again" button, never on a page load.
-// Rows that didn't change aren't rewritten, and brands no longer waiting lose theirs.
-export async function rankPendingBrands(env: Pick<Env, "DB">): Promise<void> {
-  await env.DB.batch([
-    env.DB.prepare(`
-      DELETE FROM brand_leads WHERE brand_id NOT IN (SELECT b.id FROM brands b WHERE ${RANKED_SQL})
-    `),
-    env.DB.prepare(`
-      ${RETAILER_CTES},
-      -- One row per pending brand and retailer, so the counts below are plain sums. Three
-      -- COUNT(DISTINCT ...) terms in one query make D1 refuse it ("more than 100 aggregate
-      -- terms"), which failed every nightly ranking from migration 0017 on.
-      carried AS (
-        SELECT bs.brand_id, r.k, MAX(r.country = 'US') AS us,
-          MAX(COALESCE(rq.curated, 0) >= ${GOOD_STORE_MIN}) AS good
-        FROM brands b
-        JOIN brand_stores bs ON bs.brand_id = b.id
-        JOIN retailer r ON r.id = bs.store_id
-        LEFT JOIN retailer_quality rq ON rq.k = r.k
-        WHERE ${RANKED_SQL}
-        GROUP BY bs.brand_id, r.k),
-      ranked AS (
-        SELECT b.id, COUNT(c.k) AS store_count,
-          COALESCE(SUM(c.good), 0) AS good_store_count,
-          COALESCE(SUM(c.us), 0) AS us_store_count,
-          (SELECT GROUP_CONCAT(name, char(31)) FROM (
-             SELECT MIN(s.name) AS name, MAX(COALESCE(q.curated, 0)) AS curated FROM brand_stores x
-             JOIN stores s ON s.id = x.store_id JOIN retailer y ON y.id = x.store_id
-             LEFT JOIN retailer_quality q ON q.k = y.k
-             WHERE x.brand_id = b.id GROUP BY y.k ORDER BY curated DESC, name LIMIT 3)) AS store_names
-        FROM brands b
-        LEFT JOIN carried c ON c.brand_id = b.id
-        WHERE ${RANKED_SQL}
-        GROUP BY b.id)
-      INSERT INTO brand_leads (brand_id, store_count, good_store_count, us_store_count, store_names)
-      SELECT id, store_count, good_store_count, us_store_count, store_names FROM ranked WHERE true
-      ON CONFLICT (brand_id) DO UPDATE SET
-        store_count = excluded.store_count, good_store_count = excluded.good_store_count,
-        us_store_count = excluded.us_store_count, store_names = excluded.store_names
-      WHERE brand_leads.store_count IS NOT excluded.store_count
-        OR brand_leads.good_store_count IS NOT excluded.good_store_count
-        OR brand_leads.us_store_count IS NOT excluded.us_store_count
-        OR brand_leads.store_names IS NOT excluded.store_names
-    `),
-    env.DB.prepare(`
-      INSERT INTO lead_rankings (id, ranked_at) VALUES (1, datetime('now'))
-      ON CONFLICT (id) DO UPDATE SET ranked_at = excluded.ranked_at
+// Which pending brands a ranking recounts. A full ranking takes all of them; the nightly one
+// only those whose counts could have changed, which triggers note (migration 0020): brands
+// whose links or status changed, and every pending brand at a retailer where a store changed
+// (its curated brands, website, country or name) or that a store left. CROSS JOIN keeps
+// SQLite reading from those short lists by id instead of from every pending brand.
+const ALL_TARGETS = `SELECT b.id FROM brands b WHERE ${RANKED_SQL}`;
+const CHANGED_TARGETS = `
+  SELECT DISTINCT b.id FROM (
+    SELECT brand_id FROM lead_dirty_brands
+    UNION
+    SELECT bs.brand_id FROM (
+      SELECT store_id AS id FROM lead_dirty_stores
+      UNION SELECT p.id FROM lead_dirty_stores d CROSS JOIN stores s ON s.id = d.store_id
+        CROSS JOIN stores p INDEXED BY idx_stores_retailer_host ON p.retailer_host = s.retailer_host
+      UNION SELECT p.id FROM lead_dirty_hosts h CROSS JOIN stores p INDEXED BY idx_stores_retailer_host ON p.retailer_host = h.host
+    ) changed_stores CROSS JOIN brand_stores bs INDEXED BY idx_brand_stores_store ON bs.store_id = changed_stores.id
+  ) changed CROSS JOIN brands b ON b.id = changed.brand_id
+  WHERE ${RANKED_SQL}`;
+
+// Counts for the target brands, saved to brand_leads. A chain's branches share one website, so
+// stores are counted by retailer: the store's website host (stores.retailer_host, migration
+// 0020), or the store itself when it has none (or only a map or social link). Without this,
+// one chain with dozens of branches put its whole range at the top. A retailer's quality is
+// the most curated brands any of its branches carries, counted from the curated links' own
+// index (brand_stores.curated, migration 0017) and only for the retailers the targets are at.
+// Few aggregate terms: D1 refused an earlier ranking with three COUNT(DISTINCT ...) terms
+// ("more than 100 aggregate terms").
+function rankingSql(targets: string): string {
+  return `
+    WITH targets AS MATERIALIZED (${targets}),
+    links AS MATERIALIZED (
+      SELECT bs.brand_id, s.id AS store_id, s.name, s.country, s.retailer_host AS host,
+        COALESCE(s.retailer_host, 'store:' || s.id) AS k
+      FROM targets t CROSS JOIN brand_stores bs INDEXED BY idx_brand_stores_brand ON bs.brand_id = t.id
+      CROSS JOIN stores s ON s.id = bs.store_id),
+    peers AS (
+      SELECT p.id, p.retailer_host AS k FROM stores p INDEXED BY idx_stores_retailer_host
+      WHERE p.retailer_host IN (SELECT host FROM links WHERE host IS NOT NULL)
+      UNION SELECT store_id, k FROM links WHERE host IS NULL),
+    quality AS MATERIALIZED (
+      SELECT k, MAX((SELECT COUNT(*) FROM brand_stores cl INDEXED BY idx_brand_stores_curated
+        JOIN brands cb ON cb.id = cl.brand_id
+        WHERE cl.store_id = peers.id AND cl.curated = 1
+          AND cb.review_status IS NULL AND cb.active = 1 AND cb.merged_into_id IS NULL)) AS curated
+      FROM peers GROUP BY k),
+    -- One row per target brand and retailer, so the counts below are plain sums
+    carried AS MATERIALIZED (
+      SELECT l.brand_id, l.k, MIN(l.name) AS name, MAX(l.country = 'US') AS us, COALESCE(MAX(q.curated), 0) AS curated
+      FROM links l LEFT JOIN quality q ON q.k = l.k
+      GROUP BY l.brand_id, l.k),
+    -- Up to three stores carrying it, best first: one name per retailer
+    ordered AS (
+      SELECT brand_id, name, ROW_NUMBER() OVER (PARTITION BY brand_id ORDER BY curated DESC, name) AS n FROM carried),
+    names AS (
+      SELECT brand_id, MAX(CASE WHEN n = 1 THEN name END)
+          || COALESCE(char(31) || MAX(CASE WHEN n = 2 THEN name END), '')
+          || COALESCE(char(31) || MAX(CASE WHEN n = 3 THEN name END), '') AS store_names
+      FROM ordered WHERE n <= 3 GROUP BY brand_id),
+    counts AS (
+      SELECT t.id, COUNT(cr.k) AS store_count, COALESCE(SUM(cr.curated >= ${GOOD_STORE_MIN}), 0) AS good_store_count,
+        COALESCE(SUM(cr.us), 0) AS us_store_count
+      FROM targets t LEFT JOIN carried cr ON cr.brand_id = t.id
+      GROUP BY t.id)
+    INSERT INTO brand_leads (brand_id, store_count, good_store_count, us_store_count, store_names)
+    SELECT ct.id, ct.store_count, ct.good_store_count, ct.us_store_count, n.store_names
+    FROM counts ct LEFT JOIN names n ON n.brand_id = ct.id WHERE true
+    ON CONFLICT (brand_id) DO UPDATE SET
+      store_count = excluded.store_count, good_store_count = excluded.good_store_count,
+      us_store_count = excluded.us_store_count, store_names = excluded.store_names
+    WHERE brand_leads.store_count IS NOT excluded.store_count
+      OR brand_leads.good_store_count IS NOT excluded.good_store_count
+      OR brand_leads.us_store_count IS NOT excluded.us_store_count
+      OR brand_leads.store_names IS NOT excluded.store_names
+  `;
+}
+
+export interface RankResult { full: boolean }
+
+// Ranks pending brands (unresearched leads and close calls) and saves their counts to
+// brand_leads. By default only the brands whose counts could have changed since the last
+// ranking are recounted, which on a usual day reads a few thousand rows; a full ranking
+// recounts every pending brand (well over 100k rows on production, where D1's free tier allows
+// 5M a day shared with other projects). Full runs only when asked (the review page's "Rank
+// again" button) or when no full ranking has run since the change notes started (migration
+// 0020), never on a page load. Rows that didn't change aren't rewritten, brands no longer
+// waiting lose theirs, and the change notes are cleared in the same transaction, so a change
+// made while ranking is either counted now or noted for the next run.
+export async function rankPendingBrands(env: Pick<Env, "DB">, opts: { full?: boolean } = {}): Promise<RankResult> {
+  let full = opts.full ?? false;
+  if (!full) {
+    const last = await env.DB.prepare(`SELECT full_ranked_at FROM lead_rankings WHERE id = 1`).first<{ full_ranked_at: string | null }>();
+    full = !last?.full_ranked_at;
+  }
+  const db = env.DB;
+  await db.batch([
+    full
+      ? db.prepare(`DELETE FROM brand_leads WHERE brand_id NOT IN (SELECT b.id FROM brands b WHERE ${RANKED_SQL})`)
+      : db.prepare(`
+          DELETE FROM brand_leads WHERE brand_id IN (SELECT brand_id FROM lead_dirty_brands)
+            AND brand_id NOT IN (SELECT b.id FROM lead_dirty_brands d CROSS JOIN brands b ON b.id = d.brand_id WHERE ${RANKED_SQL})
+        `),
+    db.prepare(rankingSql(full ? ALL_TARGETS : CHANGED_TARGETS)),
+    db.prepare(`DELETE FROM lead_dirty_brands`),
+    db.prepare(`DELETE FROM lead_dirty_stores`),
+    db.prepare(`DELETE FROM lead_dirty_hosts`),
+    db.prepare(`
+      INSERT INTO lead_rankings (id, ranked_at, full_ranked_at) VALUES (1, datetime('now'), ${full ? "datetime('now')" : "NULL"})
+      ON CONFLICT (id) DO UPDATE SET ranked_at = excluded.ranked_at,
+        full_ranked_at = COALESCE(excluded.full_ranked_at, lead_rankings.full_ranked_at)
     `),
   ]);
+  return { full };
 }
 
 // Every unresearched pending brand with its lead, best first, from the saved ranking: about
