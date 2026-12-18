@@ -307,6 +307,17 @@ describe('pending leads and research queue', () => {
     expect(await db.prepare(`SELECT total_changes() AS n`).first('n')).toBe(n0! + 1);
   });
 
+  it('ranks with at most two COUNT(DISTINCT) terms, which is all D1 accepts in that query', async () => {
+    // better-sqlite3 runs any number of them, but production D1 refused the ranking with a
+    // third ("more than 100 aggregate terms") and every nightly ranking failed silently
+    const { db, env } = freshEnv();
+    const prepare = vi.spyOn(db, 'prepare');
+    await rankPendingBrands(env);
+    const ranking = prepare.mock.calls.map(([sql]) => String(sql)).find((sql) => sql.includes('INSERT INTO brand_leads'))!;
+    const code = ranking.replace(/--[^\n]*/g, '');
+    expect((code.match(/COUNT\(\s*DISTINCT/gi) ?? []).length).toBeLessThanOrEqual(2);
+  });
+
   it('puts strong and some leads at US shops first, in the list and the research queue', async () => {
     const { db, env } = freshEnv();
     await seed(db);

@@ -139,19 +139,29 @@ export async function rankPendingBrands(env: Pick<Env, "DB">): Promise<void> {
     `),
     env.DB.prepare(`
       ${RETAILER_CTES},
+      -- One row per pending brand and retailer, so the counts below are plain sums. Three
+      -- COUNT(DISTINCT ...) terms in one query make D1 refuse it ("more than 100 aggregate
+      -- terms"), which failed every nightly ranking from migration 0017 on.
+      carried AS (
+        SELECT bs.brand_id, r.k, MAX(r.country = 'US') AS us,
+          MAX(COALESCE(rq.curated, 0) >= ${GOOD_STORE_MIN}) AS good
+        FROM brands b
+        JOIN brand_stores bs ON bs.brand_id = b.id
+        JOIN retailer r ON r.id = bs.store_id
+        LEFT JOIN retailer_quality rq ON rq.k = r.k
+        WHERE ${RANKED_SQL}
+        GROUP BY bs.brand_id, r.k),
       ranked AS (
-        SELECT b.id, COUNT(DISTINCT r.k) AS store_count,
-          COUNT(DISTINCT CASE WHEN rq.curated >= ${GOOD_STORE_MIN} THEN r.k END) AS good_store_count,
-          COUNT(DISTINCT CASE WHEN r.country = 'US' THEN r.k END) AS us_store_count,
+        SELECT b.id, COUNT(c.k) AS store_count,
+          COALESCE(SUM(c.good), 0) AS good_store_count,
+          COALESCE(SUM(c.us), 0) AS us_store_count,
           (SELECT GROUP_CONCAT(name, char(31)) FROM (
              SELECT MIN(s.name) AS name, MAX(COALESCE(q.curated, 0)) AS curated FROM brand_stores x
              JOIN stores s ON s.id = x.store_id JOIN retailer y ON y.id = x.store_id
              LEFT JOIN retailer_quality q ON q.k = y.k
              WHERE x.brand_id = b.id GROUP BY y.k ORDER BY curated DESC, name LIMIT 3)) AS store_names
         FROM brands b
-        LEFT JOIN brand_stores bs ON bs.brand_id = b.id
-        LEFT JOIN retailer r ON r.id = bs.store_id
-        LEFT JOIN retailer_quality rq ON rq.k = r.k
+        LEFT JOIN carried c ON c.brand_id = b.id
         WHERE ${RANKED_SQL}
         GROUP BY b.id)
       INSERT INTO brand_leads (brand_id, store_count, good_store_count, us_store_count, store_names)
