@@ -209,7 +209,7 @@ export default function AdminAiModelsPage() {
         The Workers Free plan includes 10,000 neurons a day, and Workers AI calls stop for the day at the
         WORKERS_AI_DAILY_NEURONS limit. Pick a model that supports function calling for tasks that search. The
         brave search provider uses the BRAVE_SEARCH_API_KEY secret and stops at BRAVE_MONTHLY_SEARCHES a month, inside
-        Brave's free monthly credit; ceramic, linkup and exa use Cloudflare's Web Search API, which needs credits on the
+        Brave's free monthly credit, with each task held to its share in BRAVE_TASK_SEARCHES; ceramic, linkup and exa use Cloudflare's Web Search API, which needs credits on the
         AI Gateway.
       </p>
 

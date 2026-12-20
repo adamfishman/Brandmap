@@ -46,6 +46,7 @@ export default defineConfig({
 			AI_GATEWAY_ID: bindings.text("default"),
 			WORKERS_AI_DAILY_NEURONS: bindings.text("9500"),
 			BRAVE_MONTHLY_SEARCHES: bindings.text("950"),
+			BRAVE_TASK_SEARCHES: bindings.text("websites:600,enrich_brands:350"),
 			BRAND_RESEARCH_DAILY: bindings.text("10"),
 			DB: bindings.d1({
 				name: "brandmap",
