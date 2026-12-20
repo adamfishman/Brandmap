@@ -7,7 +7,7 @@
 
 import { callAi, type AiEnv } from "./ai";
 import { NOMINATIM_GAP_MS, osmStoreWebsite } from "./geocode";
-import { hostOf, safeHttpUrl } from "../app/lib/url";
+import { hostOf, isSharedHost, safeHttpUrl } from "../app/lib/url";
 
 export interface StoreForWebsiteSearch {
   id: number;
@@ -17,13 +17,6 @@ export interface StoreForWebsiteSearch {
   state_region: string | null;
   country: string | null;
 }
-
-// Hosts that are listings or social profiles, never a store's own site
-const NOT_A_STORE_SITE = [
-  "instagram.com", "facebook.com", "twitter.com", "x.com", "tiktok.com", "pinterest.com",
-  "yelp.com", "google.com", "goo.gl", "tripadvisor.com", "foursquare.com", "linkedin.com",
-  "wikipedia.org", "mapquest.com", "yellowpages.com", "stockist.co",
-];
 
 export type WebsiteSource = "osm" | "ai";
 
@@ -133,6 +126,6 @@ function checkedStoreUrl(raw: string): string | null {
   const url = safeHttpUrl(raw.trim());
   if (!url) return null;
   const host = hostOf(url)!;
-  if (NOT_A_STORE_SITE.some(h => host === h || host.endsWith(`.${h}`))) return null;
+  if (isSharedHost(host)) return null;
   return url;
 }

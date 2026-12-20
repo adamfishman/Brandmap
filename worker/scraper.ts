@@ -10,7 +10,7 @@ import type { Env } from "./index";
 import { finishScrapeLog, markScrapeRunning, startScrapeLog, type ScrapeStatus } from "./scrape-log";
 import { callAi } from "./ai";
 import { errorMessage, isStopError } from "./ai-models";
-import { hostOf, safeHttpUrl } from "../app/lib/url";
+import { safeHttpUrl, storeSiteHost } from "../app/lib/url";
 import { splitStreetAddress } from "../app/lib/street-address";
 import { normalizeCountry, normalizeLocation, normalizeRegion } from "../app/lib/geo.server";
 import { cityKey, decodeEntities, distanceKm, phoneKey, repairMojibake, storeMatchKey } from "../app/lib/match";
@@ -879,7 +879,7 @@ async function loadStoreCandidates(
     // name ("City Workshop" / "City Workshop Men's Supply Co": slug prefix) or a shorter one
     // (the first words of its name with the city: an exact slug)
     for (const { store } of chunk) {
-      if (!hostOf(store.website_url) || !cityKey(store.city) || NON_LATIN_LETTER.test(store.name)) continue;
+      if (!storeSiteHost(store.website_url) || !cityKey(store.city) || NON_LATIN_LETTER.test(store.name)) continue;
       const words = slugify(store.name).split("-").filter(Boolean);
       if (words.join("").length >= 4) cityless.push(words.join("-"));
       for (let n = words.length - 1; n >= 1; n--) {
@@ -994,28 +994,52 @@ export function matchExistingStore(
   return { match: null };
 }
 
+// Words a shop's name carries in one source and not another, past its core name
+// ("City Workshop" / "City Workshop Men's Supply Co", "Mildblend" / "Mildblend Supply Co").
+// Anything else is taken for a branch or another shop ("Wittmore Silver Lake", "Blue Owl Kids").
+const SITE_NAME_TAILS = new Set([
+  "and", "men", "mens", "women", "womens", "menswear", "womenswear", "supply", "supplies", "co", "company",
+  "goods", "dry", "clothing", "clothier", "clothiers", "apparel", "outfitters", "outfitter", "boutique",
+  "store", "stores", "shop", "shoppe", "trading", "mercantile", "general", "provisions", "inc", "llc", "ltd",
+  "limited", "official",
+]);
+
+// Whether a key's tail is made of SITE_NAME_TAILS words alone ("menssupply" -> mens + supply)
+function isNameTail(tail: string): boolean {
+  const ok = [true, ...Array<boolean>(tail.length).fill(false)];
+  for (let i = 1; i <= tail.length; i++) {
+    for (let j = Math.max(0, i - 11); j < i && !ok[i]; j++) ok[i] = ok[j] && SITE_NAME_TAILS.has(tail.slice(j, i));
+  }
+  return tail.length > 0 && ok[tail.length];
+}
+
 // A shop under a longer or shorter form of its name ("City Workshop" / "City Workshop Men's
 // Supply Co"): the one active row with the same website and city whose name key starts with
-// the other. Several such rows are a chain's branches on one site ("Wittmore" / "Wittmore
-// Silver Lake" / "Wittmore Larchmont"), so they're logged for review instead.
+// the other, the longer one adding only words like "supply" or "co". Rows that add anything
+// else are a chain's branches on one site ("Wittmore" / "Wittmore Silver Lake"), whichever name
+// was scraped, and several qualifying rows are no safer: either way they're logged for review.
+// Listing and social hosts (instagram.com/blueowl, instagram.com/blueowlkids) don't count.
 export function matchBySite(candidates: StoreCandidate[], store: ScrapedStore): StoreMatch {
-  const host = hostOf(store.website_url);
+  const host = storeSiteHost(store.website_url);
   const ck = cityKey(store.city);
   const key = storeMatchKey(store.name, store.city);
   if (!host || !ck || !key) return { match: null };
   const country = (normalizeCountry(store.country) ?? store.country ?? "").trim().toUpperCase();
+  const tails = new Map<StoreCandidate, string>();
   const rows = candidates.filter((s) => {
-    if (!s.active || hostOf(s.website_url) !== host) return false;
+    if (!s.active || storeSiteHost(s.website_url) !== host) return false;
     if ((s.city_key ?? cityKey(s.city)) !== ck) return false;
     const sKey = s.match_key ?? storeMatchKey(s.name, s.city);
     if (!sKey || sKey === key) return false;
     const [short, long] = sKey.length <= key.length ? [sKey, key] : [key, sKey];
     if (short.length < 4 || !long.startsWith(short)) return false;
     const sCountry = (normalizeCountry(s.country) ?? s.country ?? "").trim().toUpperCase();
-    return !country || !sCountry || country === sCountry;
+    if (country && sCountry && country !== sCountry) return false;
+    tails.set(s, long.slice(short.length));
+    return true;
   });
-  if (rows.length === 1) return { match: rows[0] };
-  if (rows.length > 1) return { match: null, ambiguous: rows.slice(0, 5), reason: "same website and city" };
+  if (rows.length === 1 && isNameTail(tails.get(rows[0])!)) return { match: rows[0] };
+  if (rows.length) return { match: null, ambiguous: rows.slice(0, 5), reason: "same website and city" };
   return { match: null };
 }
 

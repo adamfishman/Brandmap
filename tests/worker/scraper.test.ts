@@ -562,6 +562,42 @@ describe('upsertStores matching by website', () => {
     // Not a name inside the other: two different shops on one host
     expect(matchBySite([row], { ...store, name: 'Workshop City' }).match).toBeNull();
   });
+
+  it('logs a branch name against one shorter row instead of linking it', async () => {
+    const { db, env } = freshEnv();
+    await db.prepare(`INSERT INTO brands (id, name, slug, tags) VALUES (1, 'Brand', 'brand', '[]')`).run();
+    await db.prepare(`INSERT INTO stores (id, name, slug, city, state_region, country, match_key, city_key, website_url)
+      VALUES (59, 'Wittmore', 'wittmore-los-angeles', 'Los Angeles', 'CA', 'US', 'wittmore', 'losangeles', 'https://wittmore.com')`).run();
+    await upsertStores(env, 1, [
+      { name: 'Wittmore Silver Lake', city: 'Los Angeles', country: 'US', website_url: 'https://wittmore.com' },
+      { name: 'Wittmore Larchmont', city: 'Los Angeles', country: 'US', website_url: 'https://wittmore.com' },
+    ]);
+    expect((await db.prepare(`SELECT COUNT(*) AS n FROM stores`).first<{ n: number }>())!.n).toBe(3);
+    const logged = await db.prepare(`SELECT DISTINCT candidate_id FROM store_match_candidates`).all();
+    expect(logged.results).toEqual([{ candidate_id: 59 }]);
+  });
+
+  it('links only when the longer name adds words like "supply" or "co"', () => {
+    const row = (id: number, name: string, key: string, url = 'https://wittmore.com'): StoreCandidate => ({ id, name, slug: `s${id}`, city: 'Los Angeles',
+      country: 'US', active: 1, match_key: key, city_key: 'losangeles', lat: null, lng: null, website_url: url });
+    const store = { name: 'Wittmore', city: 'Los Angeles', country: 'US', website_url: 'https://wittmore.com' };
+    // A branch, whichever side was scraped
+    expect(matchBySite([row(1, 'Wittmore Silver Lake', 'wittmoresilverlake')], store)).toMatchObject({ match: null, reason: 'same website and city' });
+    expect(matchBySite([row(1, 'Wittmore', 'wittmore')], { ...store, name: 'Wittmore Silver Lake' })).toMatchObject({ match: null, ambiguous: [{ id: 1 }] });
+    // The same shop with a descriptor tail, either side
+    expect(matchBySite([row(1, 'Wittmore Men\'s Supply Co', 'wittmoremenssupply')], store).match?.id).toBe(1);
+    expect(matchBySite([row(1, 'Wittmore', 'wittmore')], { ...store, name: 'Wittmore Goods & Apparel' }).match?.id).toBe(1);
+    // A tail that only starts like one
+    expect(matchBySite([row(1, 'Wittmore Shopping Center', 'wittmoreshoppingcenter')], store).match).toBeNull();
+  });
+
+  it('ignores social and listing hosts', () => {
+    const row: StoreCandidate = { id: 1, name: 'Blue Owl Kids', slug: 'x', city: 'Portland', country: 'US', active: 1,
+      match_key: 'blueowlkids', city_key: 'portland', lat: null, lng: null, website_url: 'https://www.instagram.com/blueowlkids' };
+    const store = { name: 'Blue Owl', city: 'Portland', country: 'US', website_url: 'https://instagram.com/blueowl' };
+    expect(matchBySite([row], store)).toEqual({ match: null });
+    expect(matchBySite([{ ...row, name: 'Blue Owl Supply', match_key: 'blueowlsupply' }], store)).toEqual({ match: null });
+  });
 });
 
 // ─── shops whose places a model named ────────────────────────

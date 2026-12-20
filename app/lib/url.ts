@@ -20,3 +20,21 @@ export function hostOf(url: string | null | undefined): string | null {
     return null;
   }
 }
+
+// Hosts that are listings or social profiles, never a store's own site: two shops with
+// profiles there share the host and nothing else
+export const NOT_A_STORE_SITE = [
+  "instagram.com", "facebook.com", "twitter.com", "x.com", "tiktok.com", "pinterest.com",
+  "yelp.com", "google.com", "goo.gl", "tripadvisor.com", "foursquare.com", "linkedin.com",
+  "wikipedia.org", "mapquest.com", "yellowpages.com", "stockist.co",
+];
+
+export function isSharedHost(host: string): boolean {
+  return NOT_A_STORE_SITE.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+// A store's own site host, for comparing shops: null for a listing or social profile
+export function storeSiteHost(url: string | null | undefined): string | null {
+  const host = hostOf(url);
+  return host && !isSharedHost(host) ? host : null;
+}
