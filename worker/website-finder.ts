@@ -50,10 +50,11 @@ Search the web, then reply with ONLY a JSON object and nothing else:
 {"url": "https://...", "confidence": "high" | "medium" | "low"}
 Use the store's own website — not Instagram, Facebook, Google Maps, Yelp, a brand's stockist page, or a different store with a similar name. If you can't find one, reply {"url": null, "confidence": "low"}.`;
 
-  // A refusal throws and the batch logs it and moves on
+  // A refusal throws and the batch logs it and moves on. Two searches: in December 2026,
+  // lookups that went on to a third search found a site 9 times in 47.
   const answer = await callAi(env, "websites", {
     max_tokens: 4096,
-    webSearchMaxUses: 3,
+    webSearchMaxUses: 2,
     messages: [{ role: "user", content: prompt }],
   }, { storeId: store.id });
 

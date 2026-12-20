@@ -81,7 +81,7 @@ export async function callWorkersAi(
   try {
     const first = searches > 0 ? request.firstSearch?.trim() : "";
     if (first) {
-      const results = await runSearch(env, config, first, usage);
+      const results = await runSearch(env, task, config, first, usage);
       const last = messages.map((m) => m.role).lastIndexOf("user");
       if (last >= 0) messages[last] = { ...messages[last], content: `${messages[last].content}\n\nWeb search results, run for you:\n\n${results}` };
     }
@@ -104,7 +104,7 @@ export async function callWorkersAi(
       if (calls.length) {
         messages.push({ role: "assistant", content: choice?.message?.content ?? "", tool_calls: calls });
         for (const call of calls) {
-          messages.push({ role: "tool", tool_call_id: call.id, content: await runToolCall(env, config, call, usage, searches) });
+          messages.push({ role: "tool", tool_call_id: call.id, content: await runToolCall(env, task, config, call, usage, searches) });
         }
         continue;
       }
@@ -123,22 +123,22 @@ export async function callWorkersAi(
 }
 
 async function runToolCall(
-  env: AiEnv, config: AiTaskConfig, call: ToolCall, usage: { server_tool_use: { web_search_requests: number } }, searches: number,
+  env: AiEnv, task: AiTask, config: AiTaskConfig, call: ToolCall, usage: { server_tool_use: { web_search_requests: number } }, searches: number,
 ): Promise<string> {
   if (call.function?.name !== "web_search") return `Unknown tool ${call.function?.name ?? ""}; only web_search is available.`;
   const query = searchQuery(call.function.arguments);
   if (!query) return "The search needs a query.";
   if (usage.server_tool_use.web_search_requests >= searches) return "No searches left; answer with what you have found.";
-  return runSearch(env, config, query, usage);
+  return runSearch(env, task, config, query, usage);
 }
 
 async function runSearch(
-  env: AiEnv, config: AiTaskConfig, query: string, usage: { server_tool_use: { web_search_requests: number } },
+  env: AiEnv, task: AiTask, config: AiTaskConfig, query: string, usage: { server_tool_use: { web_search_requests: number } },
 ): Promise<string> {
   let items: SearchItem[];
   if (config.model.web_search_tool === "brave") {
-    // Counted once Brave answers, so a search refused at the monthly cap isn't counted against it
-    items = await braveSearch(env, query.slice(0, QUERY_CHARS), SEARCH_RESULTS);
+    // Counted once Brave answers, so a search refused at a monthly cap isn't counted against it
+    items = await braveSearch(env, query.slice(0, QUERY_CHARS), SEARCH_RESULTS, task);
     usage.server_tool_use.web_search_requests++;
   } else {
     usage.server_tool_use.web_search_requests++;

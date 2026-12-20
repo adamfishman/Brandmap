@@ -21,7 +21,8 @@ import { activeScrapeIdsSql } from "./scrape-log";
 import { findStoreWebsite } from "./website-finder";
 import { enrichBrand, ENRICH_PENDING_WHERE } from "./brand-enrich";
 import { dailyResearchLimit, queueBrandResearch, rankPendingBrands, runBrandResearch } from "./brand-triage";
-import { isStopError, recentStopError } from "./ai-models";
+import { getTaskConfig, isStopError, recentStopError } from "./ai-models";
+import { braveDailyAllowance } from "./brave";
 import { learnLineWords } from "./line-words";
 import { brandMatchKey, cityKey, storeMatchKey } from "../app/lib/match";
 
@@ -181,7 +182,7 @@ export async function runOne(env: Env, task: MaintenanceTask, store: any): Promi
 // scrape queue, so brands that store-site scrapes discover are enriched by the next day's run.
 export async function runDailyMaintenance(env: Env): Promise<void> {
   await runMaintenanceBatch(env, "store_brands", { maxItems: 40, maxMs: 3 * 60_000 });
-  await queueMaintenance(env, "websites", 25);
+  await queueMaintenance(env, "websites", await websitesBatchSize(env, 25));
   await queueMaintenance(env, "enrich_brands", 100);
   // Discovered brands, best leads first, so the review page shows them scored. Only brands
   // whose counts could have changed since last night are recounted (worker/brand-triage.ts).
@@ -210,6 +211,15 @@ export async function runDailyMaintenance(env: Env): Promise<void> {
   } catch (e) {
     console.error("match key backfill failed", e);
   }
+}
+
+// The nightly store website lookups, held to an even daily share of what's left of their
+// Brave searches this month (BRAVE_TASK_SEARCHES) when the task searches with Brave. Most
+// lookups take one search, so a store is counted as one; the monthly cap is the hard stop.
+export async function websitesBatchSize(env: Env, max: number): Promise<number> {
+  const config = await getTaskConfig(env, "websites");
+  if (config.model.web_search_tool !== "brave") return max;
+  return Math.min(max, await braveDailyAllowance(env, "websites"));
 }
 
 // Rows written before migration 0007 have no match keys (app/lib/match.ts). Fills them in

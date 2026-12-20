@@ -4,7 +4,7 @@ import { fileURLToPath } from 'url';
 import { makeD1 } from '../mocks/d1';
 import { callAi } from '../../worker/ai';
 import { getTaskConfig, isStopError, AI_TASKS, type AiTask } from '../../worker/ai-models';
-import { braveMonthlyLimit, braveSearch } from '../../worker/brave';
+import { braveDailyAllowance, braveMonthlyLimit, braveSearch, braveTaskLimit } from '../../worker/brave';
 import { renderResults, searchQuery, stripThinking } from '../../worker/workers-ai';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -289,6 +289,44 @@ describe('Brave search provider', () => {
     expect(braveMonthlyLimit({})).toBe(950);
     expect(braveMonthlyLimit({ BRAVE_MONTHLY_SEARCHES: '0' })).toBe(0);
     expect(braveMonthlyLimit({ BRAVE_MONTHLY_SEARCHES: 'lots' })).toBe(950);
+  });
+
+  it('gives each task its share of the month, and the rest to tasks not listed', () => {
+    expect(braveTaskLimit({}, 'websites')).toBe(600);
+    expect(braveTaskLimit({}, 'enrich_brands')).toBe(350);
+    expect(braveTaskLimit({}, 'other')).toBe(0);
+    expect(braveTaskLimit({ BRAVE_TASK_SEARCHES: 'websites:200' }, 'enrich_brands')).toBe(750);
+    // A share is never more than the month, and a bad setting falls back to the default shares
+    expect(braveTaskLimit({ BRAVE_MONTHLY_SEARCHES: '100' }, 'websites')).toBe(100);
+    expect(braveTaskLimit({ BRAVE_TASK_SEARCHES: 'websites:lots' }, 'websites')).toBe(600);
+  });
+
+  it('stops a task at its share, counting each task\'s searches apart', async () => {
+    const { db, env, fetchMock } = await braveSetup([searchCall('a'), searchCall('b', 'call_2'), answer('{}')]);
+    await db.prepare(`INSERT INTO brave_search_task_months (month, task, searches) VALUES (strftime('%Y-%m', 'now'), 'enrich_brands', 40)`).run();
+    const shares = { ...env, BRAVE_TASK_SEARCHES: 'websites:1,enrich_brands:400' };
+
+    // Enrichment's 40 don't count against websites; its own 1 search does
+    await expect(callAi(shares, 'websites', { max_tokens: 4096, webSearchMaxUses: 3, messages: hi }))
+      .rejects.toThrow('Brave search monthly limit reached for websites (1 of 1 searches)');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const rows = await db.prepare(`SELECT task, searches FROM brave_search_task_months ORDER BY task`).all();
+    expect(rows.results).toEqual([{ task: 'enrich_brands', searches: 40 }, { task: 'websites', searches: 1 }]);
+    expect(await db.prepare(`SELECT searches FROM brave_search_months`).first('searches')).toBe(1);
+    expect(isStopError('Brave search monthly limit reached for websites (1 of 1 searches)')).toBe(true);
+  });
+
+  it('spreads what is left of a task\'s share over the days left in the month', async () => {
+    const { db, env } = await braveSetup([]);
+    const may = new Date(Date.UTC(2026, 4, 22, 4));
+    // 10 days left in May, today included
+    await db.prepare(`INSERT INTO brave_search_task_months (month, task, searches) VALUES (strftime('%Y-%m', 'now'), 'websites', 500)`).run();
+    expect(await braveDailyAllowance(env, 'websites', may)).toBe(10);
+    // The month's total caps it too
+    await db.prepare(`INSERT OR REPLACE INTO brave_search_months (month, searches) VALUES (strftime('%Y-%m', 'now'), 945)`).run();
+    expect(await braveDailyAllowance(env, 'websites', may)).toBe(1);
+    await db.prepare(`UPDATE brave_search_task_months SET searches = 650`).run();
+    expect(await braveDailyAllowance(env, 'websites', may)).toBe(0);
   });
 
   it('fails clearly, and stops the batch, without a key or when Brave refuses it', async () => {
