@@ -8,7 +8,8 @@
  *         and coordinates, where both have them, are within 25 km
  *     B1  brands with the same match key, without different websites
  *     B2  a garbled discovered brand ("g.gold") with no twin: rejected
- *     text  names, cities and addresses with HTML entities or mojibake, fixed in place
+ *     text  names, cities and addresses with HTML entities or mojibake, fixed in place, and
+ *           street addresses run into names ("Mildblend Supply Co. 1342 N Milwaukee Ave") moved out
  *   Review (an admin merges or dismisses each pair):
  *     R-region  an S1 or S3 pair whose region codes differ (Portland OR / Portland ME)
  *     R-city    same name key, different city keys, exact coordinates within 1 km
@@ -33,6 +34,7 @@ import type { Env } from "./index";
 import { brandLineKey, brandMatchKey, brandWordKey, cityKey, digitReadings, withinOneEdit, decodeEntities, distanceKm, pairKey, repairMojibake, sameBrandSpelling, storeMatchKey } from "../app/lib/match";
 import { looksGarbled, ungarble } from "./store-brands";
 import { hostOf } from "../app/lib/url";
+import { splitStreetAddress } from "../app/lib/street-address";
 import { brandMergeStatements, storeMergeStatements } from "./merge";
 import { LEARNED_WORDS_SQL } from "./line-words";
 
@@ -139,6 +141,13 @@ export function fixStoreText(rows: StoreRow[]): TextFix[] {
     for (const f of ["name", "city", "state_region", "address"] as const) {
       const v = clean(s[f]);
       if (v !== s[f] && (f !== "name" || v)) { set[f] = v; (s as any)[f] = v; }
+    }
+    // A street address run into the name ("Blue Owl Workshop 124 NW Canal St") goes to the
+    // address field, so the name keys like the shop's other rows
+    const split = s.name ? splitStreetAddress(s.name) : null;
+    if (split) {
+      set.name = s.name = split.name;
+      if (!s.address?.trim()) set.address = s.address = split.address;
     }
     if (!Object.keys(set).length) continue;
     s.match_key = storeMatchKey(s.name, s.city) ?? "";
