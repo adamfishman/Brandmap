@@ -43,7 +43,7 @@
     "@types/d3-time-format": "^4.0.3",
     "@types/leaflet": "^1.9.23",
     "@types/node": "^26.6.12",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.0",
     "@vitest/coverage-v8": "^5.1.2",
     "better-sqlite3": "^13.2.0",
