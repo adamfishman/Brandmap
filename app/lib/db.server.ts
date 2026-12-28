@@ -416,8 +416,16 @@ export type StoreListItem = Pick<Store,
   "id" | "name" | "slug" | "address" | "city" | "state_region" | "country" | "phone" | "is_online_only"
 > & { country_label: string; region_label: string | null };
 
+// The list reads every store (~5.5k rows), so it is saved as a snapshot. No data version moves
+// when a store changes, so STORE_LIST_MAX_AGE is how long a change can take to show.
+const STORE_LIST_MAX_AGE = 60 * 60;
+
 export async function getAllStores(context: AppContext): Promise<StoreListItem[]> {
   const db = getDB(context);
+  return cachedSnapshot(db, "public_stores", null, STORE_LIST_MAX_AGE, () => buildStoreList(db));
+}
+
+async function buildStoreList(db: D1Database): Promise<StoreListItem[]> {
   const stores = await db.prepare(
     `SELECT id, name, slug, address, city, state_region, country, phone, is_online_only
      FROM stores WHERE active = 1 ORDER BY country, state_region, city`
@@ -808,11 +816,21 @@ export async function unlinkBrandStore(
   ).bind(brandId, storeId).run();
 }
 
-// Everything the map page shows, in one round trip to D1. The map draws a few
-// hundred stores and several thousand brand links, so it takes only the columns the
-// pins and popups use, and each store carries brand ids (names come from `brands`).
+// The map reads every mapped store and all their brand links (40k+ rows: about 120 uncached
+// views would use up D1's daily 5M), so it is saved as a snapshot like the home page: rebuilt
+// when a live brand changes and at least every MAP_MAX_AGE, which is how long a new or moved
+// store can take to show. The body is a bit over 1 MB; D1 refuses a value past 2 MB, and then
+// cachedSnapshot logs "not saved" and every view reads the tables again.
+const MAP_MAX_AGE = 6 * 60 * 60;
+
 export async function getMapData(context: AppContext): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
   const db = getDB(context);
+  return cachedSnapshot(db, "map_data", "brands_public", MAP_MAX_AGE, () => buildMapData(db));
+}
+
+// Everything the map page shows, in one round trip to D1. It takes only the columns the pins
+// and popups use, and each store carries brand ids (names come from `brands`).
+async function buildMapData(db: D1Database): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
   const [stores, links, brands] = await db.batch<any>([
     db.prepare(`
       SELECT id, name, slug, address, city, state_region, country, lat, lng, geocode_status
