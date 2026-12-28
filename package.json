@@ -22,7 +22,7 @@
     "d3-shape": "^3.2.1",
     "d3-time": "^3.1.1",
     "d3-time-format": "^4.1.1",
-    "isbot": "^5.2.6",
+    "isbot": "^5.2.8",
     "iso-3166": "^4.4.0",
     "leaflet": "^1.9.4",
     "react": "^19.2.7",
@@ -32,7 +32,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^2.2.3",
-    "@cloudflare/workers-types": "^5.20261217.1",
+    "@cloudflare/workers-types": "^5.20261223.1",
     "@react-router/dev": "^8.5.5",
     "@react-router/fs-routes": "^8.5.5",
     "@types/better-sqlite3": "^9.6.0",
