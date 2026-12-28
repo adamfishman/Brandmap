@@ -368,6 +368,47 @@ describe('getAllStores', () => {
   });
 });
 
+describe('store list and map snapshots', () => {
+  const age = (db: any, hours: number) =>
+    db.prepare(`UPDATE snapshots SET built_at = datetime('now', '-${hours} hours')`).run();
+
+  it('serves the saved store list for an hour, then reads the stores again', async () => {
+    const { db, ctx } = fresh();
+    await insertStore(db, { id: 1, slug: 's1' });
+    const first = await getAllStores(ctx);
+    await insertStore(db, { id: 2, slug: 's2' });
+    expect(await getAllStores(ctx)).toEqual(first);
+    await age(db, 2);
+    expect(await getAllStores(ctx)).toHaveLength(2);
+  });
+
+  it('serves the saved map until it ages out or a live brand changes', async () => {
+    const { db, ctx } = fresh();
+    const mapped = async (id: number) => {
+      await insertStore(db, { id, slug: `s${id}` });
+      await db.prepare(`UPDATE stores SET lat = 1, lng = 2 WHERE id = ?`).bind(id).run();
+    };
+    await insertBrand(db, { id: 1 });
+    await mapped(1);
+    await insertLink(db, 1, 1);
+    const first = await getMapData(ctx);
+
+    const batch = vi.spyOn(db, 'batch');
+    await mapped(2);
+    expect(await getMapData(ctx)).toEqual(first);
+    expect(batch).not.toHaveBeenCalled();
+
+    await db.prepare(`UPDATE brands SET name = 'Renamed' WHERE id = 1`).run();
+    const renamed = await getMapData(ctx);
+    expect(renamed.brands[0].name).toBe('Renamed');
+    expect(renamed.stores).toHaveLength(2);
+
+    await mapped(3);
+    await age(db, 7);
+    expect((await getMapData(ctx)).stores).toHaveLength(3);
+  });
+});
+
 describe('getStoreBySlug', () => {
   it('returns store with linked active brands', async () => {
     const { db, ctx } = fresh();
