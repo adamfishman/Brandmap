@@ -828,9 +828,21 @@ export async function getMapData(context: AppContext): Promise<{ stores: MapStor
   return cachedSnapshot(db, "map_data", "brands_public", MAP_MAX_AGE, () => buildMapData(db));
 }
 
+// The admin map: only stores with an unconfirmed link (confirmed = 0) to an active brand, each
+// carrying just those brands. Saved like the public map, since it reads the same rows.
+export async function getUnconfirmedMapData(context: AppContext): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
+  const db = getDB(context);
+  return cachedSnapshot(db, "map_data_unconfirmed", "brands_public", MAP_MAX_AGE, async () => {
+    const { stores, brands } = await buildMapData(db, true);
+    const linked = stores.filter((s) => s.brandIds.length > 0);
+    const used = new Set(linked.flatMap((s) => s.brandIds));
+    return { stores: linked, brands: brands.filter((b) => used.has(b.id)) };
+  });
+}
+
 // Everything the map page shows, in one round trip to D1. It takes only the columns the pins
 // and popups use, and each store carries brand ids (names come from `brands`).
-async function buildMapData(db: D1Database): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
+async function buildMapData(db: D1Database, unconfirmedOnly = false): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
   const [stores, links, brands] = await db.batch<any>([
     db.prepare(`
       SELECT id, name, slug, address, city, state_region, country, lat, lng, geocode_status
@@ -842,6 +854,7 @@ async function buildMapData(db: D1Database): Promise<{ stores: MapStore[]; brand
       FROM brand_stores bs
       JOIN stores s ON s.id = bs.store_id AND s.active = 1 AND s.lat IS NOT NULL AND s.lng IS NOT NULL
       JOIN brands b ON b.id = bs.brand_id AND b.active = 1
+      ${unconfirmedOnly ? "WHERE bs.confirmed = 0" : ""}
       ORDER BY b.name
     `),
     db.prepare(`SELECT id, name FROM brands WHERE active = 1 ORDER BY name ASC`),

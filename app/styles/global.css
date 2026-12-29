@@ -1644,6 +1644,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   background: var(--raw);
 }
 
+/* Fills the admin page below its heading */
+.admin-map {
+  height: calc(100vh - 13rem);
+  min-height: 420px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  isolation: isolate; /* keeps the map's z-indexes under the mobile admin menu */
+}
+
 /* Map popup */
 .map-popup { font-family: var(--font-body); }
 .map-popup__name {

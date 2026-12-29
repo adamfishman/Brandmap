@@ -72,9 +72,10 @@ function displayPosition(store: MapStore): [number, number] {
 interface Props {
   stores: MapStore[];
   brands: MapBrand[];
+  unconfirmed?: boolean;
 }
 
-export default function MapExplorerInner({ stores, brands }: Props) {
+export default function MapExplorerInner({ stores, brands, unconfirmed = false }: Props) {
   const [selectedBrands, setSelectedBrands] = useState<Set<number>>(new Set());
   const [panelOpen, setPanelOpen] = useState(true);
   const [search, setSearch] = useState("");
@@ -193,6 +194,7 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                   {store.geocode_status === "approx" && (
                     <div className="map-popup__approx">Approximate location — pinned to the city</div>
                   )}
+                  {unconfirmed && <div className="map-popup__address">Unconfirmed brands:</div>}
                   {store.brandIds.length > 0 && (
                     <div className="map-popup__brands">
                       {store.brandIds.map(id => (
@@ -200,8 +202,8 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                       ))}
                     </div>
                   )}
-                  <a href={`/stores/${store.slug}`} className="map-popup__link">
-                    View store →
+                  <a href={unconfirmed ? `/admin/stores/${store.id}` : `/stores/${store.slug}`} className="map-popup__link">
+                    {unconfirmed ? "Edit store →" : "View store →"}
                   </a>
                 </div>
               </Popup>

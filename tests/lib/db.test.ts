@@ -14,6 +14,7 @@ import {
   getAllStores,
   getStoreBySlug,
   getMapData,
+  getUnconfirmedMapData,
   getStoreById,
   getAllStoresAdmin,
   getBrandsAdminPage,
@@ -406,6 +407,31 @@ describe('store list and map snapshots', () => {
     await mapped(3);
     await age(db, 7);
     expect((await getMapData(ctx)).stores).toHaveLength(3);
+  });
+});
+
+describe('getUnconfirmedMapData', () => {
+  it('returns only mapped active stores with unconfirmed links, and only those brands', async () => {
+    const { db, ctx } = fresh();
+    await insertBrand(db, { id: 1, name: 'Zebra', slug: 'zebra' });
+    await insertBrand(db, { id: 2, name: 'Alpha', slug: 'alpha' });
+    await insertBrand(db, { id: 3, name: 'Hidden', slug: 'hidden', active: 0 });
+    await insertStore(db, { id: 1, slug: 'mixed' });
+    await insertStore(db, { id: 2, slug: 'confirmed' });
+    await insertStore(db, { id: 3, slug: 'inactive', active: 0 });
+    await insertStore(db, { id: 4, slug: 'no-coords' });
+    await insertStore(db, { id: 5, slug: 'hidden-brand' });
+    await db.prepare(`UPDATE stores SET lat = 45.5, lng = -122.6 WHERE id <> 4`).run();
+    for (const [b, s] of [[1, 1], [2, 1], [2, 2], [1, 3], [1, 4], [3, 5]]) await insertLink(db, b, s);
+    await db.prepare(`UPDATE brand_stores SET confirmed = 0 WHERE brand_id IN (1, 3)`).run();
+
+    // The public map is saved separately and still has every store and brand
+    expect((await getMapData(ctx)).stores).toHaveLength(3);
+    for (let i = 0; i < 2; i++) { // built, then read back from the snapshot
+      const { stores, brands } = await getUnconfirmedMapData(ctx);
+      expect(stores.map(s => [s.slug, s.brandIds])).toEqual([['mixed', [1]]]);
+      expect(brands).toEqual([{ id: 1, name: 'Zebra' }]);
+    }
   });
 });
 
