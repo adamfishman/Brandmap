@@ -1700,6 +1700,26 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--thread); }
   *, *::before, *::after { transition: none !important; }
 }
 
+/* Confirm and remove buttons on the admin map */
+.map-explorer__confirm { flex: none; margin: 0.75rem 1rem 0; padding: 0.4rem 0.6rem; font-size: 0.75rem; white-space: normal; }
+.map-popup__review { list-style: none; margin: 0.35rem 0 0; padding: 0; max-height: 12rem; overflow-y: auto; }
+.map-popup__review li { display: flex; align-items: center; gap: 0.35rem; padding: 0.15rem 0; font-size: 0.8rem; }
+.map-popup__review span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.map-popup__review button,
+.map-popup__confirm-all {
+  flex: none;
+  min-width: 1.9rem;
+  min-height: 1.9rem;
+  background: none;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  color: var(--raw);
+  cursor: pointer;
+}
+.map-popup__confirm-all { display: block; margin-top: 0.4rem; padding: 0 0.6rem; font-size: 0.75rem; }
+.map-popup__review button:disabled,
+.map-popup__confirm-all:disabled { opacity: 0.5; cursor: progress; }
+
 /* ── Admin stats ────────────────────────────────────────── */
 /* Chart colors: three categorical slots validated (CVD + contrast) against --surface,
    plus the gold accent for single-series charts */

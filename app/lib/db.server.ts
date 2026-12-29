@@ -1,5 +1,5 @@
 import type {
-  Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, MapBrand, MapStore, PartnerCollab, Store, StoreWithBrands,
+  Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, LinkDecision, LinkPair, MapBrand, MapStore, PartnerCollab, Store, StoreWithBrands,
 } from "./types";
 import { parseTags } from "./types";
 import { countryName, withGeoLabels } from "./geo.server";
@@ -9,6 +9,7 @@ import { CLOSE_CALL_SQL } from "../../worker/review-sql";
 import { brandMatchKey, cityKey, storeMatchKey } from "./match";
 import { ADMIN_BRAND_LETTERS, brandIndexLetter } from "./brand-letters";
 import { cachedSnapshot } from "./snapshots.server";
+import { withoutLinks } from "./map-links";
 
 function getDB(context: AppContext) {
   return getEnv(context).DB;
@@ -829,15 +830,38 @@ export async function getMapData(context: AppContext): Promise<{ stores: MapStor
 }
 
 // The admin map: only stores with an unconfirmed link (confirmed = 0) to an active brand, each
-// carrying just those brands. Saved like the public map, since it reads the same rows.
+// carrying just those brands. Saved like the public map, since it reads the same rows; links
+// reviewed since it was saved are taken off here.
 export async function getUnconfirmedMapData(context: AppContext): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
   const db = getDB(context);
-  return cachedSnapshot(db, "map_data_unconfirmed", "brands_public", MAP_MAX_AGE, async () => {
-    const { stores, brands } = await buildMapData(db, true);
-    const linked = stores.filter((s) => s.brandIds.length > 0);
-    const used = new Set(linked.flatMap((s) => s.brandIds));
-    return { stores: linked, brands: brands.filter((b) => used.has(b.id)) };
-  });
+  const data = await cachedSnapshot(db, "map_data_unconfirmed", "brands_public", MAP_MAX_AGE, async () =>
+    withoutLinks(await buildMapData(db, true), []));
+  // An hour more than the saved data can be old
+  const { results } = await db.prepare(`SELECT brand_id, store_id FROM link_reviews WHERE reviewed_at > datetime('now', ?)`)
+    .bind(`-${MAP_MAX_AGE + 3600} seconds`).all<{ brand_id: number; store_id: number }>();
+  return withoutLinks(data, results.map((r): LinkPair => [r.brand_id, r.store_id]));
+}
+
+// Confirms or removes links that are still unconfirmed; one confirmed since the page loaded is
+// left alone. Returns how many changed. Removed ones aren't scraped back in (migration 0022).
+export async function reviewLinks(context: AppContext, links: LinkPair[], decision: LinkDecision): Promise<number> {
+  const db = getDB(context);
+  // The pairs go in as one JSON array, clear of D1's 100-parameter limit
+  const pairs = JSON.stringify(links);
+  const ids = `
+    SELECT l.id FROM json_each(?) j CROSS JOIN brand_stores l
+    WHERE l.brand_id = json_extract(j.value, '$[0]') AND l.store_id = json_extract(j.value, '$[1]') AND l.confirmed = 0`;
+  const [, changed] = await db.batch([
+    db.prepare(`
+      INSERT INTO link_reviews (brand_id, store_id, decision)
+      SELECT brand_id, store_id, ? FROM brand_stores WHERE id IN (${ids})
+      ON CONFLICT(brand_id, store_id) DO UPDATE SET decision = excluded.decision, reviewed_at = excluded.reviewed_at
+    `).bind(decision, pairs),
+    db.prepare(decision === "confirmed"
+      ? `UPDATE brand_stores SET confirmed = 1 WHERE id IN (${ids})`
+      : `DELETE FROM brand_stores WHERE id IN (${ids})`).bind(pairs),
+  ]);
+  return changed.meta.changes ?? 0;
 }
 
 // Everything the map page shows, in one round trip to D1. It takes only the columns the pins

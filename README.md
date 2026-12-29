@@ -109,7 +109,7 @@ The `/admin` routes are protected by Cloudflare Access. Create an Access applica
 - **Edit a brand** — `/admin/brands/{id}` — update fields, link/unlink stores manually
 - **Create/edit stores** — `/admin/stores/new` and `/admin/stores/{id}`
 - **Review discoveries** — `/admin/review` — decide close calls, watch what's waiting for research, spot-check automatic publishes, override auto-rejected brands, and accept or dismiss suggested store websites (see [Reviewing discovered brands](#reviewing-discovered-brands))
-- **Map unconfirmed links** — `/admin/map` — stores with a brand link that came from a scrape and hasn't been confirmed (`brand_stores.confirmed = 0`), active stores and brands only; refreshed at least every 6 hours
+- **Map unconfirmed links** — `/admin/map` — stores with a brand link that came from a scrape and hasn't been confirmed (`brand_stores.confirmed = 0`), active stores and brands only; new ones show within 6 hours. Confirm or remove a link from the shop's popup, or confirm all of a shop's or a brand's at once. Decisions are kept in `link_reviews` (migration `0022`), and scrapes don't add a removed link back; linking the two by hand does
 - **View scrape logs** — `/admin/logs` — brand stockist and store-site scrapes, including the ones running now
 - **Choose AI models** — `/admin/ai-models` — model and effort per AI task, and the list of models to choose from
 - **See AI usage** — `/admin/ai-usage` — tokens, web searches and estimated cost per task and model

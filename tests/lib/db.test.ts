@@ -15,6 +15,7 @@ import {
   getStoreBySlug,
   getMapData,
   getUnconfirmedMapData,
+  reviewLinks,
   getStoreById,
   getAllStoresAdmin,
   getBrandsAdminPage,
@@ -35,6 +36,7 @@ import {
   removeBrandStoreCollab,
   getRecentScrapeLogs,
 } from '~/lib/db.server';
+import { mergeBrandInto, mergeStoreInto } from '../../worker/merge';
 import { brandIndexLetter } from '~/lib/brand-letters';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -432,6 +434,66 @@ describe('getUnconfirmedMapData', () => {
       expect(stores.map(s => [s.slug, s.brandIds])).toEqual([['mixed', [1]]]);
       expect(brands).toEqual([{ id: 1, name: 'Zebra' }]);
     }
+  });
+});
+
+describe('reviewLinks', () => {
+  const links = async (db: D1Database) =>
+    (await db.prepare(`SELECT brand_id, store_id, confirmed FROM brand_stores ORDER BY brand_id, store_id`).all<any>())
+      .results.map(l => [l.brand_id, l.store_id, l.confirmed]);
+  const scrape = (db: D1Database, brand: number, store: number) => db.prepare(
+    `INSERT OR IGNORE INTO brand_stores (brand_id, store_id, confirmed, source) VALUES (?, ?, 0, 'scraped')`).bind(brand, store).run();
+
+  async function setup() {
+    const { db, ctx } = fresh();
+    for (const id of [1, 2, 3]) {
+      await insertBrand(db, { id, name: `B${id}` });
+      await insertStore(db, { id });
+    }
+    await db.prepare(`UPDATE stores SET lat = 1, lng = 2`).run();
+    for (const [b, s] of [[1, 1], [2, 1], [1, 2]]) await scrape(db, b, s);
+    return { db, ctx };
+  }
+
+  it('confirms the given links and takes them off the saved admin map', async () => {
+    const { db, ctx } = await setup();
+    await getUnconfirmedMapData(ctx); // saved before the review
+    expect(await reviewLinks(ctx, [[1, 1], [1, 2]], 'confirmed')).toBe(2);
+    expect(await links(db)).toEqual([[1, 1, 1], [1, 2, 1], [2, 1, 0]]);
+    const { stores, brands } = await getUnconfirmedMapData(ctx);
+    expect(stores.map(s => [s.id, s.brandIds])).toEqual([[1, [2]]]);
+    expect(brands.map(b => b.id)).toEqual([2]);
+  });
+
+  it('keeps a removed link out of later scrapes until it is linked by hand', async () => {
+    const { db, ctx } = await setup();
+    expect(await reviewLinks(ctx, [[1, 1]], 'removed')).toBe(1);
+    expect((await scrape(db, 1, 1)).meta.changes).toBe(0);
+    expect(await links(db)).toEqual([[1, 2, 0], [2, 1, 0]]);
+
+    await linkBrandStore(ctx, 1, 1);
+    expect(await links(db)).toContainEqual([1, 1, 1]);
+    await unlinkBrandStore(ctx, 1, 1);
+    await scrape(db, 1, 1); // the removal was taken back
+    expect(await links(db)).toContainEqual([1, 1, 0]);
+  });
+
+  it('leaves links confirmed in the meantime alone', async () => {
+    const { db, ctx } = await setup();
+    await reviewLinks(ctx, [[1, 1]], 'confirmed');
+    expect(await reviewLinks(ctx, [[1, 1]], 'removed')).toBe(0);
+    expect(await links(db)).toContainEqual([1, 1, 1]);
+  });
+
+  it('carries removals over when a store or brand is merged', async () => {
+    const { db, ctx } = await setup();
+    await reviewLinks(ctx, [[1, 1], [1, 2]], 'removed');
+    await mergeStoreInto({ DB: db }, 1, 3);
+    await scrape(db, 1, 3);
+    await mergeBrandInto({ DB: db }, 1, 3);
+    await scrape(db, 3, 2);
+    await scrape(db, 3, 3);
+    expect(await links(db)).toEqual([[2, 3, 0]]);
   });
 });
 
