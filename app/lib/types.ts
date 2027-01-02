@@ -137,6 +137,9 @@ export interface MapStore extends Pick<Store,
 
 export type MapBrand = Pick<Brand, "id" | "name">;
 
+export type LinkPair = [brandId: number, storeId: number];
+export type LinkDecision = "confirmed" | "removed";
+
 export function parseTags(tags: string): string[] {
   try {
     return JSON.parse(tags);

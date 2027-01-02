@@ -2,18 +2,20 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { MapContainer, TileLayer, Marker, CircleMarker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import type { MapBrand, MapStore } from "~/lib/types";
+import type { LinkReview } from "./MapExplorer";
 import { locateVisitor } from "~/lib/locate";
 import { TILE_ATTRIBUTION, TILE_URL, approxPathOptions, rivetIcon } from "./mapStyle";
 
-// Refits only when the stores shown change, so it doesn't undo a zoom to "near me"
-function FitBounds({ stores }: { stores: MapStore[] }) {
+// Refits only when the brand filter changes, so it doesn't undo a zoom to "near me" or move
+// the map when a reviewed store drops off it
+function FitBounds({ stores, filter }: { stores: MapStore[]; filter: Set<number> }) {
   const map = useMap();
   useEffect(() => {
     if (stores.length > 0) {
       const bounds = L.latLngBounds(stores.map(s => [s.lat, s.lng]));
       map.fitBounds(bounds, { padding: [40, 40], maxZoom: 12 });
     }
-  }, [map, stores]);
+  }, [map, filter]);
   return null;
 }
 
@@ -69,12 +71,46 @@ function displayPosition(store: MapStore): [number, number] {
   return [store.lat + r * Math.sin(angle), store.lng + r * Math.cos(angle)];
 }
 
+// A store's unconfirmed brands, each with its own confirm and remove
+function ReviewList({ store, brandNames, review }: {
+  store: MapStore; brandNames: Map<number, string>; review: LinkReview;
+}) {
+  return (
+    <>
+      <div className="map-popup__address">Unconfirmed brands:</div>
+      <ul className="map-popup__review">
+        {store.brandIds.map(id => {
+          const name = brandNames.get(id);
+          return (
+            <li key={id}>
+              <span>{name}</span>
+              <button type="button" disabled={review.busy} aria-label={`Confirm ${name}`} title="Confirm"
+                onClick={() => review.decide([[id, store.id]], "confirmed")}>✓</button>
+              <button type="button" disabled={review.busy} aria-label={`Remove ${name}`} title="Remove"
+                onClick={() => {
+                  if (confirm(`Remove ${name} from ${store.name}? Scrapes won't add it back.`)) review.decide([[id, store.id]], "removed");
+                }}>✕</button>
+            </li>
+          );
+        })}
+      </ul>
+      {store.brandIds.length > 1 && (
+        <button type="button" className="map-popup__confirm-all" disabled={review.busy}
+          onClick={() => review.decide(store.brandIds.map(id => [id, store.id]), "confirmed")}>
+          Confirm all {store.brandIds.length}
+        </button>
+      )}
+    </>
+  );
+}
+
 interface Props {
   stores: MapStore[];
   brands: MapBrand[];
+  review?: LinkReview;
 }
 
-export default function MapExplorerInner({ stores, brands }: Props) {
+export default function MapExplorerInner({ stores, brands, review }: Props) {
   const [selectedBrands, setSelectedBrands] = useState<Set<number>>(new Set());
   const [panelOpen, setPanelOpen] = useState(true);
   const [search, setSearch] = useState("");
@@ -98,6 +134,8 @@ export default function MapExplorerInner({ stores, brands }: Props) {
 
   // Stores carry brand ids only; look names up here
   const brandNames = useMemo(() => new Map(brands.map(b => [b.id, b.name])), [brands]);
+
+  const onlyBrand = selectedBrands.size === 1 ? brands.find(b => selectedBrands.has(b.id)) : undefined;
 
   const filteredBrands = useMemo(() => {
     const q = search.toLowerCase();
@@ -144,6 +182,21 @@ export default function MapExplorerInner({ stores, brands }: Props) {
               )}
             </div>
 
+            {review && onlyBrand && filteredStores.length > 0 && (
+              <button
+                type="button"
+                className="btn btn--outline map-explorer__confirm"
+                disabled={review.busy}
+                onClick={() => {
+                  if (confirm(`Confirm ${onlyBrand.name} at all ${filteredStores.length} shops on this map?`)) {
+                    review.decide(filteredStores.map(s => [onlyBrand.id, s.id]), "confirmed");
+                  }
+                }}
+              >
+                Confirm all {filteredStores.length} for {onlyBrand.name}
+              </button>
+            )}
+
             <input
               className="map-explorer__search input"
               type="text"
@@ -177,7 +230,7 @@ export default function MapExplorerInner({ stores, brands }: Props) {
             attribution={TILE_ATTRIBUTION}
             url={TILE_URL}
           />
-          <FitBounds stores={filteredStores} />
+          <FitBounds stores={filteredStores} filter={selectedBrands} />
           <LocateControl />
           {filteredStores.map(store => {
             const popup = (
@@ -193,15 +246,18 @@ export default function MapExplorerInner({ stores, brands }: Props) {
                   {store.geocode_status === "approx" && (
                     <div className="map-popup__approx">Approximate location — pinned to the city</div>
                   )}
-                  {store.brandIds.length > 0 && (
+                  {review && (
+                    <ReviewList store={store} brandNames={brandNames} review={review} />
+                  )}
+                  {!review && store.brandIds.length > 0 && (
                     <div className="map-popup__brands">
                       {store.brandIds.map(id => (
                         <span key={id} className="map-popup__brand-tag">{brandNames.get(id)}</span>
                       ))}
                     </div>
                   )}
-                  <a href={`/stores/${store.slug}`} className="map-popup__link">
-                    View store →
+                  <a href={review ? `/admin/stores/${store.id}` : `/stores/${store.slug}`} className="map-popup__link">
+                    {review ? "Edit store →" : "View store →"}
                   </a>
                 </div>
               </Popup>

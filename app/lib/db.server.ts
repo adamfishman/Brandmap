@@ -1,5 +1,5 @@
 import type {
-  Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, MapBrand, MapStore, PartnerCollab, Store, StoreWithBrands,
+  Brand, BrandStoreCollab, BrandStoreRelationship, BrandListItem, BrandWithStores, LinkDecision, LinkPair, MapBrand, MapStore, PartnerCollab, Store, StoreWithBrands,
 } from "./types";
 import { parseTags } from "./types";
 import { countryName, withGeoLabels } from "./geo.server";
@@ -9,6 +9,7 @@ import { CLOSE_CALL_SQL } from "../../worker/review-sql";
 import { brandMatchKey, cityKey, storeMatchKey } from "./match";
 import { ADMIN_BRAND_LETTERS, brandIndexLetter } from "./brand-letters";
 import { cachedSnapshot } from "./snapshots.server";
+import { withoutLinks } from "./map-links";
 
 function getDB(context: AppContext) {
   return getEnv(context).DB;
@@ -828,9 +829,44 @@ export async function getMapData(context: AppContext): Promise<{ stores: MapStor
   return cachedSnapshot(db, "map_data", "brands_public", MAP_MAX_AGE, () => buildMapData(db));
 }
 
+// The admin map: only stores with an unconfirmed link (confirmed = 0) to an active brand, each
+// carrying just those brands. Saved like the public map, since it reads the same rows; links
+// reviewed since it was saved are taken off here.
+export async function getUnconfirmedMapData(context: AppContext): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
+  const db = getDB(context);
+  const data = await cachedSnapshot(db, "map_data_unconfirmed", "brands_public", MAP_MAX_AGE, async () =>
+    withoutLinks(await buildMapData(db, true), []));
+  // An hour more than the saved data can be old
+  const { results } = await db.prepare(`SELECT brand_id, store_id FROM link_reviews WHERE reviewed_at > datetime('now', ?)`)
+    .bind(`-${MAP_MAX_AGE + 3600} seconds`).all<{ brand_id: number; store_id: number }>();
+  return withoutLinks(data, results.map((r): LinkPair => [r.brand_id, r.store_id]));
+}
+
+// Confirms or removes links that are still unconfirmed; one confirmed since the page loaded is
+// left alone. Returns how many changed. Removed ones aren't scraped back in (migration 0022).
+export async function reviewLinks(context: AppContext, links: LinkPair[], decision: LinkDecision): Promise<number> {
+  const db = getDB(context);
+  // The pairs go in as one JSON array, clear of D1's 100-parameter limit
+  const pairs = JSON.stringify(links);
+  const ids = `
+    SELECT l.id FROM json_each(?) j CROSS JOIN brand_stores l
+    WHERE l.brand_id = json_extract(j.value, '$[0]') AND l.store_id = json_extract(j.value, '$[1]') AND l.confirmed = 0`;
+  const [, changed] = await db.batch([
+    db.prepare(`
+      INSERT INTO link_reviews (brand_id, store_id, decision)
+      SELECT brand_id, store_id, ? FROM brand_stores WHERE id IN (${ids})
+      ON CONFLICT(brand_id, store_id) DO UPDATE SET decision = excluded.decision, reviewed_at = excluded.reviewed_at
+    `).bind(decision, pairs),
+    db.prepare(decision === "confirmed"
+      ? `UPDATE brand_stores SET confirmed = 1 WHERE id IN (${ids})`
+      : `DELETE FROM brand_stores WHERE id IN (${ids})`).bind(pairs),
+  ]);
+  return changed.meta.changes ?? 0;
+}
+
 // Everything the map page shows, in one round trip to D1. It takes only the columns the pins
 // and popups use, and each store carries brand ids (names come from `brands`).
-async function buildMapData(db: D1Database): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
+async function buildMapData(db: D1Database, unconfirmedOnly = false): Promise<{ stores: MapStore[]; brands: MapBrand[] }> {
   const [stores, links, brands] = await db.batch<any>([
     db.prepare(`
       SELECT id, name, slug, address, city, state_region, country, lat, lng, geocode_status
@@ -842,6 +878,7 @@ async function buildMapData(db: D1Database): Promise<{ stores: MapStore[]; brand
       FROM brand_stores bs
       JOIN stores s ON s.id = bs.store_id AND s.active = 1 AND s.lat IS NOT NULL AND s.lng IS NOT NULL
       JOIN brands b ON b.id = bs.brand_id AND b.active = 1
+      ${unconfirmedOnly ? "WHERE bs.confirmed = 0" : ""}
       ORDER BY b.name
     `),
     db.prepare(`SELECT id, name FROM brands WHERE active = 1 ORDER BY name ASC`),

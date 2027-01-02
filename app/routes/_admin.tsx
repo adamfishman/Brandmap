@@ -49,6 +49,9 @@ export default function AdminLayout() {
           <NavLink to="/admin/review" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Review
           </NavLink>
+          <NavLink to="/admin/map" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
+            Unconfirmed Map
+          </NavLink>
           <NavLink to="/admin/duplicates" className={({ isActive }) => `admin-nav-link${isActive ? " active" : ""}`} onClick={close}>
             Duplicates
           </NavLink>

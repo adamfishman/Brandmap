@@ -76,6 +76,13 @@ export function brandMergeStatements(db: DB, loserId: number, survivorId: number
     `).bind(survivorId, loserId),
     db.prepare(`UPDATE brand_store_collabs SET partner_brand_id = ? WHERE partner_brand_id = ?`).bind(survivorId, loserId),
     db.prepare(`DELETE FROM brand_stores WHERE brand_id = ?`).bind(loserId),
+    // Links an admin removed stay removed under the survivor, unless it has the store itself
+    db.prepare(`
+      INSERT OR IGNORE INTO link_reviews (brand_id, store_id, decision, reviewed_at)
+      SELECT ?, r.store_id, r.decision, r.reviewed_at FROM link_reviews r
+      WHERE r.brand_id = ? AND r.decision = 'removed'
+        AND NOT EXISTS (SELECT 1 FROM brand_stores t WHERE t.brand_id = ? AND t.store_id = r.store_id)
+    `).bind(survivorId, loserId, survivorId),
     // The survivor keeps what it has and takes what only the loser had
     db.prepare(`
       UPDATE brands SET
@@ -172,6 +179,13 @@ export function storeMergeStatements(db: DB, loserId: number, survivorId: number
       WHERE brand_store_id IN (SELECT id FROM brand_stores WHERE store_id = ?)
     `).bind(survivorId, loserId),
     db.prepare(`DELETE FROM brand_stores WHERE store_id = ?`).bind(loserId),
+    // Links an admin removed stay removed under the survivor, unless it has the brand itself
+    db.prepare(`
+      INSERT OR IGNORE INTO link_reviews (brand_id, store_id, decision, reviewed_at)
+      SELECT r.brand_id, ?, r.decision, r.reviewed_at FROM link_reviews r
+      WHERE r.store_id = ? AND r.decision = 'removed'
+        AND NOT EXISTS (SELECT 1 FROM brand_stores t WHERE t.store_id = ? AND t.brand_id = r.brand_id)
+    `).bind(survivorId, loserId, survivorId),
     // The survivor keeps what it has and takes what only the loser had; coordinates come
     // over whole, and only when the survivor has none or the loser's are exact
     db.prepare(`
